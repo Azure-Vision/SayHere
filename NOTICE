@@ -1,0 +1,19 @@
+Say Here
+Copyright (c) 2026 Say Here contributors
+
+The source code in this repository is released under the MIT License (see LICENSE).
+The following are not covered by the MIT License:
+
+- The Say Here name, logo and app icon (including Resources/AppIcon.icns, Resources/DMG/mark.svg,
+  Resources/StatusBar/ and assets/icon.png).
+
+- Resources/SignIn/google-g.png, google-g@2x.png and google-g@3x.png: the Google "G" logo,
+  a trademark of Google LLC. It is used only on the "Sign in with Google" button, as Google's
+  sign-in branding guidelines allow. Any other use is subject to Google's terms.
+
+- Resources/DMG/fonts/Inter.ttf: the Inter typeface by The Inter Project Authors, licensed under
+  the SIL Open Font License 1.1 (see Resources/DMG/fonts/OFL.txt). It is used only to render the
+  installer (DMG) artwork.
+
+WhisperKit and Sparkle are fetched by Swift Package Manager when you build and are not part of
+this repository. They come with their own licenses.

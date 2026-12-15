@@ -1,0 +1,8 @@
+.build/
+build/
+.swiftpm/
+*.xcodeproj/
+xcuserdata/
+.DS_Store
+Resources/DMG/_strings.js
+Resources/POLISH_PROMPT.md

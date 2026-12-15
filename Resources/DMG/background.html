@@ -1,0 +1,76 @@
+<!doctype html>
+<!-- DMG 安装窗口的底图（660×540pt，内容都在上面 500pt 里；多出来的 40pt 是给标题栏更矮的旧系统兜底，免得底部露白）。
+     一种语言一张：render.sh 用 ?lang=xx 打开，文字从 strings.json 来（render.sh 渲染前把它写成 _strings.js）。
+     两个图标的位置在 settings.py：Say Here (180, 250)，Applications (480, 250)，图标 112pt -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; width: 660px; height: 540px; overflow: hidden; }
+  body {
+    background: #F6F4EF;
+    font-family: "Inter", "PingFang SC", sans-serif;
+    color: #141414;
+    position: relative;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mark { position: absolute; left: 50%; top: 52px; width: 46px; transform: translateX(-50%); }
+  h1 {
+    position: absolute; top: 96px; left: 30px; right: 30px; margin: 0;
+    text-align: center; font-weight: 600; font-size: 28px; line-height: 1.25; white-space: nowrap;
+  }
+  .latin h1 { letter-spacing: -0.025em; }
+  svg.arrow { position: absolute; left: 252px; top: 222px; }
+  .hint {
+    position: absolute; left: 50%; top: 404px; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 14px; white-space: nowrap;
+    padding: 12px 20px 12px 12px; border-radius: 14px;
+    background: rgba(255, 255, 255, 0.72); box-shadow: 0 0 0 1px rgba(20, 20, 20, 0.07);
+  }
+  [dir=rtl] .hint { padding: 12px 12px 12px 20px; }
+  .bar {
+    display: flex; align-items: center; justify-content: flex-end; gap: 9px; flex: none;
+    width: 76px; height: 22px; padding: 0 8px; border-radius: 6px;
+    background: rgba(20, 20, 20, 0.06);
+  }
+  .bar i { display: block; width: 7px; height: 7px; border-radius: 50%; background: rgba(20, 20, 20, 0.22); }
+  .bar img { width: 22px; height: 16px; }
+  .hint p { margin: 0; font-size: 14px; font-weight: 500; }
+  .latin .hint p { letter-spacing: -0.01em; }
+</style>
+</head>
+<body>
+  <img class="mark" src="mark.svg" alt="">
+  <h1 id="title"></h1>
+
+  <!-- 一道起伏的线带箭头，从 App 指向 Applications -->
+  <svg class="arrow" width="156" height="56" viewBox="0 0 156 56" fill="none">
+    <path d="M8 32 C 30 6, 56 8, 74 28 C 92 48, 120 28, 146 28"
+          stroke="#141414" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M137 20 L 147 28 L 137 36" stroke="#141414" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="8" cy="32" r="4.2" fill="#FF4B2B"/>
+  </svg>
+
+  <div class="hint">
+    <div class="bar"><i></i><i></i><img src="../StatusBar/menubar-mark@2x.png" alt=""></div>
+    <p id="hint"></p>
+  </div>
+
+<script src="_strings.js"></script>
+<script>
+  const lang = new URLSearchParams(location.search).get("lang") || "en";
+  const s = (window.STRINGS || {})[lang] || { title: "Drag Say Here to Applications", hint: "Then open it — Say Here lives in your menu bar" };
+  document.documentElement.lang = lang;
+  if (["ar", "he"].includes(lang)) document.documentElement.dir = "rtl";
+  // 拉丁、西里尔、希腊字母用 Inter 的紧字距；中日韩、泰文、阿拉伯文等保持默认字距
+  if (!/^(zh|ja|ko|th|ar|he|hi)/.test(lang)) document.body.classList.add("latin");
+  const title = document.getElementById("title"), hint = document.getElementById("hint");
+  title.textContent = s.title;
+  hint.textContent = s.hint;
+  // 长的语言自动缩小字号，保证不超出窗口
+  for (let size = 28; title.scrollWidth > title.clientWidth && size > 18; size--) title.style.fontSize = size + "px";
+  const box = document.querySelector(".hint");
+  for (let size = 14; box.offsetWidth > 600 && size > 11; size--) hint.style.fontSize = size + "px";
+</script>
+</body>
+</html>

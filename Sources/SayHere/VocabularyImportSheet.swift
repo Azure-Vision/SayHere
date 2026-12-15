@@ -1,0 +1,901 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// 词表页“导入…”打开的面板：选来源（这台 Mac 上找到的听写软件、系统文本替换、文件、粘贴）→ 预览、勾选 → 并入词表。
+/// 读取逻辑在 VocabularyImport.swift；别的软件的数据只读不写。
+struct VocabImportSheet: View {
+    /// 关面板：真正加进词表的个数（0 = 没导入）
+    var close: (Int) -> Void
+    /// 离屏截图时为 true（滚动区换成普通竖排）
+    nonisolated(unsafe) static var snapshot = false
+    /// 截图预览用：一打开就停在某一步（--vocab-import-preview）
+    var initial: PreviewStart? = nil
+    var env: VocabImport.Env = .real
+
+    enum PreviewStart { case sources, open(VocabImport.App), textReplacements, paste(String), file(URL), guide(VocabImport.App, String?)
+        case guideRead(VocabImport.App, preview: Bool)   // 截图：打开引导页、马上读一次（preview：读完直接到预览）
+    }
+
+    /// guided：词表只在网上的软件（Willow Voice、Typeless），引导用户从它的词表页面复制、粘贴过来
+    private enum Step { case sources, paste, preview, message, guided }
+
+    enum RowState {
+        case loading
+        case ready(VocabImport.Scan)
+        case needsAccess
+        case noAccess   // 点了也读不了：系统不让（没授权）
+        case cloud
+        case notFound
+        case failed(String)
+    }
+
+    struct SourceRow: Identifiable {
+        var id: String
+        var app: VocabImport.App?   // nil = 系统文本替换
+        var name: String
+        var icon: NSImage?
+        var state: RowState
+    }
+
+    private struct Message {
+        var title: String
+        var text: String
+        var detail: String? = nil
+        var offerPaste = false
+        var reading: UUID? = nil   // 正在后台读文件（读完时还停在这条提示上才接着显示结果）
+    }
+
+    @State private var step: Step = .sources
+    @State private var rows: [SourceRow] = []
+    @State private var started = false
+    @State private var pasteText = ""
+    @State private var pasteOwner = ""   // 粘贴框里的字是哪个来源的（"" = 普通粘贴；引导导入是软件的 rawValue）
+    @State private var guidedApp: VocabImport.App?
+    @State private var windowWords: [String] = []   // 从它打开着的词表页上读到的词（读几次累加）
+    @State private var readingWindow = false
+    @State private var readNote: String?
+    @State private var guidedInstalled = false   // 打开引导页时查一次装没装（不在 body 里查：粘贴框每敲一个键都会重算 body）
+    @FocusState private var pasteFocused: Bool
+    @State private var previewTitle = ""
+    @State private var prepared = VocabImport.Prepared()
+    @State private var selected: Set<Int> = []
+    @State private var backTo: Step = .sources
+    @State private var message: Message?
+
+    var body: some View {
+        Group {
+            switch step {
+            case .sources: sourcesView
+            case .paste: pasteView
+            case .preview: previewView
+            case .message: messageView
+            case .guided: guidedView
+            }
+        }
+        .frame(width: 540, height: 620)
+        .background(MP.panel)
+        .foregroundStyle(MP.ink)
+        .onAppear(perform: start)
+    }
+
+    // MARK: - 第一步：来源
+
+    private var sourcesView: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header(L.t("imp.title"), L.t("imp.sub"))
+            line
+            Scroller {
+                VStack(alignment: .leading, spacing: 10) {
+                    GroupLabel(text: L.t("imp.found"))
+                    card {
+                        ForEach(Array(rows.enumerated()), id: \.element.id) { n, row in
+                            ChoiceRow(title: row.name, detail: status(row), dim: dim(row), last: n == rows.count - 1) {
+                                rowIcon(row)
+                            } action: { open(row) }
+                        }
+                    }
+                    if !rows.contains(where: { $0.app != nil }) {
+                        Text(L.t("imp.noApps")).font(.system(size: 12)).foregroundStyle(MP.muted).padding(.horizontal, 4)
+                    }
+
+                    GroupLabel(text: L.t("imp.other")).padding(.top, 14)
+                    card {
+                        ChoiceRow(title: L.t("imp.file"), detail: L.t("imp.fileDetail"), last: false) {
+                            symbolTile(.folder)
+                        } action: { pickFile() }
+                        ChoiceRow(title: L.t("imp.paste"), detail: L.t("imp.pasteDetail"), last: true) {
+                            symbolTile(.copy)
+                        } action: { beginPaste(nil); backTo = .sources; step = .paste }
+                    }
+                }
+                .padding(20)
+            }
+            line
+            HStack {
+                Spacer()
+                Button(L.t("main.cancel")) { close(0) }.buttonStyle(SoftButtonStyle()).keyboardShortcut(.cancelAction)
+            }
+            .padding(16)
+        }
+    }
+
+    private func status(_ row: SourceRow) -> String {
+        switch row.state {
+        case .loading: return L.t("imp.status.reading")
+        case .ready(let scan):
+            let p = VocabImport.prepare(scan, existing: Vocabulary.terms, sourceName: row.app?.name)
+            if !p.candidates.isEmpty { return p.candidates.count == 1 ? L.t("imp.status.newOne") : L.t("imp.status.new", p.candidates.count) }
+            return p.already > 0 ? L.t("imp.status.allIn") : L.t("imp.status.empty")
+        case .needsAccess: return L.t("imp.status.tap")
+        case .noAccess: return L.t("imp.status.noAccess")
+        case .cloud: return row.app?.readsWindow == true ? L.t("imp.status.readPage") : L.t("imp.status.online")   // 词存在网上：点开走引导
+        case .notFound: return L.t("imp.status.notFound")
+        case .failed: return L.t("imp.status.failed")
+        }
+    }
+
+    private func dim(_ row: SourceRow) -> Bool {
+        switch row.state {
+        case .ready(let scan): return VocabImport.prepare(scan, existing: Vocabulary.terms, sourceName: row.app?.name).candidates.isEmpty
+        case .notFound, .failed: return true
+        default: return false
+        }
+    }
+
+    @ViewBuilder private func rowIcon(_ row: SourceRow) -> some View {
+        if let icon = row.icon {
+            Image(nsImage: icon).resizable().interpolation(.high).frame(width: 30, height: 30)
+        } else if row.app == nil {
+            symbolTile(.shortcuts)   // 系统文本替换：键盘
+        } else {
+            symbolTile(.dictionary)
+        }
+    }
+
+    // MARK: - 粘贴
+
+    private var pasteView: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header(L.t("imp.paste"), L.t("imp.pasteDetail"))
+            line
+            InkTextEditor(text: $pasteText, placeholder: "Kubernetes\nPostgreSQL\nFigma", focus: $pasteFocused, size: 13)
+                .padding(20)
+            line
+            HStack {
+                Button(L.t("imp.back")) { step = .sources }.buttonStyle(SoftButtonStyle())
+                Spacer()
+                Button(L.t("imp.preview")) {
+                    showPreview(title: L.t("imp.fromPaste"), scan: VocabImport.parsePasted(pasteText, from: nil), source: nil, from: .paste)
+                }
+                .buttonStyle(InkButtonStyle(small: true))
+                .disabled(pasteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .opacity(pasteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.4 : 1)
+                .keyboardShortcut(.defaultAction)
+            }
+            .padding(16)
+        }
+        .onAppear { pasteFocused = true }
+    }
+
+    // MARK: - 预览、勾选
+
+    private var previewView: some View {
+        let list = prepared.candidates
+        let room = VocabImport.room   // 和手动添加一样：自动学到的词会被挤掉，不占位置
+        let count = selected.count
+        let adding = min(count, room)
+        return VStack(alignment: .leading, spacing: 0) {
+            header(previewTitle, list.isEmpty ? L.t("imp.nothingNew") : L.t("imp.selected", count, list.count))
+            line
+            if list.isEmpty {
+                VStack(spacing: 10) {
+                    Spacer()
+                    BrandMark(height: 22).opacity(0.7)
+                    Text(L.t("imp.nothingNew")).font(.system(size: 14, weight: .medium))
+                    notes(centered: true)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 30)
+            } else {
+                HStack {
+                    let all = count == list.count
+                    Button(all ? L.t("imp.selectNone") : L.t("imp.selectAll")) {
+                        selected = all ? [] : Set(list.map(\.id))
+                    }
+                    .buttonStyle(.plain).font(.system(size: 12.5, weight: .medium)).foregroundStyle(MP.ink)
+                    .pointerStyleIfAvailable(.arrow)
+                    Spacer()
+                }
+                .padding(.horizontal, 24).padding(.top, 12).padding(.bottom, 8)
+                Scroller {
+                    LazyVStack(spacing: 0) {
+                        ForEach(list) { c in
+                            CandidateRow(candidate: c, on: selected.contains(c.id), last: c.id == list.last?.id) {
+                                if selected.contains(c.id) { selected.remove(c.id) } else { selected.insert(c.id) }
+                            }
+                        }
+                    }
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(MP.card))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(MP.line, lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(.horizontal, 20).padding(.bottom, 12)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    notes(centered: false)
+                    if count > room {
+                        HStack(alignment: .firstTextBaseline, spacing: 7) {
+                            Circle().fill(MP.red).frame(width: 6, height: 6)
+                            Text(L.t("imp.full", Vocabulary.maxTerms, room)).font(.system(size: 12)).foregroundStyle(MP.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                .padding(.horizontal, 24).padding(.bottom, 12)
+            }
+            line
+            HStack {
+                Button(L.t("imp.back")) { step = backTo }.buttonStyle(SoftButtonStyle()).keyboardShortcut(.cancelAction)
+                Spacer()
+                if !list.isEmpty {
+                    Button(adding == 1 ? L.t("imp.importOne") : L.t("imp.importN", adding)) { commit() }
+                        .buttonStyle(InkButtonStyle(small: true))
+                        .disabled(adding == 0).opacity(adding == 0 ? 0.4 : 1)
+                        .keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(16)
+        }
+    }
+
+    /// 跳过了哪些、替换规则怎么处理
+    private func notes(centered: Bool) -> some View {
+        var parts: [String] = []
+        if prepared.already > 0 { parts.append(L.t("imp.skipped.already", prepared.already)) }
+        if prepared.snippets > 0 { parts.append(L.t("imp.skipped.snippets", prepared.snippets)) }
+        if prepared.tooLong > 0 { parts.append(L.t("imp.skipped.tooLong", prepared.tooLong)) }
+        if prepared.more > 0 { parts.append(L.t("imp.skipped.more", prepared.more)) }
+        let align: TextAlignment = centered ? .center : .leading
+        return VStack(alignment: centered ? .center : .leading, spacing: 4) {
+            if !parts.isEmpty {
+                Text(L.t("imp.skipped", parts.joined(separator: " · "))).multilineTextAlignment(align)
+            }
+            if prepared.hasReplacements { Text(L.t("imp.replaceNote")).multilineTextAlignment(align) }
+            if prepared.hasUnchecked { Text(L.t("imp.longNote")).multilineTextAlignment(align) }
+            if prepared.total == 0 { Text(L.t("imp.emptySource")).multilineTextAlignment(align) }
+        }
+        .font(.system(size: 12)).foregroundStyle(MP.muted).fixedSize(horizontal: false, vertical: true)
+    }
+
+    // MARK: - 引导：词表只在网上的软件
+
+    private var guidedView: some View {
+        let app = guidedApp ?? .willowVoice
+        let installed = guidedInstalled
+        let empty = pasteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && windowWords.isEmpty
+        return VStack(alignment: .leading, spacing: 0) {
+            header(L.t("imp.from", app.name), L.t("imp.guide.sub", app.name))
+            line
+            VStack(alignment: .leading, spacing: 12) {
+                guideStep(1, installed ? L.t("imp.guide.open", app.name) : L.t("imp.guide.openElsewhere", app.name)) {
+                    if installed {
+                        Button(L.t("imp.guide.openButton", app.name)) { VocabImport.openApp(app) }.buttonStyle(SoftButtonStyle())
+                    }
+                }
+                if app.readsWindow {
+                    // 不让复制的：用户停在它的词表页，我们读页面上的词（只读，不点它的按钮）
+                    guideStep(2, L.t("imp.read.step", app.name)) {
+                        Button(readingWindow ? L.t("imp.status.reading") : L.t("imp.read.button")) { readWindow(app) }
+                            .buttonStyle(InkButtonStyle(small: true)).disabled(readingWindow || !installed)
+                            .opacity(readingWindow || !installed ? 0.5 : 1)
+                    }
+                    guideStep(3, L.t("imp.read.tabs")) { EmptyView() }
+                    VStack(alignment: .leading, spacing: 3) {
+                        if !windowWords.isEmpty {
+                            Text(L.t("imp.read.total", windowWords.count)).font(.system(size: 12.5, weight: .semibold))
+                        }
+                        if let n = readNote { Text(n).font(.system(size: 12)).foregroundStyle(MP.muted).fixedSize(horizontal: false, vertical: true) }
+                    }
+                    .padding(.leading, 30)
+                    Text(L.t("imp.read.manual")).font(.system(size: 12)).foregroundStyle(MP.muted).padding(.top, 2)
+                } else {
+                    guideStep(2, L.t("imp.guide.copy")) { EmptyView() }
+                    guideStep(3, L.t("imp.guide.paste")) { EmptyView() }
+                }
+                InkTextEditor(text: $pasteText, placeholder: "Kubernetes\nPostgreSQL\nFigma", focus: $pasteFocused, size: 13)
+                    .padding(.top, 4)
+            }
+            .padding(20)
+            line
+            HStack {
+                Button(L.t("imp.back")) { step = .sources }.buttonStyle(SoftButtonStyle()).keyboardShortcut(.cancelAction)
+                Spacer()
+                Button(L.t("imp.preview")) {
+                    // 读到的词 + 自己输入 / 粘贴的
+                    var scan = VocabImport.parsePasted(pasteText, from: app)
+                    scan.entries = windowWords.map { VocabImport.Entry(term: $0) } + scan.entries
+                    showPreview(title: L.t("imp.from", app.name), scan: scan, source: app.name, from: .guided)
+                }
+                .buttonStyle(InkButtonStyle(small: true))
+                .disabled(empty).opacity(empty ? 0.4 : 1)
+                .keyboardShortcut(.defaultAction)
+            }
+            .padding(16)
+        }
+        .onAppear { pasteFocused = true }
+    }
+
+    /// 引导的一步：圆圈里的序号、一句话、右边可以放个按钮
+    private func guideStep<Trailing: View>(_ n: Int, _ text: String, @ViewBuilder trailing: () -> Trailing) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            Text("\(n)").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(MP.panel)
+                .frame(width: 20, height: 20).background(Circle().fill(MP.ink))
+            Text(text).font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            trailing()
+        }
+    }
+
+    // MARK: - 提示（云端、没找到、读不出来）
+
+    private var messageView: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header(message?.title ?? "", nil)
+            line
+            VStack(alignment: .leading, spacing: 12) {
+                Text(message?.text ?? "").font(.system(size: 13.5)).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+                if let d = message?.detail {
+                    Text(d).font(.system(size: 11, design: .monospaced)).foregroundStyle(MP.faint).textSelection(.enabled)
+                }
+                Spacer()
+            }
+            .padding(20)
+            line
+            HStack {
+                Button(L.t("imp.back")) { step = .sources }.buttonStyle(SoftButtonStyle()).keyboardShortcut(.cancelAction)
+                Spacer()
+                if message?.offerPaste == true {
+                    Button(L.t("imp.paste")) { beginPaste(nil); backTo = .message; step = .paste }.buttonStyle(InkButtonStyle(small: true))
+                        .keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(16)
+        }
+    }
+
+    // MARK: - 小部件
+
+    private func header(_ title: String, _ sub: String?) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.system(size: 17, weight: .semibold)).lineLimit(2)
+            if let sub { Text(sub).font(.system(size: 12)).foregroundStyle(MP.muted).fixedSize(horizontal: false, vertical: true) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(20)
+    }
+
+    private var line: some View { Rectangle().fill(MP.line).frame(height: 1) }
+
+    private func card<C: View>(@ViewBuilder _ c: () -> C) -> some View {
+        VStack(spacing: 0) { c() }
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(MP.card))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(MP.line, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func symbolTile(_ icon: Icon) -> some View {
+        IconView(icon: icon, size: 16, color: MP.ink)
+            .frame(width: 30, height: 30)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(MP.soft))
+    }
+
+    // MARK: - 动作
+
+    private func start() {
+        guard !started else { return }
+        started = true
+        let env = self.env
+        let apps = VocabImport.detect(env)
+        rows = apps.map { SourceRow(id: $0.rawValue, app: $0, name: $0.name, icon: env.isReal ? VocabImport.icon($0) : nil, state: .loading) }
+        rows.append(SourceRow(id: "textReplacements", app: nil, name: L.t("imp.textReplacements"), icon: nil,
+                              state: .ready(VocabImport.textReplacements(env))))
+        // 各软件在后台读（要复制数据库）；文稿等受保护的文件夹先不碰，用户点了再读
+        for app in apps {
+            Task.detached(priority: .userInitiated) {
+                let state = Self.load(app, env: env, allowProtected: false)
+                await MainActor.run {
+                    set(app, state)
+                    if case .open(let a)? = initial, a == app, let r = rows.first(where: { $0.app == a }) { open(r) }
+                }
+            }
+        }
+        switch initial {
+        case .paste(let text)?:
+            pasteText = text
+            showPreview(title: L.t("imp.fromPaste"), scan: VocabImport.parsePasted(text, from: nil), source: nil, from: .paste)
+        case .textReplacements?:
+            if let r = rows.last { open(r) }
+        case .file(let url)?:
+            openFile(url)
+        case .guideRead(let app, let preview)?:
+            guide(app)
+            readWindow(app) {
+                guard preview else { return }
+                showPreview(title: L.t("imp.from", app.name), scan: VocabImport.Scan(entries: windowWords.map { VocabImport.Entry(term: $0) }),
+                            source: app.name, from: .guided)
+            }
+        case .guide(let app, let text)?:
+            guide(app)
+            if let text {
+                pasteText = text
+                showPreview(title: L.t("imp.from", app.name), scan: VocabImport.parsePasted(text, from: app), source: app.name, from: .guided)
+            }
+        default: break
+        }
+    }
+
+    nonisolated private static func load(_ app: VocabImport.App, env: VocabImport.Env, allowProtected: Bool) -> RowState {
+        do {
+            return .ready(try VocabImport.read(app, env: env, allowProtected: allowProtected))
+        } catch is VocabImport.NeedsAccess {
+            return .needsAccess
+        } catch let f as VocabImport.Failure {
+            switch f {
+            case .notFound: return .notFound
+            case .cloudOnly: return .cloud
+            case .noAccess: return .noAccess
+            case .unreadable(let d): return .failed(d)
+            case .tooBig: return .failed("settings file is larger than \(VocabImport.maxFileSize / 1024 / 1024) MB")
+            }
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+    }
+
+    private func set(_ app: VocabImport.App, _ state: RowState) {
+        if let i = rows.firstIndex(where: { $0.app == app }) { rows[i].state = state }
+    }
+
+    /// retry：没权限的那一行点了先再读一次（用户可能刚在系统设置里允许了），还是不行再提示
+    private func open(_ row: SourceRow, retry: Bool = true) {
+        let name = row.name
+        switch row.state {
+        case .loading: break
+        case .ready(let scan):
+            showPreview(title: L.t("imp.from", name), scan: scan, source: row.app?.name, from: .sources)
+        case .needsAccess:
+            if let app = row.app { reload(app) }
+        case .noAccess where retry:
+            if let app = row.app { reload(app) }
+        case .noAccess:
+            show(Message(title: L.t("imp.failed.title", name), text: L.t("imp.noAccess.text", name), offerPaste: true))
+        case .cloud:
+            if let app = row.app { guide(app) }
+        case .notFound:
+            show(Message(title: L.t("imp.notFound.title", name), text: L.t("imp.notFound.text", name), offerPaste: true))
+        case .failed(let detail):
+            show(Message(title: L.t("imp.failed.title", name), text: L.t("imp.failed.text"), detail: detail, offerPaste: true))
+        }
+    }
+
+    /// 用户点了才读（受保护的文件夹）：读完接着打开这一行（预览，或者说明为什么读不了）
+    private func reload(_ app: VocabImport.App) {
+        set(app, .loading)
+        let env = self.env
+        Task.detached(priority: .userInitiated) {
+            let state = Self.load(app, env: env, allowProtected: true)
+            await MainActor.run {
+                set(app, state)
+                if step == .sources, let r = rows.first(where: { $0.app == app }) { open(r, retry: false) }
+            }
+        }
+    }
+
+    /// 引导导入：打开它的词表页面 → 复制 → 粘贴到这里
+    private func guide(_ app: VocabImport.App) {
+        beginPaste(app)
+        guidedApp = app
+        guidedInstalled = env.isReal && VocabImport.installedURL(app) != nil
+        step = .guided
+    }
+
+    /// 粘贴框换了来源就清空（免得把一个软件的词带到别的来源下）
+    private func beginPaste(_ app: VocabImport.App?) {
+        let owner = app?.rawValue ?? ""
+        if owner != pasteOwner { pasteText = ""; pasteOwner = owner; windowWords = []; readNote = nil }
+    }
+
+    /// 读它打开着的词表页（后台读：辅助功能每次问答都可能等一会儿；词多的要翻着读）。读几次累加（换个标签页再读）
+    private func readWindow(_ app: VocabImport.App, then: (@MainActor () -> Void)? = nil) {
+        readingWindow = true
+        readNote = nil
+        Task.detached(priority: .userInitiated) {
+            let r = await WindowWordReader.read(app)
+            await MainActor.run {
+                readingWindow = false
+                switch r {
+                case .success(let read):
+                    let before = windowWords.count
+                    for w in read.words where !windowWords.contains(w) { windowWords.append(w) }
+                    let added = windowWords.count - before
+                    readNote = read.byOCR ? L.t("imp.read.ocr", added) : L.t("imp.read.new", added)
+                case .failure(.notRunning): readNote = L.t("imp.read.notRunning", app.name)
+                case .failure(.notOnPage): readNote = L.t("imp.read.notOnPage", app.name)
+                case .failure: readNote = L.t("imp.read.failed")
+                }
+                then?()
+            }
+        }
+    }
+
+    private func show(_ m: Message) {
+        message = m
+        step = .message
+    }
+
+    private func pickFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json, .commaSeparatedText, .tabSeparatedText, .plainText, .propertyList, .xml]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.message = L.t("imp.fileDetail")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        openFile(url)
+    }
+
+    /// 读文件放到后台（大文件、还没从 iCloud 下载下来的文件会读很久）；超过 maxFileSize 的不读
+    private func openFile(_ url: URL) {
+        let token = UUID()
+        show(Message(title: L.t("imp.from", url.lastPathComponent), text: L.t("imp.status.reading"), reading: token))
+        Task.detached(priority: .userInitiated) {
+            let outcome: FileOutcome
+            do {
+                let scan = try VocabImport.readFile(url)
+                outcome = scan.entries.isEmpty && scan.snippets == 0 ? .failed("no words found") : .scan(scan)
+            } catch VocabImport.Failure.tooBig {
+                outcome = .tooBig
+            } catch VocabImport.Failure.unreadable(let d) {
+                outcome = .failed(d)
+            } catch {
+                outcome = .failed(nil)
+            }
+            await MainActor.run {
+                guard step == .message, message?.reading == token else { return }   // 用户已经返回了
+                switch outcome {
+                case .scan(let scan):
+                    showPreview(title: L.t("imp.from", url.lastPathComponent), scan: scan, source: nil, from: .sources)
+                case .tooBig:
+                    show(Message(title: L.t("imp.fileFailed.title"), text: L.t("imp.tooBig.text", VocabImport.maxFileSize / 1024 / 1024), offerPaste: true))
+                case .failed(let detail):
+                    show(Message(title: L.t("imp.fileFailed.title"), text: L.t("imp.fileFailed.text"), detail: detail, offerPaste: true))
+                }
+            }
+        }
+    }
+
+    private enum FileOutcome: Sendable {
+        case scan(VocabImport.Scan)
+        case tooBig
+        case failed(String?)
+    }
+
+    private func showPreview(title: String, scan: VocabImport.Scan, source: String?, from: Step) {
+        prepared = VocabImport.prepare(scan, existing: Vocabulary.terms, sourceName: source)
+        selected = Set(prepared.candidates.filter(\.suggested).map(\.id))
+        previewTitle = title
+        backTo = from
+        step = .preview
+    }
+
+    private func commit() {
+        // 和手动添加同一套规则（满了先挤掉自动学到的词、删过的不再算删过），放不下的不加
+        let added = VocabImport.merge(prepared.candidates.filter { selected.contains($0.id) }.map(\.term))
+        Prefs.shared.changed()
+        close(added)
+    }
+}
+
+/// 面板里的滚动区。离屏截图（--vocab-import-preview）时换成普通竖排：cacheDisplay 画不出 ScrollView 里的内容
+private struct Scroller<Content: View>: View {
+    @ViewBuilder var content: Content
+    var body: some View {
+        if VocabImportSheet.snapshot {
+            // 占满剩下的高度、内容贴顶，超出的裁掉（不然太长的列表会把整个面板撑开、居中）
+            VStack(spacing: 0) { content }.frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top).clipped()
+        } else {
+            ScrollView { content }
+        }
+    }
+}
+
+/// 来源列表的一行：图标、名字、一句状态，右边箭头
+private struct ChoiceRow<Leading: View>: View {
+    var title: String
+    var detail: String
+    var dim = false
+    var last: Bool
+    @ViewBuilder var leading: Leading
+    var action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Button(action: action) {
+                HStack(spacing: 12) {
+                    leading
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title).font(.system(size: 14, weight: .medium))
+                        Text(detail).font(.system(size: 12)).foregroundStyle(dim ? MP.faint : MP.muted).lineLimit(2)
+                    }
+                    Spacer(minLength: 8)
+                    IconView(icon: .next, size: 11, color: hover ? MP.ink : MP.faint, weight: 1.5)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 11)
+                .background(hover ? MP.hover : Color.clear)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .pointerStyleIfAvailable(.arrow)
+            .onHover { h in withAnimation(.easeOut(duration: 0.12)) { hover = h } }
+            if !last { Rectangle().fill(MP.line).frame(height: 1).padding(.leading, 56) }
+        }
+    }
+}
+
+/// 预览里的一条：勾选框、词，替换规则带一句“替换 xxx”
+private struct CandidateRow: View {
+    var candidate: VocabImport.Candidate
+    var on: Bool
+    var last: Bool
+    var toggle: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Button(action: toggle) {
+                HStack(spacing: 12) {
+                    CheckSquare(on: on)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(candidate.term).font(.system(size: 13.5)).lineLimit(2)
+                        if let o = candidate.original {
+                            Text(L.t("imp.replaces", o)).font(.system(size: 11.5)).foregroundStyle(MP.muted).lineLimit(1).truncationMode(.middle)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 14).padding(.vertical, candidate.original == nil ? 11 : 8)
+                .frame(minHeight: 42)
+                .background(hover ? MP.hover : Color.clear)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .pointerStyleIfAvailable(.arrow)
+            .onHover { hover = $0 }
+            if !last { Rectangle().fill(MP.line).frame(height: 1).padding(.leading, 42) }
+        }
+    }
+}
+
+/// 方形勾选框：选中是墨色底 + 白勾
+struct CheckSquare: View {
+    var on: Bool
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 5, style: .continuous).fill(on ? MP.ink : MP.card)
+            RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(on ? MP.ink : MP.faint, lineWidth: 1.2)
+            if on { IconView(icon: .check, size: 11, color: MP.panel, weight: 1.8) }
+        }
+        .frame(width: 17, height: 17)
+        .animation(.easeOut(duration: 0.1), value: on)
+    }
+}
+
+// MARK: - 调试 / 截图
+
+/// 命令行：
+///   SayHere --vocab-import-scan [假 home]          列出找到的软件、每个读到什么（不写任何东西）
+///   SayHere --vocab-import-file <文件>              按导入文件的方式读一个文件
+///   SayHere --vocab-import-preview <输出.png> <步骤> [假 home | real] [dark]
+///       步骤：sources、open:<软件，如 wisprFlow>、text（系统文本替换）、paste:<文字，\n 换行>、file:<路径>、
+///             guide:<软件>[:<粘贴的文字>]（词表只在网上的软件的引导页；给了文字就直接到预览）
+///   给了假 home 时，各软件的数据和偏好都从那里读（样例数据测试用）
+enum VocabImportDebug {
+    /// main.swift 启动时调用。顺便在后台清掉以前读到一半崩溃留在 $TMPDIR 的数据库副本（不耽误启动）
+    static func run(_ args: [String]) {
+        DispatchQueue.global(qos: .utility).async { SQLiteRead.removeLeftovers() }
+        VocabularyStoreDebug.run(args)   // --vocab-store-test：词表加密存储的自测（见 VocabularyStore）
+        guard args.count >= 2 else { return }
+        switch args[1] {
+        case "--vocab-import-scan":
+            let env = args.count >= 3 ? VocabImport.Env.fake(URL(fileURLWithPath: args[2])) : .real
+            MainActor.assumeIsolated {
+                for app in VocabImport.detect(env) {
+                    printScan(app.name, Result { try VocabImport.read(app, env: env) }, source: app.name)
+                }
+                printScan("Text Replacements", .success(VocabImport.textReplacements(env)), source: nil)
+            }
+            exit(0)
+        case "--vocab-import-merge":
+            // 读一个来源，把默认勾上的并入词表（和面板里点“导入”一样），打印前后。只该用 .build/debug/SayHere 跑：
+            // 那样写的是命令行程序自己的偏好域（SayHere），不是装好的 App（here.say.mac）
+            guard args.count >= 3 else { exit(2) }
+            let env = args.count >= 4 ? VocabImport.Env.fake(URL(fileURLWithPath: args[3])) : .real
+            MainActor.assumeIsolated {
+                let src = args[2]
+                let scan: VocabImport.Scan?
+                if src == "text" { scan = VocabImport.textReplacements(env) }
+                else if src.hasPrefix("file:") { scan = try? VocabImport.readFile(URL(fileURLWithPath: String(src.dropFirst(5)))) }
+                else { scan = VocabImport.App(rawValue: src).flatMap { try? VocabImport.read($0, env: env) } }
+                guard let scan else { print("can't read", src); exit(1) }
+                let p = VocabImport.prepare(scan, existing: Vocabulary.terms, sourceName: VocabImport.App(rawValue: src)?.name)
+                print("before:", Vocabulary.terms)
+                let added = VocabImport.merge(p.candidates.filter(\.suggested).map(\.term))
+                print("added \(added):", Vocabulary.terms)
+            }
+            exit(0)
+        case "--retranscribe":
+            // 重新转写一个会话文件夹（Retranscribe，和主窗口里的“重新转写”一样）。会改写那个文件夹里的 session.md：
+            // 只拿复制出来的文件夹测，别直接对 ~/.sayhere 里的录制跑
+            guard args.count >= 3 else { exit(2) }
+            let dir = URL(fileURLWithPath: args[2])
+            print("canRun:", Retranscribe.canRun(dir))
+            Task { @MainActor in
+                do { print(try await Retranscribe.run(dir: dir)) } catch { print("error:", error.localizedDescription) }
+                exit(0)
+            }
+            RunLoop.main.run()
+        case "--read-window":
+            // 读一个软件打开着的词表页（和导入面板里点“读取这一页”一样，只读）。要辅助功能权限，用 open 启动 .app：
+            //   open -n -W "build/Say Here.app" --args --read-window willowVoice <输出.txt> [ocr]
+            guard args.count >= 4, let app = VocabImport.App(rawValue: args[2]) else { exit(2) }
+            let forceOCR = args.count >= 5 && args[4] == "ocr"
+            NSApplication.shared.setActivationPolicy(.accessory)   // 截图识别要连上窗口服务器（App 里本来就有）
+            Task {
+                var out = "trusted: \(AX.isTrusted)\n"
+                if forceOCR {
+                    let pid = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleIDs[0]).first?.processIdentifier ?? 0
+                    out += "ocr: \(await WindowWordReader.ocrDebug(pid: pid, app: app))\n"
+                } else {
+                    switch await WindowWordReader.read(app) {
+                    case .success(let r): out += "ok ocr=\(r.byOCR) scrolled=\(r.scrolled)\n" + r.words.joined(separator: "\n") + "\n"
+                    case .failure(let f): out += "failed: \(f)\n"
+                    }
+                }
+                try? out.write(toFile: args[3], atomically: true, encoding: .utf8)
+                exit(0)
+            }
+            RunLoop.main.run()
+        case "--ax-dump":
+            // 把一个 App 窗口的辅助功能树写到文件里（看别的软件词表页长什么样）。只读。要辅助功能权限，所以要用 open 启动 .app：
+            //   open -n -W -a "build/Say Here.app" --args --ax-dump <bundle id> <输出.txt>
+            guard args.count >= 4 else { exit(2) }
+            var out = "trusted: \(AX.isTrusted)\n"
+            if let app = NSRunningApplication.runningApplications(withBundleIdentifier: args[2]).first {
+                out += WindowWordReader.dump(pid: app.processIdentifier)
+            } else {
+                out += "not running\n"
+            }
+            try? out.write(toFile: args[3], atomically: true, encoding: .utf8)
+            exit(0)
+        case "--recover-preview":
+            // 截图：胶囊上的“已取消录制 · 恢复”“没贴进去？按 ⌘V”，结果卡片和录制详情里的“重新转写”
+            //   SayHere --recover-preview <输出前缀> <会话目录（要有录屏和原始事件，比如复制出来的一次录制）>
+            guard args.count >= 4 else { exit(2) }
+            recoverPreview(out: args[2], dir: URL(fileURLWithPath: args[3]))
+        case "--vocab-import-file":
+            guard args.count >= 3 else { exit(2) }
+            printScan(args[2], Result { try VocabImport.readFile(URL(fileURLWithPath: args[2])) }, source: nil)
+            exit(0)
+        case "--vocab-import-preview":
+            guard args.count >= 4 else { exit(2) }
+            // 第 5 个参数：假 home 的路径；写 real 或 dark 就读这台 Mac 上的真实数据
+            preview(out: args[2], step: args[3], home: args.count >= 5 && !["dark", "real"].contains(args[4]) ? args[4] : nil, dark: args.contains("dark"))
+        default: return
+        }
+    }
+
+    private static func printScan(_ title: String, _ r: Result<VocabImport.Scan, Error>, source: String?) {
+        print("== \(title)")
+        switch r {
+        case .failure(let e): print("   error:", e)
+        case .success(let scan):
+            let p = VocabImport.prepare(scan, existing: Vocabulary.terms, sourceName: source)
+            print("   read \(scan.entries.count) entries, \(scan.snippets) snippets → \(p.candidates.count) new, \(p.already) already in, \(p.tooLong) too long")
+            for c in p.candidates { print("   [\(c.suggested ? "x" : " ")] \(c.term)\(c.original.map { "   ← \($0)" } ?? "")") }
+        }
+    }
+
+    private static func recoverPreview(out: String, dir: URL) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        MainActor.assumeIsolated {
+            func pill(_ text: String, action: String, icon: String, dock: PillDock) -> some View {
+                let m = PillModel()
+                m.phase = .notice(text); m.noticeAction = action; m.noticeIcon = icon; m.dock = dock
+                return PillView(model: m).frame(width: dock == .bottom ? 600 : 380, height: dock == .bottom ? 100 : 320)
+            }
+            let pills = HStack(alignment: .bottom, spacing: 24) {
+                VStack(spacing: 0) {
+                    pill(L.t("cancel.notice"), action: L.t("cancel.restore"), icon: "arrow.uturn.backward.circle.fill", dock: .bottom)
+                    pill(L.t("paste.missed"), action: "", icon: "doc.on.clipboard", dock: .bottom)
+                }
+                pill(L.t("cancel.notice"), action: L.t("cancel.restore"), icon: "arrow.uturn.backward.circle.fill", dock: .right)
+            }
+            .padding(20)
+            .background(LinearGradient(colors: [Color(white: 0.93), Color(white: 0.78)], startPoint: .top, endPoint: .bottom))
+            let r = ImageRenderer(content: pills)
+            r.scale = 2
+            if let img = r.cgImage {
+                try? NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out + "-pill.png"))
+            }
+            // 结果卡片、录制详情：要真的窗口才画得出按钮（ImageRenderer 画不了输入框、滚动视图）
+            let text = (try? String(contentsOf: dir.appendingPathComponent("session.md"), encoding: .utf8)) ?? ""
+            let card = NSHostingView(rootView: ResultEditor(draft: ResultDraft(session: text, dir: dir), onClose: {}).fixedSize())
+            var views: [(String, NSView, NSSize)] = [("card", card, NSSize(width: 460, height: 360))]
+            if let item = History.item(at: dir) {
+                views.append(("detail", NSHostingView(rootView: HistoryDetail(item: item, close: {})), NSSize(width: 680, height: 620)))
+            }
+            var windows: [NSWindow] = []
+            for (_, v, size) in views {
+                let w = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: size.width, height: size.height), styleMask: [.borderless],
+                                 backing: .buffered, defer: false)
+                w.contentView = v
+                w.orderFrontRegardless()
+                windows.append(w)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                for (name, v, _) in views {
+                    v.layoutSubtreeIfNeeded()
+                    if let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+                        v.cacheDisplay(in: v.bounds, to: rep)
+                        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out + "-\(name).png"))
+                    }
+                }
+                _ = windows
+                print("ok", out)
+                exit(0)
+            }
+        }
+        app.run()
+    }
+
+    private static func preview(out: String, step: String, home: String?, dark: Bool) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        VocabImportSheet.snapshot = true
+        MainActor.assumeIsolated {
+            let start: VocabImportSheet.PreviewStart
+            if step.hasPrefix("open:"), let a = VocabImport.App(rawValue: String(step.dropFirst(5))) { start = .open(a) }
+            else if step == "text" { start = .textReplacements }
+            else if step.hasPrefix("paste:") { start = .paste(String(step.dropFirst(6)).replacingOccurrences(of: "\\n", with: "\n")) }
+            else if step.hasPrefix("file:") { start = .file(URL(fileURLWithPath: String(step.dropFirst(5)))) }
+            else if step.hasPrefix("guide-read:") || step.hasPrefix("guide-preview:") {
+                let name = String(step.split(separator: ":", maxSplits: 1).last ?? "")
+                start = VocabImport.App(rawValue: name).map { .guideRead($0, preview: step.hasPrefix("guide-preview:")) } ?? .sources
+            }
+            else if step.hasPrefix("guide:") {
+                let parts = step.dropFirst(6).split(separator: ":", maxSplits: 1).map(String.init)
+                let text = parts.count > 1 ? parts[1].replacingOccurrences(of: "\\n", with: "\n").replacingOccurrences(of: "\\t", with: "\t") : nil
+                start = VocabImport.App(rawValue: parts.first ?? "").map { .guide($0, text) } ?? .sources
+            }
+            else { start = .sources }
+            let env = home.map { VocabImport.Env.fake(URL(fileURLWithPath: $0)) } ?? .real
+            let host = NSHostingView(rootView: VocabImportSheet(close: { _ in }, initial: start, env: env))
+            let win = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 540, height: 620), styleMask: [.borderless], backing: .buffered, defer: false)
+            if dark { win.appearance = NSAppearance(named: .darkAqua) }
+            win.contentView = host
+            win.orderFrontRegardless()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                host.layoutSubtreeIfNeeded()
+                if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                    host.cacheDisplay(in: host.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
+                }
+                print("ok", out)
+                exit(0)
+            }
+        }
+        app.run()
+    }
+}
