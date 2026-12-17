@@ -129,8 +129,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleExecutable</key><string>SayHere</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
-    <key>CFBundleShortVersionString</key><string>0.7.2</string>
-    <key>CFBundleVersion</key><string>19</string>
+    <key>CFBundleShortVersionString</key><string>0.7.3</string>
+    <key>CFBundleVersion</key><string>20</string>
     <!-- Sign-in: the say.here sign-in page returns to sayhere://auth?code=… when done (see Account.swift) -->
     <key>CFBundleURLTypes</key>
     <array><dict>
