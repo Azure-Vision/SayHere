@@ -1,23 +1,25 @@
 import AppKit
 import SwiftUI
 
-// MARK: - 输入框统一外观
-// 主窗口和反馈窗口里所有输入框（词表添加框、搜索框、反馈留言 / 联系方式、词表批量编辑）都用这一套：
-// - 平时：浅浅的底色 + 细描边，看得出是能输入的地方；
-// - 鼠标移上去：底色、描边略加深，光标变成文本光标；点到图标、四周留白处也能点进去；
-// - 点进去：底变亮、墨色细环 + 外面一圈淡淡的光晕 + 很轻的投影（不用信号红，免得像出错）；
-// - 有内容时左边的图标从淡灰变成墨色（词表的“＋”变成可以点的实心按钮），占位文字在点进去时变淡。
+// MARK: - Unified text field look
+// Every text field in the main window and the feedback window (dictionary add field, search
+// fields, feedback message / contact, dictionary bulk edit) uses this one style:
+// - At rest: a light tint + thin border, so it reads as a place to type;
+// - Hover: tint and border slightly darker, the cursor becomes an I-beam; clicking on the icon or the padding around also focuses it;
+// - Focused: lighter background, a thin ink ring + a faint glow around it + a very light shadow (no signal red, so it doesn't look like an error);
+// - With content: the icon on the left goes from light grey to ink (the dictionary's "+"
+//   becomes a solid clickable button), and the placeholder fades when focused.
 
 extension MP {
-    static let field = dyn(0xF6F4F0, 0x19191B)          // 平时的底
-    static let fieldHover = dyn(0xF0EDE7, 0x1F1F22)     // 悬停
-    static let fieldFocus = dyn(0xFFFFFF, 0x1D1D20)     // 点进去
+    static let field = dyn(0xF6F4F0, 0x19191B)          // at rest
+    static let fieldHover = dyn(0xF0EDE7, 0x1F1F22)     // hover
+    static let fieldFocus = dyn(0xFFFFFF, 0x1D1D20)     // focused
     static let fieldEdge = dyn(0xE3DFD7, 0x2D2D30)
     static let fieldEdgeHover = dyn(0xCDC8BE, 0x47474C)
-    static let fieldRing = dyn(0x7A756C, 0x8E8A82)      // 焦点细环（太黑像粗边框，用暖灰 + 外圈光晕）
+    static let fieldRing = dyn(0x7A756C, 0x8E8A82)      // focus ring (pure black looks like a thick border, so warm grey + an outer glow)
 }
 
-/// 只给 `--main-preview fields` 用：不用真的移鼠标、点进去，就能截出悬停 / 焦点状态
+/// Only for `--main-preview fields`: captures the hover / focus states without actually moving the mouse or clicking in
 struct FieldPreview: Equatable {
     var hover = false
     var focused = false
@@ -35,7 +37,7 @@ extension EnvironmentValues {
 }
 
 extension View {
-    /// 输入框的底、描边、焦点环、悬停和文本光标。`focus`：点到留白处时把焦点给输入框
+    /// A text field's background, border, focus ring, hover and I-beam cursor. `focus`: gives the field focus when the padding is clicked
     func fieldChrome(focused: Bool, radius: CGFloat = 10, focus: @escaping () -> Void) -> some View {
         modifier(FieldChrome(focused: focused, radius: radius, focus: focus))
     }
@@ -63,7 +65,7 @@ private struct FieldChrome: ViewModifier {
             }
             .overlay { shape.strokeBorder(f ? MP.fieldRing : h ? MP.fieldEdgeHover : MP.fieldEdge, lineWidth: 1).allowsHitTesting(false) }
             .background {
-                // 焦点时外面一圈淡淡的光晕
+                // A faint glow around it when focused
                 RoundedRectangle(cornerRadius: radius + 3.5, style: .continuous)
                     .strokeBorder(MP.ink.opacity(0.08), lineWidth: 3.5)
                     .padding(-3.5)
@@ -77,8 +79,9 @@ private struct FieldChrome: ViewModifier {
     }
 }
 
-/// 输入框的留白处：点了把焦点给输入框。
-/// 主窗口点“输入框以外”的地方会让输入框失去焦点（MainNSWindow.sendEvent），这块算输入框的一部分，所以已经点进去时再点留白，光标不会丢。
+/// A text field's padding: clicking it gives the field focus.
+/// In the main window, clicking "outside a text field" makes it lose focus (MainNSWindow.sendEvent); this
+/// counts as part of the field, so clicking the padding when already focused doesn't lose the caret.
 final class FieldClickView: NSView {
     var action: () -> Void = {}
     override func mouseDown(with event: NSEvent) { action() }
@@ -95,9 +98,10 @@ private struct FieldClickArea: NSViewRepresentable {
     func updateNSView(_ v: FieldClickView, context: Context) { v.action = action }
 }
 
-// MARK: - 单行输入框
+// MARK: - Single-line text field
 
-/// 单行输入框：左边可以放图标，右边可以放按钮。占位文字自己画（系统的占位颜色在深色下太淡，也不能随焦点变化）
+/// Single-line text field: optional icon on the left and buttons on the right. Draws its own
+/// placeholder (the system placeholder color is too faint in dark mode and can't change with focus)
 struct InkTextField<Leading: View, Trailing: View>: View {
     var placeholder: String
     @Binding var text: String
@@ -141,7 +145,7 @@ extension InkTextField where Leading == EmptyView, Trailing == EmptyView {
     }
 }
 
-/// 输入框左边的图标：平时淡灰，点进去或有内容时变成墨色
+/// The icon on the left of a text field: light grey at rest, ink when focused or with content
 struct FieldIcon: View {
     var icon: Icon
     var active: Bool
@@ -152,7 +156,7 @@ struct FieldIcon: View {
     }
 }
 
-/// 输入框里的小按钮（清空、关闭）：光标是普通箭头，悬停变深
+/// Small button inside a text field (clear, close): normal arrow cursor, darker on hover
 struct FieldInlineButton: View {
     var icon: Icon = .close
     var help: String
@@ -160,7 +164,7 @@ struct FieldInlineButton: View {
     @State private var hover = false
     var body: some View {
         Button(action: action) {
-            // 实心小圆里一个 ×（和图标同一套线条）
+            // An × in a small solid circle (same strokes as the icons)
             IconView(icon: icon, size: 8, color: MP.fieldFocus, weight: 1.4)
                 .frame(width: 15, height: 15)
                 .background(Circle().fill(hover ? MP.muted : MP.faint))
@@ -173,7 +177,7 @@ struct FieldInlineButton: View {
     }
 }
 
-// MARK: - 多行输入框
+// MARK: - Multi-line text field
 
 struct InkTextEditor: View {
     @Binding var text: String
@@ -202,7 +206,7 @@ struct InkTextEditor: View {
     }
 }
 
-// MARK: - 状态一览（--main-preview fields 截图核对用）
+// MARK: - State overview (for checking screenshots with --main-preview fields)
 
 struct FieldGallery: View {
     @State private var empty = ""

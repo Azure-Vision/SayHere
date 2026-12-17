@@ -2,71 +2,83 @@ import AppKit
 import Foundation
 import SQLite3
 
-/// 一键导入词表：从这台 Mac 上别的听写软件、系统“文本替换”、文件或一段粘贴的文字里把词带过来（界面见 VocabularyImportSheet）。
-/// 别的软件的数据只读不写：数据库先整个复制到临时文件夹再打开（只读打开 SQLite 也会建 / 改 -shm），用完删掉。
+/// One-click dictionary import: bring words over from other dictation apps on this Mac, the system's "Text Replacements",
+/// a file or pasted text (UI in VocabularyImportSheet).
+/// Other apps' data is only read, never written: databases are first copied whole to a temp folder and opened there
+/// (even a read-only SQLite open creates / modifies -shm), then deleted.
 ///
-/// 各软件的本地格式（2026-11 查的，版本变了可能会变；读不出来时界面上会提示改用文件或粘贴）：
-/// - Wispr Flow：~/Library/Application Support/Wispr Flow/flow.sqlite，表 Dictionary（phrase、replacement、isSnippet、isDeleted）。
-///   只有 phrase 是一个词；phrase + replacement 是替换规则（听到 phrase 写成 replacement）；isSnippet = 1 是文本片段。本机实测。
-/// - Typeless：词表只存在它的服务器上（/user/dictionary/list），本机 typeless.db 只有加密的历史记录，没有副本可读。本机实测。
-/// - Superwhisper：偏好 com.superduper.superwhisper 的 appFolderDirectory（没设时 ~/Documents，新版默认 ~/superwhisper）下
-///   superwhisper/settings/settings.json：vocabulary（字符串，或带 text 的对象）、replacements（{original, with}）。按公开资料。
-/// - VoiceInk：~/Library/Application Support/com.prakashjoshipax.VoiceInk/dictionary.store（2.x）和 default.store（更早），
-///   SwiftData 的 SQLite：ZVOCABULARYWORD.ZWORD、ZWORDREPLACEMENT.ZORIGINALTEXT（逗号隔开的几种写法）→ ZREPLACEMENTTEXT；
-///   再早的版本在偏好 com.prakashjoshipax.VoiceInk 里：CustomDictionaryItems / CustomVocabularyItems（JSON，[{word}]）、wordReplacements（字典）。按开源代码。
-/// - Aqua Voice：~/Library/Application Support/Aqua Voice/settings.json：dictionary（字符串）、replacements（{from, to}）。按公开资料。
-/// - Willow Voice（com.seewillow.WillowMac）：词表（Glossary，个人 + 团队）和快捷短语都在服务器上，App 定时取回放在内存里，
-///   本机保存的 JSON（preferences.json 等）里没有词表，界面也写着“离线时词表不起作用”。按 2.6.17 官方安装包里的程序确认，未装。
-///   官方没有导出（帮助中心只有 App 里的 Dictionary 页面，没有网页版、没有 CSV、没有打开词表页的链接）。
-/// 词表只在网上的（Typeless、Willow Voice）：装了才列出来（和别的软件一样），点了走引导：打开它的 Dictionary 页面，复制，粘贴
-/// （parsePasted 去掉一起复制进来的界面文字）。
-/// - Voice Cursor：~/Library/Application Support/VoiceCursor/voicecursor*.sqlite，表 dictionary_items（word、replacement、type）。本机实测（空表）。
-/// - 系统文本替换：NSSpellChecker.shared.userReplacementsDictionary（输入 → 替换成）。本机实测。
+/// Each app's local format (checked 2026-11, may change in new versions; if it can't be read, the UI suggests a file or pasting instead):
+/// - Wispr Flow: ~/Library/Application Support/Wispr Flow/flow.sqlite, table Dictionary (phrase, replacement, isSnippet, isDeleted).
+///   A phrase alone is a word; phrase + replacement is a replacement rule (hear phrase, write replacement);
+///   isSnippet = 1 is a text snippet. Verified on this Mac.
+/// - Typeless: the dictionary is only stored on its servers (/user/dictionary/list); the local typeless.db only has encrypted history,
+///   no copy to read. Verified on this Mac.
+/// - Superwhisper: under appFolderDirectory in the preferences com.superduper.superwhisper (~/Documents if unset, ~/superwhisper by default in newer versions),
+///   superwhisper/settings/settings.json: vocabulary (strings, or objects with text), replacements ({original, with}). Per public documentation.
+/// - VoiceInk: ~/Library/Application Support/com.prakashjoshipax.VoiceInk/dictionary.store (2.x) and default.store (earlier),
+///   SwiftData SQLite: ZVOCABULARYWORD.ZWORD, ZWORDREPLACEMENT.ZORIGINALTEXT (several spellings separated by commas) → ZREPLACEMENTTEXT;
+///   even earlier versions keep it in the preferences com.prakashjoshipax.VoiceInk: CustomDictionaryItems / CustomVocabularyItems (JSON, [{word}]),
+///   wordReplacements (dictionary). Per its open-source code.
+/// - Aqua Voice: ~/Library/Application Support/Aqua Voice/settings.json: dictionary (strings), replacements ({from, to}). Per public documentation.
+/// - Willow Voice (com.seewillow.WillowMac): the dictionary (Glossary, personal + team) and text shortcuts are all on the server;
+///   the app fetches them periodically and keeps them in memory,
+///   the JSON it saves locally (preferences.json etc.) has no dictionary, and its UI also says "the dictionary doesn't work offline". Confirmed from
+///   the program in the official 2.6.17 installer, not installed.
+///   No official export (the help center only has the Dictionary page in the app: no web version, no CSV, no link that opens the dictionary page).
+/// Apps whose dictionary is only online (Typeless, Willow Voice): listed only when installed (like the other apps);
+/// clicking one leads through a guide: open its Dictionary page, copy, paste
+/// (parsePasted removes the UI text copied along with it).
+/// - Voice Cursor: ~/Library/Application Support/VoiceCursor/voicecursor*.sqlite, table dictionary_items (word, replacement,
+///   type). Verified on this Mac (empty table).
+/// - System text replacements: NSSpellChecker.shared.userReplacementsDictionary (input → replace with). Verified on this Mac.
 ///
-/// 词表只收“词”：替换规则只带走改成的写法（转写时往这个写法上靠），文本片段不收；长短语、整句默认不勾。
+/// The dictionary only takes "words": from replacement rules only the corrected spelling is taken (transcription leans toward it),
+/// text snippets aren't taken; long phrases and whole sentences start unchecked.
 enum VocabImport {
 
-    // MARK: - 读出来的东西
+    // MARK: - What was read
 
-    /// 一条：term 进词表；original 是替换规则里原来的写法（只用来显示“替换 xxx”）
+    /// One entry: term goes into the dictionary; original is the spelling from a replacement rule (only used to show "replaces xxx")
     struct Entry: Hashable, Sendable {
         var term: String
         var original: String? = nil
     }
 
-    /// 一个来源里读出来的全部
+    /// Everything read from one source
     struct Scan: Sendable {
         var entries: [Entry] = []
-        var snippets = 0   // 文本片段（说一个短语插入一大段），词表不收
+        var snippets = 0   // text snippets (say a phrase, insert a long passage); the dictionary doesn't take them
     }
 
     enum Failure: Error, Sendable {
-        case notFound              // 没找到它存的词
-        case cloudOnly             // 词表只在它的服务器上
-        case unreadable(String)    // 读不出来 / 格式变了（附技术细节）
-        case noAccess              // 系统不让读（文稿等文件夹没授权）
-        case tooBig                // 文件太大，不像词表（见 maxFileSize）
+        case notFound              // none of its saved words found
+        case cloudOnly             // the dictionary is only on its servers
+        case unreadable(String)    // can't be read / format changed (with technical details)
+        case noAccess              // the system won't allow reading (Documents etc. not authorized)
+        case tooBig                // file too big to be a dictionary (see maxFileSize)
     }
 
-    /// 导入的文件、别的软件的 JSON 设置最大多少：词表文件一般只有几 KB，再大多半选错了文件（日志、整个导出）
+    /// Maximum size for imported files and other apps' JSON settings: dictionary files are usually only a few KB;
+    /// anything bigger is most likely the wrong file (logs, a full export)
     static let maxFileSize = 2 * 1024 * 1024
-    /// 预览里最多列多少条（词表本来最多 maxTerms 个，列太多界面会卡）
+    /// Maximum entries listed in the preview (the dictionary holds at most maxTerms anyway; listing too many makes the UI sluggish)
     static let maxCandidates = 1000
 
-    // MARK: - 来源
+    // MARK: - Sources
 
     enum App: String, CaseIterable, Identifiable, Sendable {
         case wisprFlow, typeless, superwhisper, voiceInk, aquaVoice, willowVoice, voiceCursor
 
         var id: String { rawValue }
 
-        /// 词表只存在它的服务器上（本机没有副本）：导入走“打开它的词表页面 → 复制 → 粘贴”
+        /// The dictionary is only stored on its servers (no copy on this Mac): import goes "open its dictionary page → copy → paste"
         var keepsWordsOnline: Bool { self == .typeless || self == .willowVoice }
-        /// 词表页不让全选复制（Willow 实测：Edit → Select All 是灰的，⌘A ⌘C 剪贴板不变）：引导用户打开词表页，
-        /// 我们用辅助功能读页面上的词（WindowWordReader），读不到时截图识别
+        /// The dictionary page doesn't allow select-all and copy (tested with Willow: Edit → Select All is grayed out,
+        /// ⌘A ⌘C leaves the clipboard unchanged): guide the user to open the dictionary page,
+        /// and we read the words on the page through Accessibility (WindowWordReader), falling back to screenshot recognition when that fails
         var readsWindow: Bool { self == .typeless || self == .willowVoice }
 
-        /// 软件名（导入来源列表里要显示，这是唯一写竞品名字的地方）
+        /// App name (shown in the import source list; this is the only place competitors' names are written)
         var name: String {
             switch self {
             case .wisprFlow: return "Wispr Flow"
@@ -91,7 +103,7 @@ enum VocabImport {
             }
         }
 
-        /// ~/Library/Application Support 下它的数据文件夹（有这个文件夹就算用过，哪怕软件已经删了）
+        /// Its data folder under ~/Library/Application Support (if the folder exists it counts as used, even if the app has been deleted)
         var supportFolder: String {
             switch self {
             case .wisprFlow: return "Wispr Flow"
@@ -105,7 +117,7 @@ enum VocabImport {
         }
     }
 
-    /// 读数据的地方：平时是当前用户；测试时换成一个假的 home（偏好直接读 <home>/Library/Preferences/<域>.plist）
+    /// Where data is read from: normally the current user; tests swap in a fake home (preferences are read directly from <home>/Library/Preferences/<domain>.plist)
     struct Env: @unchecked Sendable {
         var home: URL
         var isReal: Bool
@@ -115,7 +127,7 @@ enum VocabImport {
 
         var support: URL { home.appendingPathComponent("Library/Application Support", isDirectory: true) }
 
-        /// 别的软件的偏好（只读）
+        /// Another app's preferences (read-only)
         func defaults(_ domain: String) -> [String: Any]? {
             if isReal { return UserDefaults.standard.persistentDomain(forName: domain) }
             return NSDictionary(contentsOf: home.appendingPathComponent("Library/Preferences/\(domain).plist")) as? [String: Any]
@@ -123,21 +135,24 @@ enum VocabImport {
 
         func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
 
-        /// 系统要用户授权才能读的地方：文稿、桌面、下载、iCloud 云盘、Dropbox / Google Drive 这类（Library/CloudStorage）、
-        /// 别的 App 的容器、外接和网络磁盘。一碰系统就会弹授权框，只在用户点了这个来源以后才读。
-        /// 路径里的符号链接一级一级解析（~/superwhisper 可能链到 Dropbox 里），解析时不进受保护的地方
+        /// Places the system only lets you read with the user's authorization: Documents, Desktop, Downloads, iCloud Drive,
+        /// Dropbox / Google Drive and the like (Library/CloudStorage),
+        /// other apps' containers, external and network volumes. Touching them makes the system show a permission prompt,
+        /// so they're only read after the user clicks that source.
+        /// Symlinks in the path are resolved level by level (~/superwhisper may link into Dropbox), never stepping into protected places while resolving
         func isProtected(_ url: URL) -> Bool {
-            // home 本身不受保护，可以整个解析。用 realpath：URL.resolvingSymlinksInPath 会把 /private 去掉，和下面一级级解析的对不上
+            // home itself isn't protected and can be resolved whole. Use realpath: URL.resolvingSymlinksInPath strips /private,
+            // which wouldn't match the level-by-level resolution below
             let homePath = realpath(home.path, nil).map { p in defer { free(p) }; return String(cString: p) } ?? home.standardizedFileURL.path
             let inHome = ["Documents", "Desktop", "Downloads", "Pictures", "Movies", "Music", "Library/Mobile Documents",
                           "Library/CloudStorage", "Library/Containers", "Library/Group Containers"].map { homePath + "/" + $0 }
             func protected(_ p: String) -> Bool {
                 (inHome + ["/Volumes", "/Network", "/net"]).contains { p == $0 || p.hasPrefix($0 + "/") }
             }
-            // 不用 standardizedFileURL / resolvingSymlinksInPath：它们会把 /private 去掉（/private/tmp 变成 /tmp，又是个链接）
+            // Don't use standardizedFileURL / resolvingSymlinksInPath: they strip /private (/private/tmp becomes /tmp, which is a link again)
             func parts(_ p: String) -> [String] { p.split(separator: "/").map(String.init) }
-            var resolved: [String] = []        // 已经走过、解析好的各级
-            var rest = parts(url.path)         // 还没走的
+            var resolved: [String] = []        // levels already walked and resolved
+            var rest = parts(url.path)         // still to walk
             var hops = 0
             while !rest.isEmpty {
                 let c = rest.removeFirst()
@@ -147,8 +162,8 @@ enum VocabImport {
                 if protected(next) { return true }
                 if let dest = try? FileManager.default.destinationOfSymbolicLink(atPath: next) {
                     hops += 1
-                    if hops > 32 { return true }   // 链接绕圈：当成要授权的，不碰
-                    if dest.hasPrefix("/") { resolved = [] }   // 相对链接从链接所在的文件夹算
+                    if hops > 32 { return true }   // link loop: treat it as needing authorization and don't touch it
+                    if dest.hasPrefix("/") { resolved = [] }   // relative links are resolved from the link's own folder
                     rest = parts(dest) + rest
                     continue
                 }
@@ -158,19 +173,20 @@ enum VocabImport {
         }
     }
 
-    /// 导入面板里列哪些软件：这台 Mac 上装着的（按实际装了的 App 来，每行用它自己的图标）。
-    /// 卸载了、只留着数据的不列。测试用的假 home 没法看装没装，按有没有它的数据算
+    /// Which apps the import panel lists: the ones installed on this Mac (go by the apps actually installed, each row with its own icon).
+    /// Uninstalled ones with only data left aren't listed. The fake home used in tests can't tell what's installed, so it goes by whether its data exists
     static func detect(_ env: Env) -> [App] {
         App.allCases.filter { app in
             if env.isReal { return installedURL(app) != nil }
             if env.exists(env.support.appendingPathComponent(app.supportFolder)) { return true }
-            // ~/superwhisper 只看链接本身，不跟进去（可能链到要授权的地方）
+            // For ~/superwhisper only look at the link itself, don't follow it (it may link into a place that needs authorization)
             if app == .superwhisper, (try? FileManager.default.attributesOfItem(atPath: env.home.appendingPathComponent("superwhisper").path)) != nil { return true }
             return app.bundleIDs.contains(where: { !(env.defaults($0) ?? [:]).isEmpty })
         }
     }
 
-    /// 装在这台 Mac 上的位置（没装返回 nil）。系统记着的位置可能已经删了、在废纸篓里，或是卸下的安装盘，这些不算
+    /// Where it's installed on this Mac (nil if not installed). The location the system remembers may have been deleted, be in the Trash,
+    /// or be on an ejected disk image; those don't count
     static func installedURL(_ app: App) -> URL? {
         let fm = FileManager.default
         for id in app.bundleIDs {
@@ -182,19 +198,21 @@ enum VocabImport {
         return nil
     }
 
-    /// 打开它（引导导入的第一步）。没有打开词表页面的公开链接，只能打开 App，词表页面由用户自己点进去
+    /// Open it (the first step of guided import). There's no public link to the dictionary page, so only the app can be opened;
+    /// the user clicks into the dictionary page themselves
     static func openApp(_ app: App) {
         guard let url = installedURL(app) else { return }
         NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
     }
 
-    /// 它自己的图标（从装着的 .app 里取）
+    /// Its own icon (taken from the installed .app)
     static func icon(_ app: App) -> NSImage? {
         installedURL(app).map { NSWorkspace.shared.icon(forFile: $0.path) }
     }
 
-    /// 读一个软件的词表。allowProtected = false 时不碰文稿等受保护的文件夹（打开导入面板时先数一遍用），
-    /// 那样的来源抛 NeedsAccess，由用户点了再读
+    /// Read one app's dictionary. With allowProtected = false, protected folders like Documents aren't touched
+    /// (used for the first count when the import panel opens);
+    /// such sources throw NeedsAccess and are read once the user clicks
     static func read(_ app: App, env: Env, allowProtected: Bool = true) throws -> Scan {
         switch app {
         case .wisprFlow: return try wisprFlow(env)
@@ -207,10 +225,10 @@ enum VocabImport {
         }
     }
 
-    /// 读 superwhisper 要碰文稿文件夹：先不读，等用户点
+    /// Reading superwhisper touches the Documents folder: don't read yet, wait for the user to click
     struct NeedsAccess: Error {}
 
-    // MARK: - 各软件
+    // MARK: - Each app
 
     private static func wisprFlow(_ env: Env) throws -> Scan {
         let db = env.support.appendingPathComponent("Wispr Flow/flow.sqlite")
@@ -280,7 +298,7 @@ enum VocabImport {
                 }
             } catch { lastError = error }
         }
-        // 更早的版本存在偏好里
+        // Earlier versions store it in preferences
         let prefs = env.defaults("com.prakashjoshipax.VoiceInk") ?? [:]
         for key in ["CustomVocabularyItems", "CustomDictionaryItems"] {
             guard let items = jsonValue(prefs[key]) as? [Any] else { continue }
@@ -315,7 +333,7 @@ enum VocabImport {
         return scan
     }
 
-    /// 读别人的一个文件（只读）：太大抛 tooBig，没权限（文稿等文件夹没授权）抛 noAccess
+    /// Read one of another app's files (read-only): throws tooBig if too big, noAccess without permission (Documents etc. not authorized)
     static func readData(_ url: URL) throws -> Data {
         if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > maxFileSize { throw Failure.tooBig }
         do {
@@ -326,14 +344,14 @@ enum VocabImport {
     }
 
     private static func readJSONObject(_ url: URL) throws -> [String: Any] {
-        let data = try readData(url)   // 没权限、太大的错误要原样抛出去，不能被下面的 try? 吞掉
+        let data = try readData(url)   // permission and too-big errors must be thrown as is, not swallowed by the try? below
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw Failure.unreadable("\(url.lastPathComponent) is not a JSON object")
         }
         return obj
     }
 
-    /// 系统不让读（没授权）：Cocoa 的 NoPermission，或底层的 EPERM / EACCES
+    /// The system won't allow reading (not authorized): Cocoa's NoPermission, or the underlying EPERM / EACCES
     static func isPermission(_ error: Error) -> Bool {
         var e: NSError? = error as NSError
         while let ns = e {
@@ -344,9 +362,10 @@ enum VocabImport {
         return false
     }
 
-    /// Willow Voice：词表（它叫 Glossary）在服务器上，2.6.17 只在内存里定时刷新，本机没有副本 → 只存在云端。
-    /// 以后的版本要是存到本机，先按名字找：偏好 com.seewillow.WillowMac 里像词表的键，
-    /// ~/Library/Application Support/com.seewillow.WillowMac 里像词表的 JSON 文件和 SQLite 表
+    /// Willow Voice: the dictionary (which it calls Glossary) is on the server; 2.6.17 only refreshes it periodically in memory,
+    /// with no copy on this Mac → cloud only.
+    /// In case a later version stores it locally, look by name first: dictionary-like keys in the preferences com.seewillow.WillowMac,
+    /// dictionary-like JSON files and SQLite tables in ~/Library/Application Support/com.seewillow.WillowMac
     private static func willowVoice(_ env: Env) throws -> Scan {
         var scan = Scan()
         var found = false
@@ -362,15 +381,17 @@ enum VocabImport {
         return scan
     }
 
-    /// 名字像词表的键、文件、表（dictionary、vocabulary、glossary、custom words……），排除历史、缓存
+    /// Keys, files and tables whose names look like a dictionary (dictionary, vocabulary, glossary, custom words…), excluding history and caches
     static func isDictionaryName(_ name: String) -> Bool {
         let n = name.lowercased()
         guard !["history", "cache", "log", "transcript", "recording"].contains(where: { n.contains($0) }) else { return false }
         return ["dictionar", "vocab", "glossar", "customword", "custom_word", "userword", "user_word", "replacement"].contains { n.contains($0) }
     }
 
-    /// 在一个软件的数据文件夹里找词表：名字像词表的 JSON / plist 文件，和 SQLite 里名字像词表的表（列名按常见的认）。
-    /// 什么都没找到返回 nil；找到了像词表的表却读不出来才抛错。不是 SQLite 的 .db / .store（加密的、别的格式）直接跳过
+    /// Look for a dictionary in an app's data folder: dictionary-like JSON / plist files, and SQLite tables with dictionary-like names
+    /// (columns recognized by common names).
+    /// Returns nil if nothing is found; throws only if a dictionary-like table is found but can't be read. .db / .store files that aren't SQLite
+    /// (encrypted, other formats) are skipped
     static func probeFolder(_ folder: URL) throws -> Scan? {
         let fm = FileManager.default
         guard let walker = fm.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
@@ -381,7 +402,7 @@ enum VocabImport {
         for case let url as URL in walker {
             if walker.level > 3 { walker.skipDescendants(); continue }
             let name = url.lastPathComponent, ext = url.pathExtension.lowercased()
-            // 浏览器内核的缓存、日志这类文件夹不进去
+            // Don't descend into browser-engine folders like caches and logs
             if ["Cache", "Code Cache", "GPUCache", "Crashpad", "blob_storage", "Logs", "sentry", "Partitions"].contains(name) { walker.skipDescendants(); continue }
             guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
             if ["json", "plist"].contains(ext), isDictionaryName(name) {
@@ -403,7 +424,8 @@ enum VocabImport {
         return found ? scan : nil
     }
 
-    /// 读一张名字像词表的表：列名按常见的认（不管下划线，Core Data 的 Z 前缀也认）。认不出哪一列是词返回 nil
+    /// Read a table with a dictionary-like name: columns recognized by common names (ignoring underscores,
+    /// Core Data's Z prefix recognized too). Returns nil if no column can be identified as the word
     private static func probeTable(_ db: URL, table: String, columns cols: [String]) throws -> Scan? {
         guard let rows = try SQLiteRead.rows(db, table: table, columns: cols, required: []) else { return nil }
         func col(_ names: [String]) -> String? {
@@ -455,7 +477,7 @@ enum VocabImport {
         return scan
     }
 
-    /// 系统“文本替换”（系统设置 → 键盘 → 文本替换）：输入 → 替换成
+    /// System "Text Replacements" (System Settings → Keyboard → Text Replacements): input → replace with
     @MainActor static func textReplacements(_ env: Env) -> Scan {
         var map: [String: String] = [:]
         if env.isReal {
@@ -468,10 +490,10 @@ enum VocabImport {
         return Scan(entries: map.sorted { $0.key < $1.key }.map { Entry(term: $0.value, original: $0.key) })
     }
 
-    // MARK: - 文件和粘贴的文字
+    // MARK: - Files and pasted text
 
-    /// json / csv / tsv / txt / plist。认得出各软件自己导出的格式（VoiceInk 的 voiceink.dictionary、
-    /// Superwhisper 的 settings.json、系统文本替换拖出来的 plist……），认不出的按“每行一个词”读
+    /// json / csv / tsv / txt / plist. Recognizes the formats each app exports (VoiceInk's voiceink.dictionary,
+    /// Superwhisper's settings.json, the plist dragged out of system text replacements…); anything unrecognized is read as "one word per line"
     static func readFile(_ url: URL) throws -> Scan {
         let data = try readData(url)
         let ext = url.pathExtension.lowercased()
@@ -494,8 +516,8 @@ enum VocabImport {
         return parseText(body)
     }
 
-    /// 粘贴的文字、txt：每行一个词；“a → b”“a -> b”“a => b”、Tab 隔开的两列算替换规则；
-    /// 只有一行时也按逗号、顿号、分号拆开（“Kubernetes, PostgreSQL, Figma”）
+    /// Pasted text, txt: one word per line; "a → b", "a -> b", "a => b" and two tab-separated columns count as replacement rules;
+    /// with only one line, also split on commas, enumeration commas and semicolons ("Kubernetes, PostgreSQL, Figma")
     static func parseText(_ text: String) -> Scan {
         var lines = text.components(separatedBy: .newlines)
         let nonEmpty = lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
@@ -506,7 +528,7 @@ enum VocabImport {
         var scan = Scan()
         for raw in lines {
             var line = raw.trimmingCharacters(in: .whitespaces)
-            // 列表符号：- • * · 和 “1.” “2)”
+            // List markers: - • * · and "1." "2)"
             if let r = line.range(of: #"^(?:[-•*·–]\s+|\d{1,3}[.)]\s+)"#, options: .regularExpression) { line.removeSubrange(r) }
             guard !line.isEmpty else { continue }
             if let pair = splitPair(line) {
@@ -518,15 +540,16 @@ enum VocabImport {
         return scan
     }
 
-    /// 从别的软件的词表页面复制过来的文字（引导导入）：按 parseText 读，再去掉一起复制进来的界面文字：
-    /// 标题、页签、按钮（All Terms、Add Term……）、“12 terms”这类计数、只有符号的行。from 为 nil（普通粘贴）时只去掉只有符号的行
+    /// Text copied from another app's dictionary page (guided import): read with parseText, then remove UI text copied along with it:
+    /// titles, tabs, buttons (All Terms, Add Term…), counts like "12 terms", lines with only symbols. With from = nil
+    /// (plain paste) only lines with only symbols are removed
     static func parsePasted(_ text: String, from app: App?) -> Scan {
         var scan = parseText(text)
         scan.entries.removeAll { $0.original == nil && isInterfaceText($0.term, strict: app != nil) }
         return scan
     }
 
-    /// 词表页面上常见的界面文字（小写）。Willow 的词表页面分 All Terms / My Terms / Team Terms / Auto Learning（帮助中心）
+    /// Common UI text on dictionary pages (lowercased). Willow's dictionary page has All Terms / My Terms / Team Terms / Auto Learning (help center)
     private static let interfaceLabels: Set<String> = [
         "dictionary", "my dictionary", "personal dictionary", "team dictionary", "terms", "words", "vocabulary",
         "all terms", "my terms", "team terms", "personal terms", "auto learning", "auto-learning", "auto learned", "auto-learned",
@@ -554,8 +577,8 @@ enum VocabImport {
         return nil
     }
 
-    /// CSV：有表头时按列名找（word / term / phrase …，replacement / to / with …）；
-    /// 没表头时每行正好两列算“原来的写法, 改成”，否则每格一个词
+    /// CSV: with a header, find columns by name (word / term / phrase …, replacement / to / with …);
+    /// without a header, rows of exactly two columns count as "original spelling, corrected", otherwise each cell is one word
     static func parseCSV(_ text: String, separator: Character = ",") -> Scan {
         let rows = csvRows(text, separator: separator).map { $0.map { $0.trimmingCharacters(in: .whitespaces) } }.filter { $0.contains { !$0.isEmpty } }
         guard let first = rows.first else { return Scan() }
@@ -565,7 +588,7 @@ enum VocabImport {
         let originalNames = ["original", "from", "original_text", "shortcut", "replace", "heard", "misspelling", "sounds_like", "phrase", "word"]
         var target = header.firstIndex { targetNames.contains($0) }
         var termCol = header.firstIndex { termNames.contains($0) }
-        // 只有一列时，第一格是 Text、Name、Value 这类也可能就是一个词：只有明确是表头的名字才当表头
+        // With only one column, a first cell like Text, Name or Value may just be a word: only clearly header names are treated as a header
         if rows.allSatisfy({ $0.count == 1 }), !["word", "words", "term", "terms", "vocabulary", "keyword", "keywords"].contains(header[0]) {
             target = nil; termCol = nil
         }
@@ -595,7 +618,7 @@ enum VocabImport {
         return scan
     }
 
-    /// 带引号的 CSV（"a, b" 当一格，"" 是一个引号）
+    /// CSV with quotes ("a, b" is one cell, "" is one quote)
     static func csvRows(_ text: String, separator: Character) -> [[String]] {
         var rows: [[String]] = [], row: [String] = [], cell = ""
         var quoted = false
@@ -622,7 +645,7 @@ enum VocabImport {
         return rows
     }
 
-    /// JSON / plist 里的结构：认识的几种直接按格式读，其他的找常见的键
+    /// Structures in JSON / plist: known formats are read directly, others are searched for common keys
     static func parseObject(_ obj: Any) -> Scan {
         var scan = Scan()
         collect(obj, into: &scan, depth: 0)
@@ -661,12 +684,12 @@ enum VocabImport {
             }
         }
         if used { return }
-        // 单独一条
+        // A single entry
         if str(dict, ["word", "term", "text", "phrase", "replacement", "with", "to"]) != nil {
             entry(from: dict, into: &scan, snippet: false)
             return
         }
-        // 整个对象是 { 原来的写法: 改成 }
+        // The whole object is { original spelling: corrected }
         if depth == 0, !dict.isEmpty, dict.values.allSatisfy({ $0 is String }) {
             for (from, to) in dict.sorted(by: { $0.key < $1.key }) {
                 if let to = to as? String { scan.entries.append(Entry(term: to, original: from)) }
@@ -678,11 +701,11 @@ enum VocabImport {
         if (d["isDeleted"] as? Bool) == true || (d["isDeleted"] as? Int) == 1 || (d["on"] as? Int) == 0 { return }
         if snippet || (d["isSnippet"] as? Bool) == true || (d["isSnippet"] as? Int) == 1
             || ((d["type"] as? String)?.lowercased().contains("snippet") ?? false) { scan.snippets += 1; return }
-        // 系统文本替换拖出来的 plist：{shortcut: 输入, phrase: 替换成}
+        // The plist dragged out of system text replacements: {shortcut: input, phrase: replace with}
         if let phrase = str(d, ["phrase"]), let shortcut = str(d, ["shortcut"]) {
             scan.entries.append(Entry(term: phrase, original: shortcut)); return
         }
-        // VoiceInk 导出：{sources: [..], replacement}
+        // VoiceInk export: {sources: [..], replacement}
         let sources = (d["sources"] as? [String])?.filter { !$0.isEmpty }.joined(separator: ", ")
         if let to = str(d, ["replacement", "with", "to", "replacementText", "replace_with"]) {
             let from = str(d, ["original", "from", "originalText", "replace", "phrase", "word", "text", "term"]) ?? sources.flatMap { $0.isEmpty ? nil : $0 }
@@ -698,35 +721,36 @@ enum VocabImport {
         return nil
     }
 
-    /// 偏好里存成 Data / 字符串的 JSON
+    /// JSON stored as Data / a string in preferences
     private static func jsonValue(_ v: Any?) -> Any? {
         if let d = v as? Data { return try? JSONSerialization.jsonObject(with: d) }
         if let s = v as? String, s.hasPrefix("[") || s.hasPrefix("{") { return try? JSONSerialization.jsonObject(with: Data(s.utf8)) }
         return v
     }
 
-    // MARK: - 预览：整理成可以勾选的一条条
+    // MARK: - Preview: turn it into checkable entries
 
     struct Candidate: Identifiable, Hashable, Sendable {
         let id: Int
         let term: String
         let original: String?
-        let suggested: Bool   // 默认勾上
+        let suggested: Bool   // checked by default
     }
 
     struct Prepared: Sendable {
         var candidates: [Candidate] = []
-        var already = 0       // 已经在词表里
-        var tooLong = 0       // 太长，不像一个词
+        var already = 0       // already in the dictionary
+        var tooLong = 0       // too long to be a word
         var snippets = 0
-        var more = 0          // 超出 maxCandidates，没列出来的
-        var total = 0         // 读到的条数（片段也算）
+        var more = 0          // beyond maxCandidates, not listed
+        var total = 0         // number of entries read (snippets included)
         var hasReplacements: Bool { candidates.contains { $0.original != nil } }
         var hasUnchecked: Bool { candidates.contains { !$0.suggested } }
     }
 
-    /// 清理、去重（不分大小写），去掉已经在词表里的；来源软件自己内置的名字（如它的品牌名）不带过来。
-    /// 像一个词的默认勾上；长短语、整句（不管是替换规则、粘贴的还是别的软件词表里的）默认不勾：进了词表会被当成转写的上下文词
+    /// Clean up, dedupe (case-insensitive), drop ones already in the dictionary; names built into the source app (like its brand name) aren't brought over.
+    /// Word-like ones start checked; long phrases and whole sentences (whether replacement rules, pasted,
+    /// or from another app's dictionary) start unchecked: in the dictionary they'd become context words for transcription
     static func prepare(_ scan: Scan, existing: [String], sourceName: String? = nil) -> Prepared {
         var p = Prepared(snippets: scan.snippets, total: scan.entries.count + scan.snippets)
         let have = Set(existing.map { $0.lowercased() })
@@ -753,8 +777,10 @@ enum VocabImport {
             .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}")))
     }
 
-    /// 像不像一个词（名字、术语），而不是短语、句子：短（≤ 40 个字符、≤ 4 个词），不以句号、感叹号、问号结尾，
-    /// 中间没有逗号、分号这类断句的标点；中日韩文字不用空格隔词，超过 12 个字多半是一句话
+    /// Whether it looks like a word (a name, a term) rather than a phrase or sentence: short (≤ 40 characters, ≤ 4 words), not ending in a period,
+    /// exclamation or question mark,
+    /// no sentence-breaking punctuation like commas or semicolons inside; CJK text doesn't separate words with spaces,
+    /// so more than 12 characters is most likely a sentence
     static func looksLikeTerm(_ t: String) -> Bool {
         guard t.count <= 40, t.split(whereSeparator: \.isWhitespace).count <= 4 else { return false }
         guard let last = t.last, !".!?。！？…".contains(last) else { return false }
@@ -765,14 +791,15 @@ enum VocabImport {
         return cjk <= 12
     }
 
-    /// 还能导入几个：和手动添加一样，只算手动的词（最多 maxTerms 个）；自动学到的词放不下时会被挤掉，不占位置
+    /// How many more can be imported: same as adding by hand, only manual words count (at most maxTerms);
+    /// auto-learned words get pushed out when there's no room and don't take a spot
     static var room: Int {
         let auto = Set(Vocabulary.autoTerms)
         return max(0, Vocabulary.maxTerms - Vocabulary.terms.filter { !auto.contains($0) }.count)
     }
 
-    /// 并入词表，和手动添加同一套规则（Vocabulary.addManual）：满了先挤掉最旧的自动学到的词，
-    /// 以前删掉 / 撤销过的词不再算删过；放不下的（超出 room）不加。返回真正加进去的个数
+    /// Merge into the dictionary with the same rules as adding by hand (Vocabulary.addManual): when full, push out the oldest auto-learned word first,
+    /// words deleted / undone before are no longer counted as deleted; ones that don't fit (beyond room) aren't added. Returns how many were actually added
     @discardableResult
     static func merge(_ terms: [String]) -> Int {
         var seen = Set(Vocabulary.terms.map { $0.lowercased() })
@@ -790,7 +817,7 @@ enum VocabImport {
     }
 }
 
-// MARK: - SQLite（只读别人的数据库）
+// MARK: - SQLite (reading other apps' databases only)
 
 enum SQLiteRead {
     struct Row {
@@ -808,7 +835,7 @@ enum SQLiteRead {
         }
     }
 
-    /// 所有表和它们的列（同样先复制再读）
+    /// All tables and their columns (also copied first, then read)
     static func schema(_ db: URL) throws -> [String: [String]] {
         try withCopy(db) { h in
             var out: [String: [String]] = [:]
@@ -819,8 +846,8 @@ enum SQLiteRead {
         }
     }
 
-    /// 把数据库连同 -wal 复制到临时文件夹（APFS 上是克隆，很快），读一张表，删掉副本。
-    /// 表不存在返回 nil；少了必需的列、打不开时抛 Failure.unreadable
+    /// Copy the database along with -wal to a temp folder (a clone on APFS, fast), read one table, delete the copy.
+    /// Returns nil if the table doesn't exist; throws Failure.unreadable if a required column is missing or it can't be opened
     static func rows(_ db: URL, table: String, columns: [String], required: [String]) throws -> [Row]? {
         try withCopy(db) { h in
             let tables = try query(h, "SELECT name FROM sqlite_master WHERE type = 'table'").compactMap { $0.values["name"] as? String }
@@ -834,17 +861,19 @@ enum SQLiteRead {
         }
     }
 
-    /// 文件开头是不是 SQLite 的标记（加密的库、别的格式起名叫 .db / .store 的不算）
+    /// Whether the file starts with the SQLite header (encrypted databases and other formats named .db / .store don't count)
     static func isSQLite(_ url: URL) -> Bool {
         guard let h = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? h.close() }
         return (try? h.read(upToCount: 16)) == Data("SQLite format 3\0".utf8)
     }
 
-    /// 复制到临时文件夹、打开副本、交给 body，最后关掉并删掉副本。
-    /// 不直接打开对方的库：哪怕只读打开，WAL 模式的库也会在对方文件夹里建 / 改 -shm（实测），违反“只读不写”。
-    /// 复制的时候对方可能正在写（主库和 -wal 是先后复制的），所以复制前后对一下大小和修改时间，变了就重来；
-    /// 读副本时报“损坏”而对方的库刚好又变了，也重来。最多 3 次，第 3 次照读
+    /// Copy to a temp folder, open the copy, hand it to body, then close and delete the copy.
+    /// Never open the other app's database directly: even opened read-only, a WAL-mode database creates / modifies -shm in the other app's folder
+    /// (tested), which breaks "read only, never write".
+    /// The other app may be writing while we copy (the main database and -wal are copied one after the other),
+    /// so compare size and modification time before and after copying and retry if they changed;
+    /// also retry if reading the copy reports "corrupt" and the other app's database has just changed again. At most 3 tries; the 3rd is read regardless
     private static func withCopy<T>(_ db: URL, _ body: (OpaquePointer) throws -> T) throws -> T {
         _ = leftoversRemoved
         var attempt = 0
@@ -869,8 +898,9 @@ enum SQLiteRead {
         let before = stamp(db)
         do {
             try fm.copyItem(at: db, to: copy)
-            // -wal：还没合并进主库的改动；-journal：上次写到一半留下的回滚日志（打开副本时 SQLite 会用它回滚）。
-            // -shm 不复制：它只是 -wal 的索引，副本上 SQLite 会按 -wal 重建，免得用上一份和 -wal 对不上的旧索引
+            // -wal: changes not yet merged into the main database; -journal: a rollback journal left by an interrupted write
+            // (SQLite uses it to roll back when opening the copy).
+            // -shm isn't copied: it's only an index for -wal, and SQLite rebuilds it from -wal on the copy, so a stale index that doesn't match -wal isn't used
             for suffix in ["-wal", "-journal"] {
                 let side = URL(fileURLWithPath: db.path + suffix)
                 if fm.fileExists(atPath: side.path) { try? fm.copyItem(at: side, to: URL(fileURLWithPath: copy.path + suffix)) }
@@ -881,7 +911,7 @@ enum SQLiteRead {
         }
         if !last, stamp(db) != before { throw Race.changed }
         var h: OpaquePointer?
-        // 打开的是自己的副本：可写，好让 SQLite 把 -wal 里还没合并的内容读进来
+        // It's our own copy that's opened: writable, so SQLite can read in what's not yet merged from -wal
         guard sqlite3_open_v2(copy.path, &h, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK, let h else {
             sqlite3_close(h)
             throw VocabImport.Failure.unreadable("can't open database")
@@ -896,7 +926,7 @@ enum SQLiteRead {
         }
     }
 
-    /// 主库、-wal、-journal 的大小和修改时间（只看属性，不打开）
+    /// Size and modification time of the main database, -wal and -journal (attributes only, not opened)
     private static func stamp(_ db: URL) -> [String] {
         ["", "-wal", "-journal"].map { suffix in
             guard let a = try? FileManager.default.attributesOfItem(atPath: db.path + suffix) else { return "-" }
@@ -907,7 +937,8 @@ enum SQLiteRead {
 
     private static let tempPrefix = "SayHere-import-"
 
-    /// 读到一半崩溃会把临时副本留在 $TMPDIR：第一次复制前清掉以前留下的（10 分钟以前的，免得删了另一个进程正在用的）
+    /// A crash mid-read leaves temp copies in $TMPDIR: before the first copy, clear old leftovers (older than 10 minutes,
+    /// so one another process is using isn't deleted)
     private static let leftoversRemoved: Void = removeLeftovers()
 
     static func removeLeftovers() {

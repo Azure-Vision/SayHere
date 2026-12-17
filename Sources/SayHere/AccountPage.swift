@@ -1,12 +1,13 @@
 import SwiftUI
 
-/// 设置 → 账户：没登录时一个“登录”按钮（在浏览器里选 Google 账号或用邮箱收验证码，见 Account），
-/// 登录后显示头像、名字、邮箱和“退出登录”，下面是套餐（升级、管理订阅、付款失败）、推荐（PlanUI.swift），
-/// 最后是“你的数据”：删除账户（AccountDataSection；下载数据、退出所有设备在网站的 say.here/account/）
+/// Settings → Account: signed out, a "Sign In" button (pick a Google account in the browser or get a code by email, see Account);
+/// signed in, the avatar, name, email and "Sign Out", followed by the plan (upgrade,
+/// manage subscription, payment failed) and referrals (PlanUI.swift),
+/// and last "Your data": delete account (AccountDataSection; downloading data and signing out of all devices are on the website at say.here/account/)
 struct AccountPage: View {
     @ObservedObject var nav: MainNav
     @ObservedObject private var account = Account.shared
-    /// “帮助改进”那一行这次出现过（看到以后 needsNotice 就变了，这一行不能跟着消失）；退出登录时清掉
+    /// The "Help improve" row has appeared this time (once seen, needsNotice changes, and the row mustn't disappear with it); cleared on sign-out
     @State private var contributeRow = false
 
     var body: some View {
@@ -29,17 +30,19 @@ struct AccountPage: View {
                     }
                     .padding(.horizontal, 20).padding(.vertical, 18)
                 }
-                // 在这里登录的（向导没开着：登录完打开的是这一页）、默认开、还没告知过的账号：“帮助改进”那一行直接放在这里，
-                // 看到就算告知过（source account；在这里打开记 settings）。不然要等用户自己点进“数据与隐私”才看得到（审查）
+                // Accounts that signed in here (onboarding not open: this page opens after sign-in),
+                // default on, not yet notified: put the "Help improve" row right here,
+                // and seeing it counts as the notice (source account; turning it on here records settings).
+                // Otherwise it's only seen once the user goes into "Data and Privacy" (review)
                 if Features.contribute, contributeRow || Contribute.needsNotice {
                     SettingsGroup { ContributeSettingRow(source: "settings", divider: false, noticeSource: "account") }
                         .onAppear { contributeRow = true }
                 }
-                // 帮助改进、删除已分享的录制、匿名统计、存储都在“数据与隐私”那一页：这里一个链接过去
+                // Help improve, delete shared recordings, anonymous stats and storage are all on the "Data and Privacy" page: a link to it here
                 Button { nav.page = .privacy } label: {
                     Text(L.t("main.page.privacy") + " →").font(.system(size: 13, weight: .medium)).foregroundStyle(MP.red)
                 }
-                .buttonStyle(.plain).padding(.horizontal, 4).padding(.bottom, 22)   // 和下面“套餐”那一组隔开
+                .buttonStyle(.plain).padding(.horizontal, 4).padding(.bottom, 22)   // Spacing from the "Plan" group below
                 PlanSection(nav: nav)
                 ReferralSection()
                 AccountDataSection()
@@ -58,7 +61,7 @@ struct AccountPage: View {
                             }
                         }
                     } else {
-                        // 和设置向导里同一对按钮：Google（官方 G、中性样式）和邮箱
+                        // The same pair of buttons as in onboarding: Google (official G, neutral style) and email
                         VStack(alignment: .leading, spacing: 4) {
                             Text(L.t("account.signInTitle")).font(.system(size: 14, weight: .medium))
                             Text(L.t("account.signInDetail")).font(.system(size: 12.5)).foregroundStyle(MP.muted)
@@ -81,19 +84,21 @@ struct AccountPage: View {
     }
 }
 
-/// “你的数据”：删除账户。要先在弹窗里确认（立即生效、不能撤销、订阅当场结束不退款）。
-/// 下载数据、退出所有设备只在网站的账户页（say.here/account/）：法律不要求 App 里有，隐私政策也指向网站
+/// "Your data": delete account. Confirmed first in a dialog (takes effect immediately,
+/// can't be undone, the subscription ends on the spot without a refund).
+/// Downloading data and signing out of all devices are only on the website's account page (say.here/account/):
+/// the law doesn't require them in the app, and the privacy policy points to the website too
 private struct AccountDataSection: View {
     @ObservedObject private var account = Account.shared
-    @State private var busy: String?           // "delete"：正在删
+    @State private var busy: String?           // "delete": deleting
     @State private var confirmDelete = false
 
     var body: some View {
-        // 删除账户要几分钟：这期间离开这一页再回来，busy（这个视图自己的状态）已经没了，
-        // 所以“正在删”看 Account 上的 deletingAccount——按钮不能点，一直转圈
+        // Deleting the account takes minutes: after leaving this page and coming back, busy (this view's own state) is gone,
+        // so "deleting" comes from Account's deletingAccount — the button stays disabled with a spinner
         let deleting = account.deletingAccount
         let off = busy != nil || deleting
-        // 没删成的那句话看 Account 上的 deleteFailed：删除期间离开这一页再回来也还在
+        // The "couldn't delete" note comes from Account's deleteFailed: still there after leaving this page and coming back during the deletion
         SettingsGroup(title: L.t("account.data.title"), footer: account.deleteFailed && !deleting ? L.t("account.deleteFailed") : nil) {
             SettingRow(title: L.t("account.delete"), detail: L.t("account.deleteDetail"), divider: false) {
                 if busy == "delete" || deleting { ProgressView().controlSize(.small) }
@@ -103,19 +108,21 @@ private struct AccountDataSection: View {
         .alert(L.t("account.deleteConfirmTitle"), isPresented: $confirmDelete) {
             Button(L.t("account.deleteConfirmButton"), role: .destructive) { delete() }
             Button(L.t("main.cancel"), role: .cancel) {}
-        // renews 不是 nil：有订阅（续不续都算，付过钱的那段不退）
+        // renews isn't nil: has a subscription (renewing or not; the paid period isn't refunded)
         } message: { Text(L.t(account.plan?.renews != nil ? "account.deleteConfirmBodySubscribed" : "account.deleteConfirmBody")) }
     }
 
-    /// 删除账户。删成了、说不准（请求发出去了没等到回复，之后这台 Mac 的登录也失效了）：这台 Mac 都已经退出登录，
-    /// 这一栏不在了，没地方显示，各弹一句话；说不准时不能说“已删除”。没删成：账户还在，留一句话，可以再试
+    /// Deletes the account. Deleted, or unknown (the request went out but no reply came,
+    /// and this Mac's sign-in has since become invalid): this Mac is signed out already,
+    /// this section is gone with nowhere to show anything, so each pops up a one-line alert; when unknown,
+    /// never say "deleted". Not deleted: the account is still there; leave a note, can try again
     private func delete() {
         busy = "delete"
-        let email = account.user?.email   // 说的是哪个账户：结果出来时这台 Mac 可能已经换了人登录
+        let email = account.user?.email   // Which account it was: by the time the result comes, someone else may be signed in on this Mac
         Task {
             let outcome = await account.deleteAccount()
             busy = nil
-            if outcome == .failed { return }   // 那句“没删成”由 account.deleteFailed 显示（见上面的 footer）
+            if outcome == .failed { return }   // The "couldn't delete" note is shown via account.deleteFailed (see the footer above)
             let alert = NSAlert()
             alert.messageText = L.t(outcome == .deleted ? "account.deleted" : "account.deleteUnknown")
             if let email { alert.informativeText = email }
@@ -125,7 +132,8 @@ private struct AccountDataSection: View {
     }
 }
 
-/// 头像：Google 账户有头像图；没有的话用名字或邮箱的第一个字。pro：右下角一个小“Pro”标（标题栏右上角的头像）
+/// Avatar: the picture for Google accounts; otherwise the first letter of the name or email.
+/// pro: a small "Pro" badge at the bottom right (the avatar at the top right of the title bar)
 struct Avatar: View {
     var user: Account.User?
     var size: CGFloat

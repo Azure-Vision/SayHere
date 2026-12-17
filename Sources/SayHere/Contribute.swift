@@ -2,77 +2,114 @@ import AppKit
 import AVFoundation
 import Foundation
 
-/// “帮助改进 Say Here”：用户同意后，把录制内容传到 say.here，用来做评测、训练我们自己的模型、查出错的原因。
-/// 和匿名统计（Telemetry）是两个开关：那个只有数字、不含内容；这个含内容。
-/// - 在哪里选（一个开关，哪里都不单独问）：
-///   新手引导登录那一步底下一行（标题、一句说明、开关、“了解详情”，见 Onboarding 的 ImproveRow），不单独占一步、不弹同意窗口；
-///   设置 → 通用 里是同一个开关，打开、关掉都直接生效。
-/// - 开关一开始的样子：后台在 /api/auth/me 给 contrib_default（"on" | "ask"，后台按请求所在国家、州和这个账号去过哪些地区算），
-///   **而且**这台 Mac 的系统地区在默认开的那几个地方（defaultOnRegions：美国、日本、香港、新西兰），才开着（defaultOn）；
-///   拿不到、对不上一律关着。后台随时能把某个地方改成关（不用发版）；要多开一个地方，后台和 defaultOnRegions 都要加。
-///   那一行开着、在屏幕上露出来了（rowShown）：记下告知过，时间是露出来的时候——引导登录那一步（新用户、只为登录打开的、换了账号），
-///   或者 设置 → 数据与隐私 那一页上的同一行（source settings；在 设置 → 账户 里登录的，账户页只有一个链接到那一页）；
-///   之后点“继续”还是直接关窗口都算。开着没关就按默认开（default_on）传。
-///   自己打开（引导里、账户页、设置里）：按同意记（文案版本、时间、在哪儿打开的）；关着：不传。
-///   老用户（更新到这一版时这台 Mac 上已经登录着的账号，markExistingAccount）不用告知，
-///   默认开的直接传；别的账号（这一版里才登录的、换的账号）都要告知过才按默认开传（needsNotice；首页“准备好了”卡片上那一行也算）。
-///   每段上传记下凭什么收的（finish 的 meta：basis consent / default_on 和对应的版本、时间）。
-/// - 本机转写的录制不传（开始录制时就定了）：选了本机转写、或者云端用不了，声音本来就不离开这台 Mac，说过的话要算数。
-/// - 同意按账号记，带文案的版本（consentVersion）：没选过、换了个没选过的账号、同意时的文案比 oldestConsent 旧，都算没选过，一律不传。
-///   没登录时不记（记在空账号下会算到下一个登录的人头上）。
-/// - 要登录、要拿得到令牌（Features.account 开着时）：没令牌传的东西后台记不上账号，删账号、点“删除”都删不到它。
-///   钥匙串一时读不出令牌（锁着、重新签名后访问规则对不上），App 还算登录着：这时不传、不删，排着的留着等读得到。
-/// - 一段录制归谁：开始录制时记下（.contribute.json：账号、贡献编号、同意的文案版本、当时开没开），处理完时还一样才排队——
-///   处理要几十秒，期间退出登录换了人、点了删除、关掉了，这段都不传。排队的每一段也记着这些，传之前、传的每一步都再核对。
-/// - 传什么：录音（从录屏里抽出声音，不传整段视频）、转写原文、最终文字（含用户在结果卡片里改过的）、
-///   截图（局部和整屏）、截图里认出的文字、指点 / 点击 / 划选的时间线（只有列出来的操作：被筛掉的滚动、以前的版本录的悬停不传，
-///   本机的 events.jsonl 照旧全留着；用户删掉的那几条带 "removed"：结果卡片里删的是 "card"（最终文字里本来就少了它们）、
-///   粘贴之后在输入框里删的是 "field"（只从同样会上传的 corrections.json 里看得出来的那些，范围见 fieldRemovedActions）——
-///   只是标明是哪几条，不多采集什么，后台拿来做“误判的指向”评测集，见 removedActions）、诊断信息（各步耗时、用的模型、粘贴到哪类 App）、
-///   整理时截图文字留了哪些行（screen-filter.json），以及贴进去之后用户改了什么（corrections.json，见 CorrectionRecord：
-///   贴进去的那段话改前改后、每处改动和学词规则的判断；用户在那段话中间自己打的字会一起记进去，像密码、密钥的词不记）。
-/// - 身份：录制按一个随机的“贡献编号”存（和设备号无关），上传时带登录令牌、不带设备号：后台记下账号，删除账号时一起删。
-///   退出登录、换了账号就换一个新编号，还没传的也不传了、正在传的停下（不能记到下一个账号名下）。
-/// - 删除（“删除已分享的录制”）：用点的那一刻的账号和令牌，后台删这个编号的，再删这个账号以前用别的编号（别的 Mac、重装之前）分享的；
-///   一次删不完（done: false）用同一个编号接着删，中途换了账号就停（下次那个账号点了再接着删）。一点删除，这个编号就不再用来传
-///   （队列里它的拿掉、正在传的停下），换新编号；没删完的编号按账号记着。后台说这个编号删过了（start 回 accept: false,
-///   reason: deleted，别的 Mac 上删的）：换新编号，队列里这个编号的拿掉。
-/// - 不传：用过密码管理器、钥匙串访问的录制（按事件里记的 bundle id 认；以前的录制没有 bundle id，按 App 名，含各语言系统里的叫法）；
-///   录音超过 30 MB 的整段不传（不传少了录音的半段）。
-/// - 录完 200 秒后再传（等用户在结果卡片里改完字，也等贴进去之后的修改跟踪结束：最长 3 分钟）；断网、后台出错就留着下次再传，最多留 50 段；
-///   退出 App 也不丢（队列存在本机，按 bundle id 分开：测试版和正式版不混）。再传时用同一个 session（后台接着收，不另起一段）。
-///   排着的、传到一半的不要了（关掉、换账号、点删除、文案版本变了）：已经开始的那段记进“要丢掉”的单子（存在本机），
-///   让后台丢掉（finish 带 abort）；断网、限流、App 退出时没丢成的，下次接着丢。正在传的文件刚取消的，等 5 秒再丢（让发出去的那个 PUT 先落地）。
-/// 后台接口：
+/// "Help improve Say Here": with the user's consent, upload recordings to say.here for evaluation,
+/// training our own models and finding the causes of errors.
+/// A separate switch from anonymous stats (Telemetry): that one has numbers only, no content; this one includes content.
+/// - Where it's chosen (one switch, never asked separately anywhere):
+///   a row under the sign-in step of onboarding (title, one sentence, the switch,
+///   "Learn more"; see Onboarding's ImproveRow), not a step of its own and no consent window;
+///   the same switch is in Settings → General; turning it on or off takes effect right away.
+/// - How the switch starts out: the backend sends contrib_default in /api/auth/me ("on" | "ask",
+///   worked out from the request's country and state and the regions this account has been in),
+///   **and** this Mac's system region is one of the default-on places (defaultOnRegions:
+///   US, Japan, Hong Kong, New Zealand); only then is it on (defaultOn);
+///   anything missing or mismatched means off. The backend can switch any place to off at any
+///   time (no release needed); adding a place needs both the backend and defaultOnRegions.
+///   When the row is on and visible on screen (rowShown): record the notice, timed when it appeared
+///   — the onboarding sign-in step (new users, opened just to sign in, switched accounts),
+///   or the same row on the Settings → Data and Privacy page (source settings;
+///   for sign-ins from Settings → Account, the account page only has a link to that page);
+///   clicking "Continue" or just closing the window afterwards both count. Left on, it uploads as on by default (default_on).
+///   Turned on by the user (in onboarding, on the account page, in Settings):
+///   recorded as consent (text version, time, where it was turned on); off: no uploads.
+///   Existing users (signed in on this Mac when updating to this version, markExistingAccount) need no notice,
+///   and default-on uploads go straight out; every other account (signed in only in this version, or switched to)
+///   uploads by default only after the notice (needsNotice; the row on Home's "You're all set" card counts too).
+///   Each upload records the basis it was accepted on (finish's meta: basis consent / default_on with the matching version and time).
+/// - Recordings transcribed on device aren't uploaded (decided when recording starts): with on-device transcription chosen,
+///   or the cloud unavailable, the audio never leaves this Mac, and that promise must hold.
+/// - Consent is recorded per account, with the text version (consentVersion): never chosen, switched to an account that never chose,
+///   or consent to text older than oldestConsent all count as not chosen, and nothing is uploaded.
+///   Not recorded while signed out (recorded under an empty account, it would count for whoever signs in next).
+/// - Needs a sign-in with a readable token (when Features.account is on): without a token the backend can't
+///   tie the upload to an account, and neither deleting the account nor clicking "Delete" would reach it.
+///   When the keychain briefly can't read the token (locked, access rules mismatched after re-signing),
+///   the app still counts as signed in: then nothing is uploaded or deleted, and the queue waits until it's readable.
+/// - Who a recording belongs to: noted when recording starts (.contribute.json: account, contributor ID,
+///   consented text version, whether it was on); queued only if that still holds when processing finishes —
+///   processing takes tens of seconds, and if meanwhile the user signed out and someone else signed in,
+///   clicked delete, or turned it off, that recording isn't uploaded. Each queued entry records these too,
+///   and they're checked again before uploading and at every step of the upload.
+/// - What's uploaded: the audio (extracted from the screen recording; not the whole video),
+///   the raw transcript, the final text (including the user's edits in the result card),
+///   screenshots (crops and full screen), the text recognized in them, the timeline of pointing / clicks / selections
+///   (only the listed actions: filtered-out scrolls and hovers recorded by older versions aren't uploaded,
+///   and the local events.jsonl keeps everything as before; entries the user deleted carry
+///   "removed": "card" for ones deleted in the result card (already missing from the final text),
+///   "field" for ones deleted in the input field after pasting (only those visible
+///   from corrections.json, which is uploaded too; scope in fieldRemovedActions) —
+///   this only marks which entries, collecting nothing more; the backend uses them for a "misjudged pointing" evaluation set,
+///   see removedActions), diagnostics (time per step, models used, what kind of app it was pasted into),
+///   which screenshot-text lines cleanup kept (screen-filter.json), and what the user changed after pasting (corrections.json, see CorrectionRecord:
+///   the pasted passage before and after, each change and the word-learning rules' verdicts;
+///   what the user typed inside that passage is recorded too, but password- and key-like words aren't).
+/// - Identity: recordings are stored under a random "contributor ID" (unrelated to the device ID);
+///   uploads carry the sign-in token but not the device ID: the backend records the account and deletes them along with it.
+///   On sign-out or account switch, take a new ID; nothing not yet uploaded gets uploaded,
+///   and an upload in progress stops (it must not land under the next account).
+/// - Deletion ("Delete Shared Recordings"): with the account and token at the moment of the click,
+///   the backend deletes this ID's uploads, then what this account shared earlier under other IDs (other Macs, before a reinstall);
+///   if one call doesn't finish (done: false), keep deleting with the same ID, and stop if the account changes
+///   midway (it continues the next time that account clicks). Once delete is clicked, this ID is no longer used
+///   for uploads (its queued entries removed, the upload in progress stopped) and a new ID is taken;
+///   unfinished IDs are remembered per account. If the backend says this ID was already deleted (start returns accept: false,
+///   reason: deleted, i.e. deleted on another Mac): take a new ID and remove this ID's entries from the queue.
+/// - Not uploaded: recordings that used a password manager or Keychain Access (matched by the bundle id recorded in the events;
+///   older recordings have no bundle id, so by app name, including its names in every system language);
+///   a recording whose audio is over 30 MB isn't uploaded at all (rather than half of it without the audio).
+/// - Uploaded 200 seconds after recording (waiting for the user to finish editing in the result card,
+///   and for post-paste edit tracking to end: at most 3 minutes); offline or on backend errors, kept for next time, at most 50 recordings;
+///   survives quitting the app (the queue is stored locally, separate per bundle id: test and release builds don't mix).
+///   A retry reuses the same session (the backend keeps receiving it instead of starting a new one).
+///   Queued or half-uploaded recordings no longer wanted (turned off, account switched, delete clicked,
+///   text version changed): ones already started go on an "abort" list (stored locally)
+///   so the backend discards them (finish with abort); discards that failed (offline, rate limited, app quit) are retried next time.
+///   If a file upload was just cancelled, wait 5 seconds before discarding (let the PUT already sent land first).
+/// Backend API:
 ///   POST /api/contrib/start  {contributor, session, files:[{name,type,size}]} → {accept, uploads:[{name,url,path}]}
-///     （accept=false：这段不要；reason：deleted 这个编号删过了 / sampled / daily_cap / finished）
-///   PUT 每个 url（直传存储）
-///   POST /api/contrib/finish {contributor, session, files:[path], meta}（meta 带同意的文案版本和时间）；
-///     {contributor, session, abort: true}：丢掉这一段已经传上去的和它的记录
-///   POST /api/contrib/delete {contributor} → {ok, deleted, done, account}（done=false：没删完，用同一个编号再调一次；502：再试；
-///     account=false：令牌没认出来，只删了这个编号的）
+///     (accept=false: this recording isn't wanted; reason: deleted (this ID was deleted) / sampled / daily_cap / finished)
+///   PUT each url (direct upload to storage)
+///   POST /api/contrib/finish {contributor, session, files:[path], meta} (meta carries the consented text version and time);
+///     {contributor, session, abort: true}: discard what was already uploaded for this recording, and its record
+///   POST /api/contrib/delete {contributor} → {ok, deleted, done, account} (done=false: not finished, call again with the same ID; 502: retry;
+///     account=false: the token wasn't recognized, only this ID's uploads were deleted)
 enum Contribute {
-    /// 同意文案的版本（自己打开时记下、随上传报给后台）。5：引导里、账户页、设置里那一行开关和那一句
-    /// “允许用你的录音、截图和文字来评估和改进我们的 AI 模型，内容存放在美国。了解详情 →”（2026-11-30）；
-    /// 4：“分享录音和截图，帮我们测试和训练模型（存放在美国）。”、3：更长的一句（都只在测试版里）；
-    /// 2：以前的同意窗口，审定的全文加“分享录制”按钮（2026-11-25）
+    /// Version of the consent text (recorded when the user turns it on, reported with uploads).
+    /// 5: the switch row in onboarding, on the account page and in Settings, and its sentence
+    /// "Allow your audio, screenshots and text to be used to evaluate and improve our AI models. Stored in the US. Learn more →" (2026-11-30);
+    /// 4: "Share audio and screenshots to help us test and train models (stored in the US).", 3: a longer sentence (both only in test builds);
+    /// 2: the old consent window, the approved full text plus a "Share recordings" button (2026-11-25)
     static let consentVersion = 5
-    /// 最旧的还算数的同意。2 的全文比 3 那一句说得多、还要点按钮，照样算；以后文案实质改了（要重新问）就把这里改成新的版本
+    /// The oldest consent that still counts. Version 2's full text says more than version 3's one sentence and needs a button click,
+    /// so it counts too; when the text changes materially later (must ask again), set this to the new version
     static let oldestConsent = 2
 
-    /// 当前登录的账号（Account 告诉的，见 accountChanged；没登录是 ""）
+    /// The signed-in account (as Account reports it, see accountChanged; "" when signed out)
     static var account: String { settings.string(forKey: accountKey) ?? "" }
 
-    /// 告知的版本（默认开：引导里、账户页开着的那一行，首页那一行——都是同一句——设置里那一行和隐私页那一节）。文字实质改了就加 1：要再告知一次。
-    /// 4：“允许用你的录音、截图和文字…”那一句（和 consentVersion 5 同一句，2026-11-30）。3、2：以前那几句（测试版）；
-    /// 早先的测试版在通知窗口一出现就记了“告知过”（版本 1）
+    /// Version of the notice (default on: the row shown switched on in onboarding and on the account page, the row on Home — all the same sentence
+    /// — the row in Settings and the section on the privacy page). Bump it when the text changes materially: notify again.
+    /// 4: the "Allow your audio, screenshots and text…" sentence (the same sentence
+    /// as consentVersion 5, 2026-11-30). 3, 2: earlier sentences (test builds);
+    /// early test builds recorded "notified" as soon as the notice window appeared (version 1)
     static let noticeVersion = 4
-    /// 默认开的新用户：告知过才传。**一行开关**：false 就不等告知、默认开的直接传
+    /// New default-on users: upload only after the notice. **One-line switch**:
+    /// false skips waiting for the notice, and default-on uploads go straight out
     nonisolated(unsafe) static var noticeRequired = true
-    /// 测试用：换掉系统地区
+    /// For tests: overrides the system region
     nonisolated(unsafe) static var regionOverride: String?
 
-    /// 后台说这个账号能不能默认开（/api/auth/me、/api/auth/exchange 的 contrib_default；没有这个字段按 "ask"）
+    /// Whether the backend lets this account be on by default (contrib_default in /api/auth/me and /api/auth/exchange; treated as "ask" when missing)
     static func serverDefaultChanged(_ value: String?) {
         guard !account.isEmpty else { return }
         var all = settings.dictionary(forKey: serverDefaultKey) ?? [:]
@@ -81,28 +118,34 @@ enum Contribute {
     }
     private static let serverDefaultKey = "contributeServerDefault"
 
-    /// 系统地区在这几个地方，后台说 on 时才默认开。和后台的名单（DEFAULT_ON）对应：
-    /// 美国（伊利诺伊、华盛顿除外，后台按州管）、日本、香港、新西兰；新加坡先按关（后台名单里有它，这里没有就是关）。
-    /// 后台看的是请求从哪来（可能挂着代理），系统地区是第二道保险：欧盟、英国、中国这些要先同意的地方的 Mac 不会因为在美国连上来就默认开
+    /// On by default only when the system region is one of these and the backend says on. Matches the backend's list (DEFAULT_ON):
+    /// the US (except Illinois and Washington, which the backend handles by state), Japan, Hong Kong, New Zealand;
+    /// Singapore is off for now (the backend's list has it; not being here means off).
+    /// The backend goes by where the request comes from (maybe through a proxy); the system region is a second safeguard:
+    /// Macs from places that require consent first (EU, UK, China) don't become default-on just by connecting from the US
     static let defaultOnRegions: Set<String> = ["US", "JP", "HK", "NZ"]
 
-    /// 这个账号默认开：后台说 on，而且这台 Mac 的系统地区在 defaultOnRegions 里（两个都满足才算，见文件开头）
+    /// This account is on by default: the backend says on, and this Mac's system region is in defaultOnRegions (both must hold, see the top of the file)
     static var defaultOn: Bool {
         feature && settings.dictionary(forKey: serverDefaultKey)?[account] as? String == "on"
             && defaultOnRegions.contains(regionOverride ?? Locale.current.region?.identifier ?? "")
     }
 
-    /// 这个账号什么时候被告知过（默认开）：引导里那一行露出来的时间（kind row）、数据与隐私那一页（kind settings；测试版里还有账户页的 kind account）、首页那一行（kind new）；
-    /// 以前的测试版里老用户点了通知的时间（kind upgrade）
+    /// When this account was notified (default on): when the row in onboarding appeared (kind row),
+    /// the Data and Privacy page (kind settings; test builds also had kind account for the account page), the row on Home (kind new);
+    /// in earlier test builds, when an existing user clicked the notice (kind upgrade)
     static var notice: (version: Int, at: Double, kind: String)? {
         guard let rec = settings.dictionary(forKey: noticeKey)?[account] as? [String: Any] else { return nil }
         return (rec["version"] as? Int ?? 0, rec["at"] as? Double ?? 0, rec["kind"] as? String ?? "upgrade")
     }
     private static let noticeKey = "contributeNotice"
 
-    /// 更新到这一版后第一次启动时调（Account 初始化时，带着那时登录着的账号）：这个账号是老用户，不用告知。
-    /// 只记这一次：之后登录的账号（新用户、换的账号、退出后在 设置 → 账户 里登录的）都要告知过才按默认开传。
-    /// （以前按“在这一版里走完向导”认新用户：走完向导以后才登录、换账号的就成了老用户，不用告知——审查发现）
+    /// Called on the first launch after updating to this version (when Account initializes, with the account signed in then):
+    /// this account is an existing user and needs no notice.
+    /// Recorded only this once: accounts signed in later (new users, switched accounts,
+    /// signed in from Settings → Account after signing out) all need the notice before default-on uploads.
+    /// (New users used to be told apart by "finished onboarding in this version": anyone who signed in or
+    /// switched accounts after finishing onboarding became an existing user with no notice — found in review)
     static func markExistingAccount(_ user: String?) {
         guard !settings.bool(forKey: existingCheckedKey) else { return }
         settings.set(true, forKey: existingCheckedKey)
@@ -111,11 +154,13 @@ enum Contribute {
     }
     private static let existingCheckedKey = "contributeExistingChecked"
     private static let existingKey = "contributeExisting"
-    /// 这个账号是更新前就登录着的老用户
+    /// This account is an existing user, signed in before the update
     static var isExistingAccount: Bool { settings.dictionary(forKey: existingKey)?[account] as? Bool == true }
 
-    /// 告知过了：引导里、账户页那一行开着露出来了（rowShown），或者看到了首页那一行。已经告知过这一版的不再记（时间要的是第一次）。
-    /// 后台的 contrib_default 后来变成 ask、又变回 on：以前的告知照样算（同一版文字，用户已经知道了），不再弹一次
+    /// Notified: the row in onboarding or on the account page was shown switched on (rowShown),
+    /// or the row on Home was seen. Not recorded again once notified for this version (the first time is what counts).
+    /// If the backend's contrib_default later turns to ask and back to on:
+    /// the earlier notice still counts (same text, the user already knows), no second notice
     static func noticeShown(kind: String, at time: Date = Date()) {
         guard signedIn, (notice?.version ?? 0) < noticeVersion else { return }
         var all = settings.dictionary(forKey: noticeKey) ?? [:]
@@ -123,23 +168,28 @@ enum Contribute {
         settings.set(all, forKey: noticeKey)
     }
 
-    /// “帮助改进”那一行开着、在屏幕上露出来了（默认开、这个账号没选过）：记下告知过（时间就是现在）。
-    /// source：row 引导登录那一步 / settings 设置 → 数据与隐私（以前的测试版还有 account：账户页上那一行）。
-    /// 调的地方先看窗口在不在屏幕上（被挡住、在后面的不算）。
-    /// 哪种打开方式都算（新用户、只为登录打开的、换了账号），之后点“继续”还是直接关窗口也都算：看到了就是告知过（审查：
-    /// 只在“继续”时记的话，在只为登录打开的窗口里看了就关，传上去的没有告知时间）
+    /// The "Help improve" row is on and visible on screen (default on, this account hasn't chosen): record the notice (time is now).
+    /// source: row (the onboarding sign-in step) / settings (Settings → Data and Privacy)
+    /// (earlier test builds also had account: the row on the account page).
+    /// Callers check first that the window is on screen (covered or behind other windows doesn't count).
+    /// Every way the window was opened counts (new users, opened just to sign in, switched accounts),
+    /// and so does clicking "Continue" or just closing the window afterwards: seen means notified (review:
+    /// recording only on "Continue" meant that a user who looked at a window opened just to sign in and closed it had uploads without a notice time)
     static func rowShown(source: String = "row", at time: Date = Date()) {
         guard choice == nil, defaultOn else { return }
         noticeShown(kind: source, at: time)
     }
-    /// 那一行算不算露出来了：所在的窗口看得见、没被整个挡住（测试用 onScreenOverride 换掉，--contrib-row-check），
-    /// 而且这一行自己大半在可见范围里（在滚动区里被滚到上面、下面去的不算：数据与隐私那一页上“隐私”在最下面）
+    /// Whether the row counts as shown: its window is visible and not fully covered (tests swap this for onScreenOverride, --contrib-row-check),
+    /// and the row itself is mostly in the visible area (scrolled above or below in a scroll
+    /// view doesn't count: "Privacy" is at the very bottom of the Data and Privacy page)
     @MainActor static func onScreen(_ view: NSView?) -> Bool {
         guard let view, let window = view.window else { return false }
         let windowShown = onScreenOverride.map { $0(window) } ?? (window.isVisible && window.occlusionState.contains(.visible))
         guard windowShown else { return false }
-        // 这一行在窗口里的位置，和窗口内容、外面那层滚动区的可见范围取交集（不用 visibleRect：不裁边的视图它会算到自己外面去）
-        // 还没排版（高度是 0）：不知道在哪，不算看到（审查：.task、刚放进窗口时的那一下可能在第一次排版之前就跑了）
+        // The row's frame in the window, intersected with the visible area of the window content and of the
+        // enclosing scroll view (not visibleRect: for views that don't clip, it counts area outside them)
+        // Not laid out yet (height 0): position unknown, so not seen (review: .task,
+        // or the moment right after being put in the window, may run before the first layout)
         let h = view.bounds.height
         guard h > 0 else { return false }
         var shown = view.convert(view.bounds, to: nil)
@@ -149,18 +199,20 @@ enum Contribute {
     }
     nonisolated(unsafe) static var onScreenOverride: ((NSWindow) -> Bool)?
 
-    /// 告知过这一版；老用户（markExistingAccount）、不要求告知时直接算好了
+    /// Notified for this version; existing users (markExistingAccount), or no notice required, count as ready right away
     private static var noticeReady: Bool {
         guard noticeRequired, !isExistingAccount else { return true }
         guard let n = notice, n.version >= noticeVersion else { return false }
         return true
     }
 
-    /// 开关显示开没开（引导里那一行、设置里）：默认开的账号没选过也是开着的
+    /// Whether the switch shows on (the row in onboarding, Settings): a default-on account that hasn't chosen shows on too
     static var switchOn: Bool { choice == true || (choice == nil && defaultOn) }
 
-    /// 这个账号现在凭什么传：“consent:版本”（自己打开的，版本是当时的文案）/ “default_on:版本”（默认开、告知过）；不传：nil。
-    /// 排队的每一段、开始录制时的记录都记着它：变了（关掉又打开、换了文案重新同意）就不按原来的传
+    /// What this account uploads on now: "consent:<version>" (turned on by the user,
+    /// the text version at the time) / "default_on:<version>" (default on, notified); not uploading: nil.
+    /// Every queued entry and recording-start record keeps it: when it changes (turned off and on again,
+    /// consented again to new text), the entry isn't uploaded on the old basis
     static var terms: String? {
         guard feature, signedIn else { return nil }
         if choice == true { return "consent:\(consentRecord?.version ?? consentVersion)" }
@@ -168,23 +220,27 @@ enum Contribute {
         return nil
     }
 
-    /// 这个账号自己选的（引导里、设置里那个开关）；没选过、同意时的文案比 oldestConsent 旧：nil
+    /// This account's own choice (the switch in onboarding or Settings); never chosen, or consent to text older than oldestConsent: nil
     static var choice: Bool? {
         guard let rec = settings.dictionary(forKey: consentKey)?[account] as? [String: Any] else { return nil }
-        // 明确说过“不”：哪一版文案都算（文案改了不能把“不”变成没选过、又按默认开传）；说过“好”的要是还算数的版本
+        // An explicit "no" counts for any text version (a text change must not turn "no" into
+        // "not chosen" and then upload by default); a "yes" must be for a version that still counts
         if rec["share"] as? Bool == false { return false }
         return (rec["version"] as? Int ?? 0) >= oldestConsent ? rec["share"] as? Bool : nil
     }
 
-    /// 这个账号同意的是哪一版文案、什么时候点的、在哪儿打开的（随每段录制报给后台：出了争议时能证明同意过、当时看到的是哪段文字）。
-    /// source：row 引导里那一行（那一句说明）/ settings 设置里（设置里那段长说明）；以前的同意窗口（版本 2）没记：nil
+    /// Which text version this account consented to, when it clicked, and where it was turned on
+    /// (reported with each recording: in a dispute this proves consent and which text was shown).
+    /// source: row (the row in onboarding, its one sentence) / settings (in Settings,
+    /// with the long explanation there); the old consent window (version 2) didn't record it: nil
     static var consentRecord: (version: Int, at: Double, source: String?)? {
         guard choice == true, let rec = settings.dictionary(forKey: consentKey)?[account] as? [String: Any] else { return nil }
         return (rec["version"] as? Int ?? 0, rec["at"] as? Double ?? 0, rec["source"] as? String)
     }
 
-    /// 记下这个账号的选择（和文案版本、时间、在哪儿选的：row / settings）。没登录时不记（只能关：排着的、正在传的照样停）。
-    /// 不分享：还没传的不传了，正在传的停下
+    /// Records this account's choice (with the text version, time and where it was made: row / settings).
+    /// Not recorded while signed out (it can only be turned off: queued and in-progress uploads stop all the same).
+    /// Not sharing: nothing not yet uploaded gets uploaded, and an upload in progress stops
     static func choose(_ share: Bool, source: String? = nil) {
         if signedIn {
             var all = settings.dictionary(forKey: consentKey) ?? [:]
@@ -199,17 +255,18 @@ enum Contribute {
         }
     }
 
-    /// 要登录才传（Features.account 开着时）
+    /// Uploads need a sign-in (when Features.account is on)
     static var signedIn: Bool { !accountRequired || !account.isEmpty }
     private static var accountRequired: Bool { accountRequiredOverride ?? Features.account }
 
-    /// 现在传不传（有凭据：自己打开的，或者默认开、告知过）
+    /// Whether uploads happen now (with a basis: turned on by the user, or default on and notified)
     static var enabled: Bool {
         get { terms != nil }
         set { choose(newValue) }
     }
 
-    /// 默认开、不是老用户、没选过、还没被告知过这一版：先不传，等看到那一行（引导登录那一步、账户页、首页“准备好了”卡片上那一行）
+    /// Default on, not an existing user, never chosen, not yet notified for this version: hold uploads until
+    /// the row is seen (the onboarding sign-in step, the account page, the row on Home's "You're all set" card)
     static var needsNotice: Bool {
         noticeRequired && !isExistingAccount && feature && signedIn && choice == nil && defaultOn && (notice?.version ?? 0) < noticeVersion
     }
@@ -217,7 +274,7 @@ enum Contribute {
     private static var feature: Bool { featureOverride ?? Features.contribute }
     private static let consentKey = "contributeConsent"
 
-    /// 随机的贡献编号（和设备号无关）；还没有就建一个
+    /// Random contributor ID (unrelated to the device ID); created if there's none yet
     static var contributorID: String {
         if let id = settings.string(forKey: "contributorID") { return id }
         let id = newID()
@@ -226,8 +283,10 @@ enum Contribute {
     }
     private static func newID() -> String { "c_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() }
 
-    /// 登录的账号变了（Account：启动时、登录、核对账户时传账户 ID，退出登录时传 nil）。退出登录、换了账号：换一个新编号，
-    /// 还没传的不传了、正在传的停下（那是上一个账号录的）。更新到这一版后第一次只记下当前账号，不换
+    /// The signed-in account changed (from Account: the account ID at launch,
+    /// on sign-in and on account checks; nil on sign-out). On sign-out or account switch: take a new ID,
+    /// drop what hasn't been uploaded and stop the upload in progress (the previous account recorded them).
+    /// The first time after updating to this version, only note the current account, no new ID
     static func accountChanged(to user: String?) {
         let now = user ?? ""
         let was = settings.string(forKey: accountKey)
@@ -240,7 +299,8 @@ enum Contribute {
     }
     private static let accountKey = "contributorAccount"
 
-    /// 登录令牌：Features.account 开着时一定要拿到（钥匙串读不出来就不传、不删）；没开账号功能时不用（token 是 nil，ok 是 true）
+    /// The sign-in token: required when Features.account is on (no uploads or deletions if the
+    /// keychain can't read it); not needed without the account feature (token nil, ok true)
     static func token() -> (ok: Bool, token: String?) {
         guard accountRequired else { return (true, nil) }
         if let tokenOverride { let t = tokenOverride(); return (t != nil, t) }
@@ -248,12 +308,14 @@ enum Contribute {
         return (false, nil)
     }
 
-    // MARK: 一段录制归谁
+    // MARK: Who a recording belongs to
 
     static let stampFile = ".contribute.json"
 
-    /// 开始录制时调（AppDelegate）：记下这段录制归哪个账号、用哪个编号、凭什么传（terms）、当时传不传。
-    /// local：这段用本机转写（选了本机转写，或者云端用不了）——声音不离开这台 Mac，这段不传
+    /// Called when recording starts (AppDelegate): notes which account the recording belongs to,
+    /// which ID, the basis for uploading (terms), and whether it's uploaded at all.
+    /// local: this recording is transcribed on device (on-device chosen, or the cloud unavailable)
+    /// — the audio doesn't leave this Mac, so it isn't uploaded
     static func recordingStarted(dir: URL, local: Bool = false) {
         let t = terms
         let on = t != nil && !local
@@ -261,7 +323,8 @@ enum Contribute {
         if let data = try? JSONSerialization.data(withJSONObject: stamp) { try? data.write(to: dir.appendingPathComponent(stampFile)) }
     }
 
-    /// 开始录制时记下的，现在还一样（传、不是本机转写、同一个账号、同一个编号、同样的凭据）。看完就删掉这个记录（里面有账号 ID）
+    /// What was noted at recording start still holds (uploading, not on-device, same account,
+    /// same ID, same basis). Deletes the record once read (it holds the account ID)
     private static func stampStillHolds(_ dir: URL) -> Bool {
         let url = dir.appendingPathComponent(stampFile)
         defer { try? FileManager.default.removeItem(at: url) }
@@ -272,12 +335,13 @@ enum Contribute {
             && s["terms"] as? String == terms
     }
 
-    /// 处理完没走到 recorded() 的（出错、转写失败又没有要列出的操作）：把这个记录删掉（里面有账号 ID）
+    /// For recordings that never reached recorded() (errors, failed transcription with no actions to list): deletes the record (it holds the account ID)
     static func discardStamp(_ dir: URL) {
         try? FileManager.default.removeItem(at: dir.appendingPathComponent(stampFile))
     }
 
-    /// 启动时：闪退、强制退出留下的记录（1 天以前写的）删掉。1 天以内的不动：可能是另一个正在跑的 Say Here 正在录的那一段
+    /// At launch: deletes records left by crashes or force quits (written over 1 day ago).
+    /// Leaves ones within 1 day alone: they may belong to a recording another running Say Here is making
     static func sweepStamps(in root: URL, olderThan age: TimeInterval = 86_400) {
         let fm = FileManager.default, cutoff = Date().addingTimeInterval(-age)
         for name in (try? fm.contentsOfDirectory(atPath: root.path)) ?? [] {
@@ -287,21 +351,27 @@ enum Contribute {
         }
     }
 
-    // MARK: 密码管理器
+    // MARK: Password managers
 
-    /// 用过这些 App 的录制不传（按事件里记的 bundle id，不分大小写，前缀一样就算）。Keeper 的两个前缀没核实过（老版本 / 新版本）
+    /// Recordings that used these apps aren't uploaded (by the bundle id in the events,
+    /// case-insensitive, prefix match). Keeper's two prefixes are unverified (old version / new version)
     static let excludedBundles = [
         "com.apple.keychainaccess", "com.apple.passwords", "com.agilebits.onepassword", "com.1password.", "com.bitwarden.",
         "com.dashlane.", "com.lastpass.", "org.keepassxc.", "com.keepassium.", "in.sinew.enpass", "me.proton.pass", "com.nordsec.nordpass",
         "com.siber.roboform", "com.callpod.keeper", "com.keepersecurity.", "com.markmcguill.strongbox", "com.hicknhacksoftware.macpass",
     ]
-    /// macOS 14 没有“密码”这个 App：苹果的密码在“系统设置”的“密码”那一页和 Safari（含技术预览版）设置的“密码”那一栏；
-    /// 系统设置的“钱包与 Apple Pay”那一页有卡片信息。这些 App 的窗口标题是这一页的名字（跟着系统语言），是这些之一就算。
-    /// 名字取自系统自己的翻译（macOS 26 的“密码”App 和“钱包与 Apple Pay”设置页的 InfoPlist.loctable，全部语言），
-    /// 比较前统一成小写、普通空格和连字符（系统的写法里有不换行空格、不换行连字符、阿拉伯语的方向符）。
-    /// 没覆盖到的（知道，先不做）：Safari 的“自动填充”一栏（卡号；这台 Mac 上找不到 Safari 自己的翻译）、
-    /// 浏览器自带的密码管理（Chrome、Edge、Firefox 的设置页）。反过来，Safari 里标题正好是这些词之一的网页
-    /// （比如意大利语的 “Password”、“Parole”）也会被当成密码页，这一段不传——只是少传一段，不改
+    /// macOS 14 has no Passwords app: Apple's passwords are on the Passwords page of System
+    /// Settings and the Passwords tab of Safari's settings (Technology Preview included);
+    /// the Wallet & Apple Pay page of System Settings has card details.
+    /// These apps' window titles are the page name (in the system language); matching any of these counts.
+    /// The names come from the system's own translations (InfoPlist.loctable of macOS
+    /// 26's Passwords app and of the Wallet & Apple Pay settings page, all languages),
+    /// normalized before comparing to lowercase, plain spaces and plain hyphens (the system
+    /// strings contain no-break spaces, non-breaking hyphens and Arabic direction marks).
+    /// Not covered (known, deferred): Safari's AutoFill tab (card numbers; Safari's own translations couldn't be found on this Mac),
+    /// browsers' built-in password managers (Chrome, Edge, Firefox settings pages).
+    /// Conversely, a Safari web page whose title happens to be one of these words
+    /// (e.g. Italian "Password", "Parole") is taken for a password page and that recording isn't uploaded — just one fewer upload, left as is
     static let passwordWindowApps: Set<String> = ["com.apple.systempreferences", "com.apple.safari", "com.apple.safaritechnologypreview"]
     static let passwordTitles: Set<String> = [
         "adgangskoder", "contrasenyes", "contraseñas", "gesla", "hasła", "hesla", "heslá", "jelszavak", "kata laluan", "kata sandi",
@@ -323,8 +393,9 @@ enum Contribute {
             .replacingOccurrences(of: "\u{200F}", with: "").replacingOccurrences(of: "\u{200E}", with: "").lowercased()
         return t.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
-    /// 以前的录制没记 bundle id：按 App 名（小写）。只列确定的叫法，再加上这台 Mac 上现在的叫法（localNames）。
-    /// 现在上传的录制都是记了 bundle id 的（开始录制时要有记录才排队），这只是兜底
+    /// Older recordings didn't record the bundle id: match by app name (lowercase).
+    /// Only names known for sure, plus this Mac's current names (localNames).
+    /// Recordings uploaded now all have bundle ids (they're queued only with a recording-start record); this is just a fallback
     static let excludedApps: Set<String> = [
         "1password", "1password 7", "1password 8", "bitwarden", "dashlane", "lastpass", "keepassxc", "keepassium", "enpass",
         "proton pass", "nordpass", "roboform", "keeper password manager", "strongbox", "macpass",
@@ -340,7 +411,7 @@ enum Contribute {
         return out
     }()
 
-    /// 这一段录制里用过密码管理器之类：整段不传（events.jsonl 里全部的事件，被筛掉的也算）
+    /// This recording used a password manager or similar: not uploaded at all (all events in events.jsonl, filtered-out ones included)
     static func inExcludedApp(_ dir: URL) -> Bool {
         guard let text = try? String(contentsOf: dir.appendingPathComponent("events.jsonl"), encoding: .utf8) else { return false }
         for line in text.split(separator: "\n") {
@@ -354,19 +425,20 @@ enum Contribute {
         return false
     }
 
-    // MARK: 队列
+    // MARK: Queue
 
-    private static let delay: TimeInterval = 200   // 比修改跟踪最长的 3 分钟多一点，corrections.json 才赶得上
+    private static let delay: TimeInterval = 200   // A bit more than edit tracking's 3-minute maximum, so corrections.json is ready in time
     private static let maxQueued = 50
-    /// 一个文件最大多少（后台的上限）。录音超过的：整段不传
+    /// Maximum size of one file (the backend's limit). A recording whose audio is over it isn't uploaded at all
     nonisolated(unsafe) static var maxFileBytes = 30_000_000
     private static let queue = DispatchQueue(label: "sayhere.contribute")
     nonisolated(unsafe) private static var pending: [[String: Any]] = load()
     nonisolated(unsafe) private static var running = false
-    /// 正在传的那一段（关掉、换账号、点删除时停下它：取消正在传的文件）
+    /// The recording being uploaded (stopped when turned off, on account switch or on delete: cancels the file upload in progress)
     nonisolated(unsafe) private static var current: (task: Task<UploadOutcome, Error>, dir: String, contributor: String)?
 
-    // 自检（--contrib-check）用：换掉设置、队列文件、功能开关、要不要登录、令牌、发给后台的请求、传文件和抽录音
+    // For the self-check (--contrib-check): overrides the settings, queue file, feature switch,
+    // sign-in requirement, token, backend requests, file uploads and audio extraction
     nonisolated(unsafe) private static var settings = UserDefaults.standard
     nonisolated(unsafe) private static var queueFile: URL?
     nonisolated(unsafe) static var featureOverride: Bool?
@@ -375,19 +447,21 @@ enum Contribute {
     nonisolated(unsafe) static var call: ((_ path: String, _ body: [String: Any], _ token: String?) async throws -> [String: Any])?
     nonisolated(unsafe) static var put: ((_ request: URLRequest, _ file: URL) async throws -> Int)?
     nonisolated(unsafe) static var extractOverride: ((URL) async -> URL?)?
-    /// 删除时后台出错（5xx）隔多久再试（秒，第 n 次乘 n）
+    /// How long to wait before retrying a deletion after a backend error (5xx) (seconds, times n on the nth try)
     nonisolated(unsafe) static var deleteRetryDelay: Double = 3
-    /// 删除没删完（done: false）时，隔多久接着调（秒）
+    /// When a deletion isn't finished (done: false), how long to wait before the next call (seconds)
     nonisolated(unsafe) static var deleteSpacing: Double = 1
-    /// 正在传的文件被取消后，隔多久再让后台丢掉这一段（秒）
+    /// After a file upload is cancelled, how long to wait before asking the backend to discard the recording (seconds)
     nonisolated(unsafe) static var abortDelayAfterCancel: Double = 5
-    /// 临时副本（截图、录音、events.jsonl）放哪：自检放自己的文件夹，数“有没有留下”时不数别的进程的
+    /// Where temporary copies (screenshots, audio, events.jsonl) go:
+    /// the self-check uses its own folder, so counting leftovers doesn't count other processes' files
     nonisolated(unsafe) static var tempDirOverride: URL?
     static var tempDir: URL { tempDirOverride ?? FileManager.default.temporaryDirectory }
-    /// 正在录制、整理（AppDelegate 设）：这时不重新编码截图、不开始传（编 HEIC 会和录屏抢编码器），过一会儿再看
+    /// Recording or cleaning up (set by AppDelegate): don't re-encode screenshots or start uploads
+    /// then (HEIC encoding would compete with the screen recording for the encoder); look again later
     @MainActor static var isBusy: () -> Bool = { false }
     nonisolated(unsafe) static var busyOverride: (() -> Bool)?
-    /// 忙着时隔多久再看（秒）
+    /// How long to wait while busy before looking again (seconds)
     nonisolated(unsafe) static var busyRetry: Double = 60
     nonisolated(unsafe) private static var busyRetryScheduled = false
     private static func busy() async -> Bool {
@@ -399,12 +473,13 @@ enum Contribute {
         queueFile = url
         queue.sync { pending = load() }
     }
-    /// 测试用：队列里排着的（录制文件夹、贡献编号、session）
+    /// For tests: the queued entries (recording folder, contributor ID, session)
     static var queuedForTesting: [(dir: String, contributor: String?, session: String?)] {
         queue.sync { pending.map { ($0["dir"] as? String ?? "", $0["contributor"] as? String, $0["session"] as? String) } }
     }
 
-    /// 队列文件的名字：按 bundle id 分开（测试版、正式版的设置、钥匙串、后台都不一样，队列也不能混）
+    /// The queue file's name: separate per bundle id (test and release builds have
+    /// different settings, keychains and backends, so their queues mustn't mix)
     static func queueFileName(bundleID: String?) -> String { "contribute-queue.\(bundleID.flatMap { $0.isEmpty ? nil : $0 } ?? "debug").json" }
     private static var supportDir: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("SayHere")
@@ -415,16 +490,17 @@ enum Contribute {
         return supportDir.appendingPathComponent(queueFileName(bundleID: Bundle.main.bundleIdentifier))
     }
 
-    /// 一段录制处理完了：开着“帮助改进”、开始录制时记下的还一样，就排进队列，200 秒后上传
+    /// A recording finished processing: if "Help improve" is on and what was noted at recording start still holds, queue it for upload 200 seconds later
     static func recorded(dir: URL, now: Date = Date()) {
-        let holds = stampStillHolds(dir)   // 先看（看完记录就删掉），再判断
+        let holds = stampStillHolds(dir)   // Check first (the record is deleted once read), then decide
         guard let t = terms, holds else { return }
         let contributor = contributorID, who = account
         queue.async {
             pending.removeAll { $0["dir"] as? String == dir.path }
             pending.append(["dir": dir.path, "at": now.timeIntervalSince1970 + delay, "contributor": contributor, "account": who, "terms": t])
             save()
-            // 排满了（几乎一直在录、录制中又一直传不了）：最早的拿掉。开始传过的照样让后台丢掉，正在传的停下
+            // Queue full (recording nearly nonstop while uploads keep failing): drop the oldest.
+            // Started ones still get discarded by the backend, and an upload in progress stops
             let overflow = Set(pending.prefix(max(0, pending.count - maxQueued)).compactMap { $0["dir"] as? String })
             guard !overflow.isEmpty else { return }
             DispatchQueue.global(qos: .utility).async {
@@ -435,7 +511,7 @@ enum Contribute {
         queue.asyncAfter(deadline: .now() + delay + 1) { Task(priority: .utility) { await flush() } }
     }
 
-    /// 启动时：以前的版本留下的清掉，上次没丢成的接着丢，1 分钟后接着传
+    /// At launch: clear what older versions left behind, keep discarding what failed to discard last time, resume uploads after 1 minute
     static func start() {
         migrateLegacy(in: supportDir)
         DispatchQueue.global(qos: .utility).async { sweepStamps(in: Storage.sessionsRoot) }
@@ -443,31 +519,35 @@ enum Contribute {
         queue.asyncAfter(deadline: .now() + 60) { Task(priority: .utility) { await flush() } }
     }
 
-    /// 以前的版本留下的：共用的队列文件、只记了开没开的选择
+    /// Left by older versions: the shared queue file, and choices that recorded only on / off
     static func migrateLegacy(in dir: URL) {
         try? FileManager.default.removeItem(at: dir.appendingPathComponent("contribute-queue.json"))
         settings.removeObject(forKey: "contributeData")
     }
 
-    /// 这一段现在还该不该传：还开着、还是排队时的账号、同样的凭据、编号没在删、还在队列里
+    /// Whether this recording should still be uploaded: still on,
+    /// still the account it was queued under, same basis, ID not being deleted, still in the queue
     private static func stillWanted(_ e: [String: Any]) -> Bool {
         guard let dir = e["dir"] as? String, let c = e["contributor"] as? String, let t = terms else { return false }
         return account == e["account"] as? String && e["terms"] as? String == t && !allDeleting.contains(c)
             && queue.sync { pending.contains { $0["dir"] as? String == dir } }
     }
 
-    /// 停下正在传的那一段（which：按它的贡献编号挑）
+    /// Stops the upload in progress (which: picks by its contributor ID)
     private static func stopUploads(_ which: (String) -> Bool) {
         let c = queue.sync { current }
         if let c, which(c.contributor) { c.task.cancel() }
     }
 
-    /// 从队列里拿掉（which 挑的那些）。已经开始传的（记着 session）记进“要丢掉”的单子：让后台丢掉传上去的那部分。
-    /// abort: false——这个编号整个在删，不用一段段丢
-    /// abort: false——这个编号整个在删，不用一段段丢；但正在传的那一段（flying）照样过一会儿再丢：取消前发出去的 PUT
-    /// 可能在删除之后才落地，那个文件没有记录，删除和清理都找不到它。flying: false——不是从外面停下正在传的（传的那一方自己拿掉）
+    /// Removes entries from the queue (the ones which picks). Ones already started (with a
+    /// recorded session) go on the abort list, so the backend discards what was uploaded.
+    /// abort: false — the whole ID is being deleted, no need to discard recording by recording
+    /// abort: false — the whole ID is being deleted, no need to discard recording by recording;
+    /// but the recording in progress (flying) is still discarded after a short wait: a PUT sent before the cancel
+    /// may land after the deletion, and that file has no record, so neither deletion nor cleanup would find it.
+    /// flying: false — not stopping an in-progress upload from outside (the uploader removes it itself)
     private static func dropQueued(abort: Bool = true, flying abortFlying: Bool = true, _ which: ([String: Any]) -> Bool) {
-        // 拿掉和记进“要丢掉”的单子在同一个队列上做：和 abortPass 改单子不会互相覆盖
+        // Removing entries and adding to the abort list happen on the same queue: this and abortPass's changes to the list can't overwrite each other
         let wait: Double? = queue.sync {
             let gone = pending.filter(which)
             guard !gone.isEmpty else { return nil }
@@ -478,9 +558,9 @@ enum Contribute {
                 guard let s = e["session"] as? String, let c = e["contributor"] as? String else { return nil }
                 let flying = abortFlying && e["dir"] as? String == inFlight
                 guard abort || flying else { return nil }
-                // 正在传的那一段：文件刚被取消，等一会儿再丢（让已经发出去的 PUT 先落地）
+                // The recording in progress: its file upload was just cancelled, so wait a moment before discarding (let the PUT already sent land first)
                 var a: [String: Any] = ["contributor": c, "session": s, "after": Date().timeIntervalSince1970 + (flying ? abortDelayAfterCancel : 0)]
-                if e["finishing"] as? Bool == true { a["keep"] = true }   // 发过 finish：可能已经收完了，丢不成就一直留着
+                if e["finishing"] as? Bool == true { a["keep"] = true }   // finish was sent: it may already be fully received; if discarding fails, keep it indefinitely
                 return a
             }
             guard !started.isEmpty else { return nil }
@@ -490,8 +570,10 @@ enum Contribute {
         if let wait { queue.asyncAfter(deadline: .now() + wait + 0.2) { Task { await processAborts() } } }
     }
 
-    /// 记进“要丢掉”的单子（在 queue 上调）。最多 200 段；3 天以前的不要了（后台的清理任务 2 天后就删没完成的那段）——
-    /// 发过 finish 的（keep）除外：那一段可能已经收完了，清理任务不会删，丢不成就一直留着；超过 200 段时先挤掉会过期的
+    /// Adds to the abort list (call on queue). At most 200 recordings; entries older than 3 days
+    /// are dropped (the backend's cleanup job deletes unfinished recordings after 2 days) —
+    /// except ones that sent finish (keep): they may be fully received, which the cleanup job won't delete,
+    /// so they stay until discarded; over 200, entries that would expire go first
     private static func addAborts(_ list: [[String: Any]]) {
         let cutoff = Date().timeIntervalSince1970 - 3 * 86_400
         var all = ((settings.array(forKey: abortKey) as? [[String: Any]] ?? []) + list)
@@ -501,13 +583,15 @@ enum Contribute {
     }
 
     private static let abortKey = "contributeAborts"
-    /// 还要让后台丢掉的那几段（测试用）
+    /// The recordings the backend still has to discard (for tests)
     static var abortsForTesting: [[String: Any]] { settings.array(forKey: abortKey) as? [[String: Any]] ?? [] }
 
     nonisolated(unsafe) private static var abortsRunning = false, abortsAgain = false
 
-    /// 让后台丢掉单子上的那几段（到时间了的）：成功了、或者后台说这个请求不对（4xx）就划掉；断网、5xx、限流留着下次。
-    /// 同一时间只跑一个：别处又要丢时，跑完这一遍再看一遍（这一遍里没丢成的不马上重试）
+    /// Asks the backend to discard the recordings on the list (those that are due): crossed off on success or
+    /// when the backend says the request is bad (4xx); kept for next time when offline, on 5xx or rate limiting.
+    /// Only one run at a time: if another discard is requested meanwhile,
+    /// look again after this pass (ones that failed in this pass aren't retried right away)
     static func processAborts() async {
         let mine: Bool = queue.sync {
             if abortsRunning { abortsAgain = true; return false }
@@ -532,7 +616,7 @@ enum Contribute {
             catch let e as Backend.Failure where (400..<500).contains(e.status) && e.status != 429 { finished = true }
             catch { finished = false }
             if finished {
-                queue.sync {   // 和 dropQueued 加单子在同一个队列上：不会把刚加进来的覆盖掉
+                queue.sync {   // On the same queue as dropQueued adding entries: won't overwrite ones just added
                     let left = (settings.array(forKey: abortKey) as? [[String: Any]] ?? []).filter { !($0["session"] as? String == s && $0["contributor"] as? String == c) }
                     settings.set(left, forKey: abortKey)
                 }
@@ -540,15 +624,15 @@ enum Contribute {
         }
     }
 
-    /// 把到时间了的一段段传出去；失败的留着下次（下次录完或下次启动）。再传时用同一个 session
-    /// aborts: false——忙着时隔一会儿再试的那一次不跑“丢掉”那一遍（断网时一直录，每分钟一轮 15 秒的超时没必要）
+    /// Uploads the recordings that are due; failures stay for next time (the next recording or the next launch). A retry reuses the same session
+    /// aborts: false — the retry after being busy skips the discard pass (recording nonstop while offline, a 15-second timeout every minute is pointless)
     static func flush(now: Date = Date(), aborts: Bool = true) async {
         if aborts { await processAborts() }
         guard enabled else { return }
-        // 凭据变了的（按旧文案、关掉又打开、默认开改成了同意）：不传了
+        // The basis changed (old text, turned off and on again, default-on changed to consent): no longer uploaded
         let t = terms
         dropQueued { $0["terms"] as? String != t }
-        // 钥匙串读不出令牌：先不传，排着的留着
+        // The keychain can't read the token: don't upload yet, keep the queue
         let tok = token()
         guard tok.ok else { return }
         let due: [[String: Any]] = queue.sync {
@@ -558,18 +642,19 @@ enum Contribute {
             return list
         }
         guard !due.isEmpty else { return }
-        var later = false   // 录制开始了：没传的留着，过一会儿再传
+        var later = false   // Recording started: keep what's not uploaded, upload a bit later
         for e in due {
             guard let path = e["dir"] as? String, let contributor = e["contributor"] as? String else { continue }
             if await busy() { later = true; break }
-            // 期间删了已分享的录制、换了账号、关掉了：不再传
+            // Shared recordings deleted, account switched or turned off meanwhile: no longer uploaded
             guard stillWanted(e) else { dropQueued { $0["dir"] as? String == path }; continue }
-            // 这一段的 session：第一次问后台（start）之前存进队列（upload 里），再传时接着用（后台接着收，不另起一段）。
-            // 没问过后台就停下的（录制开始了、没内容）不存：后台没见过的 session 不用丢
-            let triedBefore = e["session"] != nil   // 以前问过一次（后台可能已经有它的一部分）
+            // This recording's session: saved to the queue before first asking the backend (start) (in upload),
+            // and reused on retries (the backend keeps receiving it instead of starting a new one).
+            // Not saved if it stopped before asking the backend (recording started, no content): a session the backend never saw needs no discard
+            let triedBefore = e["session"] != nil   // Asked once before (the backend may already have part of it)
             let session = e["session"] as? String ?? UUID().uuidString.lowercased()
             let entry = e
-            let task = Task(priority: .utility) {   // 重新编码截图挺费 CPU：让着前台
+            let task = Task(priority: .utility) {   // Re-encoding screenshots takes a lot of CPU: give way to foreground work
                 try await upload(dir: URL(fileURLWithPath: path), contributor: contributor, session: session, token: tok.token,
                                  terms: entry["terms"] as? String) { stillWanted(entry) }
             }
@@ -579,35 +664,40 @@ enum Contribute {
                 let outcome = try await task.value
                 done = true
                 switch outcome {
-                case .finished, .stopped: break   // 传完了 / 停下了（清队列的那一方已经把传上去的记进了要丢掉的单子）
-                // 编截图时开始录制了：还没开始传，留着，过一会儿再传
+                case .finished, .stopped: break   // Uploaded / stopped (whoever cleared the queue already put the uploaded part on the abort list)
+                // Recording started while screenshots were being encoded: no upload started yet, keep it and upload a bit later
                 case .deferred: done = false; later = true
-                // 这次没开始传：以前传过一次的，后台那一部分丢掉
+                // No upload started this time: if it was tried before, discard the backend's part
                 case .skipped: abort = triedBefore
-                // 后台不要：以前传过一次的也丢掉——除了已经收完了的（finished，丢了就把收好的删了）和整个编号删了的
+                // The backend doesn't want it: discard what an earlier try uploaded too — except when already fully
+                // received (finished: discarding would delete what was received) or when the whole ID was deleted
                 case .refused(let r): abort = triedBefore && r != "finished" && r != "deleted"
                 }
             } catch {
                 Diag.log("SayHere contribute: \(error.localizedDescription)")
                 if task.isCancelled {
-                    done = true   // 停下了：队列已经被清掉的那一方拿掉，传上去的记进了要丢掉的单子
+                    done = true   // Stopped: whoever cleared the queue removed it and put the uploaded part on the abort list
                 } else if let f = error as? Backend.Failure, case .http(let c, _) = f {
                     if c == 401 {
-                        // 令牌不认了：留着，等重新登录（Account 那边会处理退出）。没开账号功能（开发时）：后台一律不收，拿掉
+                        // Token no longer accepted: keep it until the user signs in again (Account handles the sign-out).
+                        // Without the account feature (development): the backend accepts nothing, remove it
                         if accountRequired { stop = true } else { done = true }
                     } else if c == 403 {
-                        done = true   // 这个编号、session 是别的账号的：拿掉，不丢（丢就把别人的删了）
+                        done = true   // This ID / session belongs to another account: remove it without discarding (discarding would delete someone else's)
                     } else if (400..<500).contains(c) && c != 429 {
-                        done = true; abort = true   // 这一段后台不收：拿掉，传上去的丢掉
+                        done = true; abort = true   // The backend won't take this recording: remove it and discard what was uploaded
                     }
                 }
             }
             queue.sync { current = nil }
-            // 发过 finish 的（回答可能丢在半路，其实已经收完了）：自己拿掉时不让后台丢——再传时录制被自动清理了（skipped）、
-            // 后台先查同意（consent）都会走到这里，丢了就把用户分享了的删了。没收完的后台 2 天后自己清理。
-            // 只有用户关掉、退出登录、点删除（那几处自己记“要丢掉”）才丢
+            // finish was sent (the reply may have been lost on the way, while it was actually fully received):
+            // when removing it ourselves, don't ask the backend to discard — a retry finding the recording
+            // auto-cleaned (skipped) or the backend checking consent first both end up here,
+            // and discarding would delete what the user shared. Unfinished ones are cleaned up by the backend after 2 days.
+            // Only discard when the user turns it off, signs out or clicks delete (those places add to the abort list themselves)
             if abort, queue.sync(execute: { pending.first { $0["dir"] as? String == path }?["finishing"] as? Bool == true }) { abort = false }
-            // 传完了、这段本来就不传、后台不要（accept=false）、后台说这一段不对（4xx）：从队列里拿掉；断网、5xx、限流：留着
+            // Uploaded, not meant to be uploaded, unwanted by the backend (accept=false),
+            // or the backend says this recording is bad (4xx): remove from the queue; offline, 5xx, rate limiting: keep
             if done { dropQueued(abort: abort, flying: false) { $0["dir"] as? String == path } }
             if stop || later { break }
         }
@@ -615,7 +705,7 @@ enum Contribute {
         if later { retryWhenIdle() }
     }
 
-    /// 忙着（录制、整理中）没传的：过 busyRetry 秒再试（只排一个）
+    /// Not uploaded because busy (recording, cleaning up): try again after busyRetry seconds (only one scheduled)
     private static func retryWhenIdle() {
         let first: Bool = queue.sync {
             if busyRetryScheduled { return false }
@@ -629,46 +719,48 @@ enum Contribute {
         }
     }
 
-    /// 传一段的结果
+    /// The result of uploading one recording
     enum UploadOutcome: Equatable {
-        /// 传完了（finish 成功）
+        /// Uploaded (finish succeeded)
         case finished
-        /// 这次没开始传（录制没了、用过密码管理器、没有内容、录音太大）
+        /// No upload started this time (recording gone, a password manager was used, no content, audio too large)
         case skipped
-        /// 后台不要（accept=false 和它说的原因）
+        /// The backend doesn't want it (accept=false, with its reason)
         case refused(String)
-        /// 编截图时开始录制了：这次先不传（还没开始传），排着的留着
+        /// Recording started while screenshots were being encoded: not uploading this time (no upload started yet), keep the queued entry
         case deferred
-        /// 半路不该传了（关掉、换账号、点删除）：清队列的那一方已经把传上去的记进了要丢掉的单子
+        /// No longer wanted midway (turned off, account switched, delete clicked): whoever cleared the queue already put the uploaded part on the abort list
         case stopped
     }
 
-    /// 传一段。contributor、session：排队时定下的；token：登录令牌（显式带上，不在半路重读）；
-    /// terms：凭什么传（自己打开的，start 带上同意的文案版本）；wanted：每一步之前核对还该不该传
+    /// Uploads one recording. contributor, session: set when it was queued; token: the sign-in token (passed explicitly, not re-read midway);
+    /// terms: the basis for uploading (turned on by the user: start carries the consented text version);
+    /// wanted: checked before each step whether it should still be uploaded
     static func upload(dir: URL, contributor: String? = nil, session: String? = nil, token: String? = nil, terms entryTerms: String? = nil,
                        wanted: @escaping () -> Bool = { enabled }) async throws -> UploadOutcome {
         let fm = FileManager.default
         guard wanted() else { return .stopped }
         guard fm.fileExists(atPath: dir.appendingPathComponent("session.md").path), !inExcludedApp(dir) else { return .skipped }
-        // 要传的文件：上传时的名字 → 本机文件
+        // Files to upload: name when uploaded → local file
         var files: [(name: String, url: URL, type: String)] = []
-        // 传完删掉的临时副本
+        // Temporary copies, deleted after uploading
         var temps: [URL] = []
         defer { for t in temps { try? fm.removeItem(at: t) } }
-        // transcript.json 传去掉“我的要求”（用户自己写的话）的副本，传完删掉
+        // transcript.json is uploaded as a copy without "Your own rule" (the user's own words), deleted after uploading
         let transcriptURL = dir.appendingPathComponent("transcript.json")
         let transcriptCopy = fm.fileExists(atPath: transcriptURL.path) ? TranscriptOutput.shareableCopy(of: transcriptURL) : nil
         defer { if let transcriptCopy { TranscriptOutput.removeShareableCopy(transcriptCopy, original: transcriptURL) } }
         if let transcriptCopy { files.append(("transcript.json", transcriptCopy, "application/json")) }
         files.append(("session.md", dir.appendingPathComponent("session.md"), "text/markdown"))
-        // events.jsonl：只传列出来的操作（shown 不是 false 的）。滚动（以前的版本录的）、以前的版本录的悬停
-        // 连同它们的元素名、窗口标题、选中的字都不传；本机的照旧全留着
+        // events.jsonl: only the listed actions (shown isn't false). Scrolls (recorded by older versions) and hovers recorded by older versions,
+        // along with their element names, window titles and selected text, aren't uploaded; the local copy keeps everything as before
         if let events = shownEventsCopy(dir) { files.append(("events.jsonl", events, "application/x-ndjson")); temps.append(events) }
         for (local, name, type) in [(".diag.json", "diag.json", "application/json"), (".meta.json", "meta.json", "application/json")] {
             let u = dir.appendingPathComponent(local)
             if fm.fileExists(atPath: u.path) { files.append((name, u, type)) }
         }
-        // 录音：从录屏里抽出声音（AAC），放在临时目录，传完删掉。太大的（超过后台一个文件的上限）整段不传：不传缺了录音的半段
+        // Audio: extracted from the screen recording (AAC) into a temp folder, deleted after uploading.
+        // Too large (over the backend's per-file limit): the whole recording isn't uploaded, rather than half of it without audio
         if fm.fileExists(atPath: dir.appendingPathComponent("rec.mp4").path) {
             let rec = dir.appendingPathComponent("rec.mp4")
             if let audio = await (extractOverride ?? extractAudio)(rec) {
@@ -681,20 +773,24 @@ enum Contribute {
                 files.append(("audio.m4a", audio, "audio/mp4"))
             }
         }
-        // 截图按顺序：每张的局部图、认出的文字、整屏图（后台一段最多收 60 个文件，截图太多时后面的不传）
+        // Screenshots in order: each one's crop, recognized text, full-screen image (the backend takes
+        // at most 60 files per recording; with too many screenshots the later ones aren't uploaded)
         let all = Set((try? fm.contentsOfDirectory(atPath: dir.path)) ?? [])
-        let listedShots = PostProcessor.shownShots(in: dir)   // 重新转写时筛掉的操作的截图不传
+        let listedShots = PostProcessor.shownShots(in: dir)   // Screenshots of actions filtered out when re-transcribing aren't uploaded
         let indices = all.compactMap { n -> Int? in
             guard n.range(of: #"^\d{1,4}\.jpg$"#, options: .regularExpression) != nil, let i = Int(n.dropLast(4)) else { return nil }
             if let listedShots, !listedShots.contains(i) { return nil }
             return i
         }.sorted()
-        // 截图传的是重新编码的副本：HEIC 0.5（这台 Mac 编不了 HEIC 时 JPEG 0.6），本机录制文件夹里的原图不动、不缩小。
-        // 实测 16 段录制：HEIC 0.5 约是原图（JPEG 0.82）的 37%，截图识别出的文字和原图差不到 2 个百分点
-        // 一张一张编（每张用完就放掉内存），编之前看一眼：开始录制了就先不传，过一会儿再来（别和录屏抢编码器）；
-        // 一段最多传 60 个文件，够了就不再编
-        var originals: [String: URL] = [:]   // 上传时的名字 → 本机原图（后台不收 .heic 时改传 JPEG 用）
-        var encodingOf: [String: String] = [:]   // 上传时的名字 → 怎么编的（meta 里只记真传了的）
+        // Screenshots are uploaded as re-encoded copies: HEIC 0.5 (JPEG 0.6 when this Mac can't encode HEIC);
+        // the originals in the local recording folder are untouched and not downscaled.
+        // Measured on 16 recordings: HEIC 0.5 is about 37% of the original (JPEG 0.82),
+        // and the text recognized from the screenshots is within 2 percentage points of the original's
+        // Encoded one at a time (each one's memory freed when done), with a check before each: if recording has started,
+        // hold the upload and come back later (don't compete with the screen recording for the encoder);
+        // at most 60 files per recording, so stop encoding once there are enough
+        var originals: [String: URL] = [:]   // Name when uploaded → local original (to upload JPEG instead when the backend won't take .heic)
+        var encodingOf: [String: String] = [:]   // Name when uploaded → how it was encoded (meta records only files actually uploaded)
         let heic = canEncodeHEIC && !heicRejected
         shots: for i in indices {
             for n in ["\(i).jpg", "\(i).txt", "\(i)-full.jpg"] where all.contains(n) {
@@ -709,13 +805,14 @@ enum Contribute {
                     encodingOf[name] = copy.encoding
                     files.append((name, copy.url, copy.type))
                 } else {
-                    files.append((n, u, "image/jpeg"))   // 编不出来（图坏了）：传原图
+                    files.append((n, u, "image/jpeg"))   // Couldn't encode it (broken image): upload the original
                     encodingOf[n] = "original"
                 }
             }
         }
-        // 整理时截图文字留了哪些行、去掉了哪些（ScreenFilter），贴进去之后用户改了什么（CorrectionRecord）：复查规则用。
-        // 放在截图后面：一段最多 60 个文件，不能挤掉截图
+        // Which screenshot-text lines cleanup kept and dropped (ScreenFilter),
+        // and what the user changed after pasting (CorrectionRecord): for reviewing the rules.
+        // Placed after the screenshots: at most 60 files per recording, and these mustn't push screenshots out
         for (local, name) in [(".screen-filter.json", "screen-filter.json"), (CorrectionRecord.fileName, CorrectionRecord.uploadName)]
             where all.contains(local) {
             files.append((name, dir.appendingPathComponent(local), "application/json"))
@@ -725,8 +822,9 @@ enum Contribute {
         guard !list.isEmpty else { return .skipped }
         guard wanted() else { return .stopped }
         func size(_ u: URL) -> Int { (try? fm.attributesOfItem(atPath: u.path)[.size] as? Int) ?? 0 }
-        /// 时间线里的 "removed":"field" 是从 corrections.json 推出来的：它不传（截图多、挤出了 60 个；后台不认得、去掉了）就不带，
-        /// 换成不带 field 的副本（大小跟着变，下面问后台时按新的报）
+        /// The timeline's "removed":"field" is derived from corrections.json: when that isn't uploaded (pushed
+        /// out of the 60 by many screenshots; dropped because the backend doesn't know it), leave the marks out,
+        /// using a copy without field (its size changes; the new size is reported when asking the backend below)
         func dropFieldMarksUnlessRecordSent() {
             guard !list.contains(where: { $0.0.name == CorrectionRecord.uploadName }),
                   let i = list.firstIndex(where: { $0.0.name == "events.jsonl" }), let plain = shownEventsCopy(dir, field: false) else { return }
@@ -735,22 +833,24 @@ enum Contribute {
         }
         dropFieldMarksUnlessRecordSent()
 
-        let fromQueue = session != nil   // 队列里排着的（flush 传进来的）；--contrib-test 直接传的没有队列
+        let fromQueue = session != nil   // Queued (passed in by flush); direct uploads from --contrib-test have no queue
         let session = session ?? UUID().uuidString.lowercased()
         let contributor = contributor ?? contributorID
         let consented = (entryTerms ?? terms)?.hasPrefix("consent") == true
         func begin(_ list: [((name: String, url: URL, type: String), Int)]) async throws -> [String: Any] {
             var body: [String: Any] = ["contributor": contributor, "session": session,
                                        "files": list.map { ["name": $0.0.name, "type": $0.0.type, "size": $0.1] }]
-            // 自己打开的：带上同意的文案版本（后台没看到它，又不能默认开的地区，回 reason consent）
+            // Turned on by the user: send the consented text version (without it, in regions that can't be default-on, the backend replies with reason consent)
             if consented, let c = consentRecord { body["consent_version"] = c.version }
             return try await post("api/contrib/start", body, timeout: 15, token: token)
         }
-        // 后台还不认得新加的文件（网站还没部署到收它们的那一版）：先把 .heic 截图换成 JPEG 0.6 再试，还不行就去掉新加的那几个文件，
-        // 别因为它们整段都传不上
+        // The backend doesn't know the newly added files yet (the site isn't deployed with the version
+        // that accepts them): first retry with .heic screenshots as JPEG 0.6, then drop the new files,
+        // so they don't keep the whole recording from uploading
         var answer: [String: Any]?
         var triedJPEG = false, triedNewer = false
-        // 刚才核对过还要传之后，这一段可能刚被拿掉（主线程上关掉了分享）：那就不问后台了——不然后台多一段开了头、没人丢的记录
+        // After the check above that it's still wanted, this recording may have just been removed (sharing turned
+        // off on the main thread): then don't ask the backend — or it gets a started record nobody discards
         if fromQueue, !noteSession(dir.path, session) { return .stopped }
         while answer == nil {
             do {
@@ -758,7 +858,8 @@ enum Contribute {
             } catch let e as Backend.Failure where e.status == 400 && e.code == "bad_files" {
                 if !triedJPEG, list.contains(where: { $0.0.name.hasSuffix(".heic") }) {
                     triedJPEG = true
-                    // 每张 .heic 换成 JPEG 0.6 的副本；JPEG 也编不出来、编出来的太大或是空的：传原图（原图也不行就不传这张）
+                    // Each .heic becomes a JPEG 0.6 copy; if JPEG fails too, or comes out too large or empty:
+                    // upload the original (if that won't do either, skip this screenshot)
                     list = list.compactMap { item in
                         guard item.0.name.hasSuffix(".heic") else { return item }
                         guard let orig = originals[item.0.name] else { return nil }
@@ -785,19 +886,23 @@ enum Contribute {
                 }
             }
         }
-        // 换成 JPEG 才收的：这次运行里后台就是不收 .heic（网站还没部署到收它的那一版），之后的直接编 JPEG，不用每段编两遍
-        // （又去掉了新加的文件才收的：分不清 .heic 是不是也不收，也按不收算——不然每段都要问三次）
+        // Accepted only after switching to JPEG: the backend just doesn't take .heic in this run (the site isn't
+        // deployed with the version that accepts it), so encode JPEG from now on instead of twice per recording
+        // (accepted only after also dropping the new files: can't tell whether .heic is rejected too,
+        // so treat it as rejected — otherwise every recording asks three times)
         if triedJPEG { heicRejected = true }
         let start = answer ?? [:]
         guard start["accept"] as? Bool == true, let uploads = start["uploads"] as? [[String: Any]] else {
             let reason = start["reason"] as? String ?? ""
-            // 这个编号删过了（在别的 Mac 上点了删除，或者删了账号）：换新编号，队列里这个编号的都不传了
+            // This ID was deleted (delete clicked on another Mac, or the account deleted): take a new ID; nothing queued under this ID is uploaded
             if reason == "deleted" { forget(contributor) }
-            // 后台说这里不能默认开（比如人到了要先问的地方）：这个账号改成先问（开关显示成关着，要传得自己打开），默认开排着的都不传了
+            // The backend says default-on isn't allowed here (e.g. the person is now somewhere that requires asking first):
+            // switch this account to ask (the switch shows off, and uploads need the user to turn it on); queued default-on recordings are no longer uploaded
             if reason == "consent" { serverDefaultChanged("ask") }
             return .refused(reason)
         }
-        // 中途不该传了（关掉、换账号、点删除）：停下就行——让后台丢掉传上去的那部分，由清队列的那一方记进“要丢掉”的单子
+        // No longer wanted midway (turned off, account switched, delete clicked): just stop
+        // — whoever cleared the queue puts it on the abort list so the backend discards the uploaded part
         var done: [String] = []
         for (f, _) in list {
             guard wanted(), !Task.isCancelled else { return .stopped }
@@ -814,24 +919,30 @@ enum Contribute {
                     code = (resp as? HTTPURLResponse)?.statusCode ?? 0
                 }
             } catch {
-                if Task.isCancelled || !wanted() { return .stopped }   // 正在传的文件被停下了
+                if Task.isCancelled || !wanted() { return .stopped }   // The file upload in progress was stopped
                 throw error
             }
             if (200..<300).contains(code) { done.append(path) }
-            // 传得久（慢网、文件多）：临时副本的修改时间刷新一下，别被另一个刚启动的 Say Here 当成“1 小时以前留下的”清掉
+            // Long uploads (slow network, many files): refresh the temp copies' modification time,
+            // so another Say Here that just launched doesn't clean them up as "left over from over an hour ago"
             let now = Date()
             for t in temps { try? fm.setAttributes([.modificationDate: now], ofItemAtPath: t.path) }
         }
         guard wanted(), !Task.isCancelled else { return .stopped }
         var meta: [String: Any] = ["version": Telemetry.version, "locale": L.code, "os": ProcessInfo.processInfo.operatingSystemVersionString]
-        // 截图是怎么编码的（评测时分得清）：heic-0.5 / jpeg-0.6 / original（没重新编码）；几种都有时用逗号连起来
+        // How the screenshots were encoded (to tell them apart in evaluation):
+        // heic-0.5 / jpeg-0.6 / original (not re-encoded); comma-joined when there are several
         let encodings = Set(list.compactMap { encodingOf[$0.0.name] })
         if !encodings.isEmpty { meta["screenshot_encoding"] = encodings.sorted().joined(separator: ",") }
-        // 凭什么收的（后台存下来）：自己打开的，带同意的是哪一版文案、什么时候、在哪儿（consent_source：row / settings）；
-        // 默认开的，带告知的是哪一版、什么时候、在哪儿看到的（notice_source：row 引导那一行 / new 首页那一行 / upgrade 以前的通知）
+        // The basis it was accepted on (stored by the backend): turned on by the user
+        // — which text version was consented to, when and where (consent_source: row / settings);
+        // default on — which notice version, when and where it was seen (notice_source:
+        // row the onboarding row / new the row on Home / upgrade the old notice)
         let iso = ISO8601DateFormatter()
-        // 告知的字段只在真看过这一版（和凭据 default_on:版本 同一版）时带：更新前就登录着的老用户不用告知，
-        // 手上可能还留着测试版里看过的旧一版记录——那不是这一版的告知，不带（审查：不能说用户看过他没看过的那一版）
+        // Notice fields are sent only when this version was actually seen (the same version as the
+        // default_on:<version> basis): existing users signed in before the update need no notice,
+        // and may still have a record of an older version seen in a test build — that isn't a notice for this version,
+        // so it's left out (review: we can't claim the user saw a version they didn't)
         if let t = entryTerms ?? terms, t.hasPrefix("default_on") {
             meta["basis"] = "default_on"
             if let n = notice, n.version >= (Int(t.split(separator: ":").last ?? "") ?? noticeVersion) {
@@ -851,8 +962,9 @@ enum Contribute {
         return .finished
     }
 
-    /// 第一次问后台（start）之前把 session 存进队列：之后丢掉这一段时，后台那一部分凭它丢
-    /// 返回这一段还在不在队列里（不在了：刚被拿掉，别再问后台）。自检直接调
+    /// Saves the session to the queue before first asking the backend (start):
+    /// if this recording is discarded later, the backend's part is discarded by it
+    /// Returns whether the recording is still in the queue (if not: it was just removed, don't ask the backend). Called directly by the self-check
     static func noteSession(_ path: String, _ session: String) -> Bool {
         queue.sync {
             guard let i = pending.firstIndex(where: { $0["dir"] as? String == path }) else { return false }
@@ -864,8 +976,9 @@ enum Contribute {
         }
     }
 
-    /// 发 finish 之前在队列里记一笔：之后再丢掉这一段时，后台可能已经收完了（回答丢在半路），后台的清理任务不会删它，
-    /// 所以它的“要丢掉”不能过期（见 addAborts）
+    /// Marks the queue entry before sending finish: if the recording is discarded later,
+    /// the backend may already have fully received it (reply lost on the way), and its cleanup job won't delete it,
+    /// so its abort entry must not expire (see addAborts)
     private static func markFinishing(_ path: String) {
         queue.sync {
             guard let i = pending.firstIndex(where: { $0["dir"] as? String == path }), pending[i]["finishing"] == nil else { return }
@@ -874,18 +987,21 @@ enum Contribute {
         }
     }
 
-    /// events.jsonl 只留列出来的操作（shown 不是 false），写成临时副本；没有这个文件：nil。
-    /// 滚动一律不传（不再录滚动；以前的版本录的、列出来过的也不传）
-    /// field：带不带“粘贴之后在输入框里删的”标记（corrections.json 这次不传时不带，见 upload）
+    /// events.jsonl with only the listed actions (shown isn't false), written as a temp copy; nil if there's no such file.
+    /// Scrolls are never uploaded (no longer recorded; ones recorded and listed by older versions aren't uploaded either)
+    /// field: whether to include the "deleted in the input field after pasting"
+    /// marks (left out when corrections.json isn't uploaded this time, see upload)
     static func shownEventsCopy(_ dir: URL, field: Bool = true) -> URL? {
         guard let text = try? String(contentsOf: dir.appendingPathComponent("events.jsonl"), encoding: .utf8) else { return nil }
-        // 用户删掉的操作：在结果卡片里删的（card）、粘贴之后在输入框里删的（field，只有修改记录里看得出来的那些）。两边都有算 card
+        // Actions the user deleted: in the result card (card), or in the input field after pasting (field,
+        // only those visible in the edit record). Deleted in both counts as card
         var sources: [(name: String, shots: Set<Int>, times: [String])] = []
         for (name, r) in [("card", removedActions(dir)), ("field", field ? fieldRemovedActions(dir) : (shots: [], times: []))] { sources.append((name, r.shots, r.times)) }
         let kept = text.split(separator: "\n").compactMap { line -> String? in
             guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
                   obj["shown"] as? Bool != false, obj["kind"] as? String != "scroll" else { return nil }
-            // 删掉了这一条：带上 "removed":"card" / "field"（只加这一个字段，别的原样）。没截图的按时间认：同一个时间删了几个就认几个
+            // This entry was deleted: add "removed":"card" / "field" (only this one field, everything else unchanged).
+            // Ones without a screenshot are matched by time: as many as were deleted at that time
             var how: String?
             for k in sources.indices where how == nil {
                 if let shot = obj["shot"] as? Int {
@@ -903,9 +1019,11 @@ enum Contribute {
         return out
     }
 
-    /// 用户在结果卡片里删掉的操作（ResultEditor：第一次改动前原样存成 session.orig.md；原来有、现在的 session.md 里没有的操作行）。
-    /// 按截图编号认（行尾括号里的 `…/N.jpg`）；没截图的按括号里的开始时间（mm:ss）认。没改过卡片（没有 session.orig.md）：都是空的。
-    /// 重新转写会把 session.orig.md 改名存档（Retranscribe），之后的对比按新的结果来
+    /// Actions the user deleted in the result card (ResultEditor saves the original as session.orig.md
+    /// before the first edit; action lines in it that aren't in the current session.md).
+    /// Matched by screenshot number (the `…/N.jpg` in the parentheses at the end of the line);
+    /// ones without a screenshot by the start time in the parentheses (mm:ss). Card never edited (no session.orig.md): both empty.
+    /// Re-transcribing archives session.orig.md under another name (Retranscribe), and later comparisons go by the new result
     static func removedActions(_ dir: URL) -> (shots: Set<Int>, times: [String]) {
         guard let orig = try? String(contentsOf: dir.appendingPathComponent("session.orig.md"), encoding: .utf8),
               let now = try? String(contentsOf: dir.appendingPathComponent("session.md"), encoding: .utf8) else { return ([], []) }
@@ -915,16 +1033,18 @@ enum Contribute {
         var left = actions(now)
         var shots = Set<Int>(), times: [String] = []
         for line in actions(orig) {
-            if let i = left.firstIndex(of: line) { left.remove(at: i); continue }   // 还在（可能换了位置）
+            if let i = left.firstIndex(of: line) { left.remove(at: i); continue }   // Still there (maybe moved)
             let key = actionKey(line)
             if let n = key.shot { shots.insert(n) } else if let t = key.time { times.append(t) }
         }
         return (shots, times)
     }
 
-    /// 一行操作是哪一个：行尾括号（时间, App, 截图路径）里的截图编号 …/N.jpg，没截图的用开始时间 mm:ss。
-    /// 括号按第一个“空格 + ( + 时间”认（后面紧跟“, ”“)”或“-时间”）：App 名、主目录里带括号（Foo (Beta)、/Users/John (Work)/）不会认错，
-    /// 说的话里的“(10:30 开会)”也不算操作时间
+    /// Which action a line is: the screenshot number …/N.jpg in the parentheses at the end of the line (time,
+    /// app, screenshot path); without a screenshot, the start time mm:ss.
+    /// The parentheses are found by the first "space + ( + time" (followed by ", ", ")" or "-time"):
+    /// parentheses in app names or the home folder (Foo (Beta), /Users/John (Work)/) don't confuse it,
+    /// and a "(10:30 开会)" (meeting at 10:30) in what was said doesn't count as an action time
     static func actionKey(_ line: String) -> (shot: Int?, time: String?) {
         guard let m = line.range(of: #" \(\d{2,}:\d{2}(?=, |\)|-\d{2,}:\d{2})"#, options: .regularExpression) else { return (nil, nil) }
         let time = String(line[m].dropFirst(2))
@@ -936,16 +1056,21 @@ enum Contribute {
         return (nil, time)
     }
 
-    /// 粘贴之后在输入框里删掉的操作行（比如在 Claude 的输入框里把“> 指向 …”那行删了）：只从修改记录（.corrections.json，
-    /// 见 CorrectionRecord：跟踪结算时那段话改前 before、改后 after）里看，不另外采集。看得到的只有：
-    /// - 自动粘贴进能跟踪的输入框（终端、密码框、读不到内容的、两万字以上的不跟踪），学词或“帮助改进”开着；
-    /// - 第一句话和最后一句话之间的操作行——记录只记贴进去的那几句话那一段，第一句话上面的操作（操作写在它那段话上面，
-    ///   所以第一个操作总在外面）、最后一句话后面的操作都不在里面；
-    /// - 跟踪结束（发出去 / 清空、焦点离开、开始下一次录制、3 分钟到了）之前删的；之后再删的不知道；
-    /// - 记录确定是改完了的（confirmed）、没被截断（4000 字）、改后不是空的（整段清空多半是发出去了，不算删）。
-    /// 改后的文字里还找得到这一行的截图编号 / 时间（行被改了、没删）：不算。
-    /// 局限（不改逻辑，用的时候要知道）：只看那一段改前改后，所以把操作行挪到第一句话上面 / 最后一句话后面、
-    /// 或者只删了行尾的括号（时间、App、截图路径）而留着说明，也会被当成删了、标成 field
+    /// Action lines deleted in the input field after pasting (e.g. deleting the "> 指向 …" (point)
+    /// line in Claude's input box): read only from the edit record (.corrections.json,
+    /// see CorrectionRecord: the passage before and after when tracking settled), nothing collected separately. Only these are visible:
+    /// - auto-pasted into a trackable input field (terminals, password fields,
+    ///   unreadable fields and ones over 20,000 characters aren't tracked), with word learning or "Help improve" on;
+    /// - action lines between the first and the last spoken sentence — the record covers only the pasted sentences,
+    ///   so actions above the first sentence (an action is written above its passage,
+    ///   so the first action is always outside) and after the last sentence aren't in it;
+    /// - deleted before tracking ended (sent / cleared, focus left, the next recording started, 3 minutes passed); later deletions are unknown;
+    /// - the record is confirmed as finished (confirmed), not truncated (4,000 characters),
+    ///   and the edited text isn't empty (clearing the whole passage usually means it was sent, not a deletion).
+    /// If the edited text still has the line's screenshot number / time (the line was edited, not deleted): doesn't count.
+    /// Limitation (logic left as is, worth knowing when using this): only the passage before and
+    /// after is compared, so moving an action line above the first sentence / after the last,
+    /// or deleting only the trailing parentheses (time, app, screenshot path) while keeping the description, also counts as deleted and gets marked field
     static func fieldRemovedActions(_ dir: URL) -> (shots: Set<Int>, times: [String]) {
         guard let data = try? Data(contentsOf: dir.appendingPathComponent(CorrectionRecord.fileName)),
               let rec = try? JSONSerialization.jsonObject(with: data) as? [String: Any], rec["confirmed"] as? Bool == true,
@@ -964,7 +1089,7 @@ enum Contribute {
         return (shots, times)
     }
 
-    /// 自检（--contrib-removed-check）：结果卡片里删掉的操作，上传的时间线里带 removed，别的不带、原样
+    /// Self-check (--contrib-removed-check): actions deleted in the result card carry removed in the uploaded timeline; others don't and stay unchanged
     static func removedSelfCheck() -> Bool {
         var ok = true
         func check(_ name: String, _ pass: Bool, _ got: Any) { print(pass ? "✓" : "✗", name, "→", got); if !pass { ok = false } }
@@ -1004,7 +1129,7 @@ enum Contribute {
         }
         func removedIDs(_ how: String = "card") -> [Int] { uploaded().filter { $0["removed"] as? String == how }.compactMap { $0["id"] as? Int } }
         check("没改过卡片：一条都不带 removed，被筛掉的不传", removedIDs().isEmpty && uploaded().count == 4, uploaded().count)
-        // 删掉“指向”（有截图）和没截图的点击，拖动换了“划选”的位置
+        // Delete the "point" (with a screenshot) and the click without one, and drag the "select" to another position
         write("session.orig.md", orig)
         let lines = orig.components(separatedBy: "\n\n")
         write("session.md", [lines[4], lines[1], lines[2], lines[5]].joined(separator: "\n\n"))
@@ -1017,7 +1142,7 @@ enum Contribute {
         check("删了又放回去（撤销）：都不带", removedIDs().isEmpty, removedIDs())
         try? fm.removeItem(at: dir.appendingPathComponent("session.orig.md"))
 
-        // 粘贴之后在输入框里删的：修改记录（.corrections.json）里那段话改前、改后（第一句话到最后一句话）
+        // Deleted in the input field after pasting: the passage before and after in the edit record (.corrections.json) (first sentence to last)
         let field = """
         这里改一下
 
@@ -1049,7 +1174,8 @@ enum Contribute {
               removedIDs() == [3, 4] && removedIDs("field").isEmpty, "card \(removedIDs()) field \(removedIDs("field"))")
         write("session.md", orig)
         check("第一句话上面的“指向”在修改记录之外：输入框里删了也看不出，不标", !removedIDs("field").contains(1), removedIDs("field"))
-        // 真的修改记录（CorrectionRecord.make，和跟踪结算时一样）：贴进输入框的就是 session.md，用户在里面删了“> 点击 (00:05…)”那行
+        // A real edit record (CorrectionRecord.make, as when tracking settles): what was pasted into
+        // the input field is session.md, and the user deleted the "> 点击 (00:05…)" (click) line in it
         let pasted = orig.trimmingCharacters(in: .whitespacesAndNewlines)
         let edited = pasted.replacingOccurrences(of: "> 点击 (00:05, Safari)\n\n", with: "")
         let made = CorrectionRecord.make(baseline: "前面自己写的字\n" + pasted, final: "前面自己写的字\n" + edited,
@@ -1063,7 +1189,8 @@ enum Contribute {
                                                      info: .init(dir: dir, pastedAt: Date(), settledBy: "cleared"), confirmed: true,
                                                      terms: [], decide: { _ in "ignored" }), to: dir)
         check("删的是第一句话上面的“指向”：修改记录里没有（记录只记那几句话那一段），不标", removedIDs("field").isEmpty, removedIDs("field"))
-        // 认是哪一个操作：第一个“空格 + ( + 时间”的括号；App 名、主目录里带括号不认错；说的话里的“(10:30 开会)”不算
+        // Which action it is: the first "space + ( + time" parentheses; parentheses in app names or the
+        // home folder don't confuse it; "(10:30 开会)" (meeting at 10:30) in what was said doesn't count
         let keyCases: [(String, Int?, String?)] = [
             ("> 点击 按钮「OK」 (00:05, Foo (Beta), `/Users/John (Work)/.sayhere/r/2.jpg`)", 2, nil),
             ("> 点击 (00:05, Foo (Beta))", nil, "00:05"),
@@ -1078,41 +1205,44 @@ enum Contribute {
         return ok
     }
 
-    /// 这个编号后台删过了：不再用它（当前用的是它就换新的），队列里它的都拿掉（整个编号都没了，不用一段段丢）
+    /// The backend deleted this ID: stop using it (take a new one if it's the current one),
+    /// and remove all its queued entries (the whole ID is gone, no need to discard one by one)
     private static func forget(_ contributor: String) {
         if settings.string(forKey: "contributorID") == contributor { settings.removeObject(forKey: "contributorID") }
         dropQueued(abort: false, flying: false) { $0["contributor"] as? String == contributor }
     }
 
-    /// 发给后台：带登录令牌（显式给的；后台记下账号，删除账号时一起删）、不带设备号。
-    /// anonymous：什么令牌都不带（Backend 在没给令牌时会自己去读现在的，所以要明说）
+    /// Sends to the backend with the sign-in token (passed explicitly; the backend records the account and deletes along with it), without the device ID.
+    /// anonymous: no token at all (Backend reads the current one itself when none is given, so this has to be explicit)
     private static func post(_ path: String, _ body: [String: Any], timeout: Double, token: String?, anonymous: Bool = false) async throws -> [String: Any] {
         if let call { return try await call(path, body, anonymous ? nil : token) }
         return try await Backend.request(path, body: body, timeout: timeout, token: token, anonymous: anonymous, device: false)
     }
 
-    // MARK: 截图重新编码
+    // MARK: Re-encoding screenshots
 
     static let heicQuality = 0.5
     static let jpegQuality = 0.6
-    /// 测试用：当成这台 Mac 编不了 HEIC
+    /// For tests: pretend this Mac can't encode HEIC
     nonisolated(unsafe) static var heicOverride: Bool?
-    /// 这次运行里后台说过不收 .heic（换成 JPEG 才收）：之后的截图直接编 JPEG
+    /// The backend rejected .heic in this run (accepted only as JPEG): encode later screenshots straight to JPEG
     nonisolated(unsafe) static var heicRejected = false
-    /// 这台 Mac 能不能编 HEIC（ImageIO 说了算；WebP 只能读不能写，所以不用它）
+    /// Whether this Mac can encode HEIC (ImageIO decides; WebP can only be read, not written, so it isn't used)
     static var canEncodeHEIC: Bool {
         heicOverride ?? ((CGImageDestinationCopyTypeIdentifiers() as? [String])?.contains("public.heic") == true)
     }
 
-    /// 把一张截图重新编码成临时副本：heic 为真时先试 HEIC 0.5，不行（编码失败）再 JPEG 0.6。原图不动
-    /// 从原图拷过去：DPI（Retina 截图是 144，不拷的话副本读出来是 72；像素不变）。自检核对用
+    /// Re-encodes a screenshot into a temp copy: with heic true, try HEIC 0.5 first,
+    /// then JPEG 0.6 if that fails (encoding error). The original is untouched
+    /// Copied over from the original: DPI (Retina screenshots are 144; without it the copy reads as 72; pixels unchanged). Used by the self-check
     static func dpi(_ url: URL) -> Double? {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
               let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else { return nil }
         return (p[kCGImagePropertyDPIWidth] as? NSNumber)?.doubleValue
     }
     static func reencode(_ url: URL, heic: Bool) -> (url: URL, ext: String, type: String, encoding: String)? {
-        // 每张在自己的 autoreleasepool 里编：解码出来的整屏图（5K 约 59 MB）编完就放掉，不等整段的截图都编完
+        // Each one is encoded in its own autoreleasepool: the decoded full-screen image (about 59 MB at 5K)
+        // is freed when done, not after all of the recording's screenshots are encoded
         autoreleasepool {
             guard let src = CGImageSourceCreateWithURL(url as CFURL, nil), CGImageSourceGetCount(src) > 0,
                   let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
@@ -1134,12 +1264,13 @@ enum Contribute {
         }
     }
 
-    /// 后台不一定认得的文件（App 比后台先加上的）：后台说文件名不对时去掉它们重试
+    /// Files the backend may not know (the app added them before the backend did): when the backend says a file name is bad, drop them and retry
     private static let newerFiles: Set<String> = ["screen-filter.json", CorrectionRecord.uploadName]
 
-    /// 录屏里的声音原样拷出来（不重新编码：录的时候就是 AAC 96 kbps 单声道，拷出来约 105 kbps）。
-    /// 原样拷只能存成 MP4 容器（只有一条 AAC 音轨，和 m4a 是同一种格式，文件头写的是 mp42），名字仍叫 audio.m4a；
-    /// 拷不出来（不常见的录制）再重新编码成 AAC 的 m4a（约 250 kbps）
+    /// Copies the screen recording's audio out as is (no re-encoding: it's recorded as AAC 96 kbps mono, about 105 kbps once copied out).
+    /// A pass-through copy can only be saved in an MP4 container (a single AAC track,
+    /// the same format as m4a, with mp42 in the header), still named audio.m4a;
+    /// if that fails (unusual recordings), re-encode to an AAC m4a (about 250 kbps)
     static func extractAudio(from video: URL) async -> URL? {
         let asset = AVURLAsset(url: video)
         guard let tracks = try? await asset.loadTracks(withMediaType: .audio), let track = tracks.first else { return nil }
@@ -1156,7 +1287,7 @@ enum Contribute {
     private static func export(_ asset: AVAsset, preset: String, as type: AVFileType) async -> URL? {
         guard let export = AVAssetExportSession(asset: asset, presetName: preset) else { return nil }
         let out = tempDir.appendingPathComponent("sayhere-contrib-\(UUID().uuidString).m4a")
-        // export(to:as:) 是 macOS 15 才有的；App 支持 macOS 14，14 上用老接口（Xcode 16.2 的 SDK 会直接报错，新 SDK 不一定拦）
+        // export(to:as:) is macOS 15+; the app supports macOS 14, where the old API is used (Xcode 16.2's SDK rejects it outright; newer SDKs may not)
         if #available(macOS 15, *) {
             do {
                 try await export.export(to: out, as: type)
@@ -1174,10 +1305,11 @@ enum Contribute {
         return nil
     }
 
-    // MARK: 删除
+    // MARK: Deletion
 
     private static let deletingKey = "contributeDeleting"
-    /// 这个账号点了删除、还没删完的编号（断网、限流、一次没删完）：这些编号排着的不传、正在传的停下；这个账号下次点“删除”接着删
+    /// IDs this account clicked delete for that aren't fully deleted yet (offline, rate limited, not finished in one call):
+    /// their queued entries aren't uploaded and uploads in progress stop; this account's next "Delete" click continues
     static var deleting: [String] { deletingIDs(for: account) }
     private static func deletingIDs(for who: String) -> [String] { (settings.dictionary(forKey: deletingKey)?[who] as? [String]) ?? [] }
     private static func setDeleting(_ ids: [String], for who: String) {
@@ -1185,30 +1317,38 @@ enum Contribute {
         all[who] = ids.isEmpty ? nil : ids
         settings.set(all, forKey: deletingKey)
     }
-    /// 所有账号在删的编号（哪个都不再用来传）
+    /// IDs being deleted for any account (none of them are used for uploads anymore)
     private static var allDeleting: Set<String> {
         Set((settings.dictionary(forKey: deletingKey) ?? [:]).values.flatMap { $0 as? [String] ?? [] })
     }
-    /// 点一次“删除”最多调几次后台（每次后台最多删 45 秒，隔 1 秒接着调）。在后台的限额里（contrib-delete：
-    /// 每个编号每小时 30 次、每个 IP 120 次），一个小时里还能再点一次接着删
+    /// Max backend calls per "Delete" click (each call deletes for at most 45 seconds, then 1 second until the next).
+    /// Within the backend's limits (contrib-delete: 30 calls an hour for each ID, 120 for each IP),
+    /// leaving room for one more click within the hour to continue
     nonisolated(unsafe) static var maxDeleteCalls = 20
 
     enum DeleteError: Error { case signedOut }
 
     enum DeleteResult: Equatable {
-        /// 删完了。everywhere：账号在别处分享的也删了（false：令牌后台没认出来，只删了这台 Mac 的编号）
+        /// Done. everywhere: what the account shared elsewhere was deleted too (false:
+        /// the backend didn't recognize the token, only this Mac's IDs were deleted)
         case done(deleted: Int, everywhere: Bool)
-        /// 还没删完（这次调的次数用完了、后台限流、中途换了账号）：编号记着，过一会儿再点接着删
+        /// Not finished yet (this run's calls used up, rate limited by the backend,
+        /// account switched midway): the IDs are remembered; click again later to continue
         case unfinished(deleted: Int)
     }
 
-    /// 删除分享过的录制。用点的那一刻的账号和令牌（拿不到令牌、没登录：不删，DeleteError.signedOut）：
-    /// 先把这个账号没删完的编号和现在的编号记成“在删”——它们排着的不传、正在传的停下，换一个新编号；
-    /// 再一个个删：后台回 done: false 就用同一个编号接着删，5xx（502：后台查账号出错）隔几秒再试两次；中途换了账号就停。
-    /// 带着令牌，后台还会删这个账号以前用别的编号分享的（别的 Mac、重装之前）。progress：到目前删了多少段。
-    /// 断网、后台一直出错：抛错，没删完的编号记着（下次点接着删）。
-    /// accountWide: false（删除账户之前调，Account.deleteAccount）：请求不带令牌，后台只删这台 Mac 这几个编号的，很快；
-    /// 账户在别处分享的由后台删账户时删。结果里 everywhere 是 false
+    /// Deletes shared recordings. Uses the account and token at the moment of the click (no token,
+    /// or signed out: nothing is deleted, DeleteError.signedOut):
+    /// first marks this account's unfinished IDs and the current ID as "being deleted"
+    /// — their queued entries aren't uploaded and uploads in progress stop — and takes a new ID;
+    /// then deletes them one by one: when the backend returns done: false, continue with the same ID; on 5xx (502:
+    /// the backend failed looking up the account) retry twice a few seconds apart; stop if the account changes midway.
+    /// With the token, the backend also deletes what this account shared earlier under
+    /// other IDs (other Macs, before a reinstall). progress: recordings deleted so far.
+    /// Offline, or the backend keeps erroring: throws, and the unfinished IDs are remembered (the next click continues).
+    /// accountWide: false (called before deleting the account, Account.deleteAccount):
+    /// the request carries no token, and the backend deletes only this Mac's IDs, which is quick;
+    /// what the account shared elsewhere is deleted by the backend when it deletes the account. everywhere is false in the result
     static func deleteShared(accountWide: Bool = true, progress: @escaping @Sendable (Int) -> Void = { _ in }) async throws -> DeleteResult {
         let tok = token()
         guard signedIn, tok.ok else { throw DeleteError.signedOut }
@@ -1218,14 +1358,15 @@ enum Contribute {
             if !ids.contains(now) { ids.append(now) }
             settings.removeObject(forKey: "contributorID")
         }
-        // 这台 Mac 上这个账号还没用过编号（也没有没删完的）：拿一个一次性的编号带着令牌去删，账号在别处分享的照样删
-        // （不带令牌时这样一次请求什么都删不到：没有编号就没有要删的）
+        // This account hasn't used an ID on this Mac yet (and has no unfinished ones):
+        // delete with a one-off ID plus the token, so what the account shared elsewhere still gets deleted
+        // (without a token such a request deletes nothing: no ID means nothing to delete)
         if ids.isEmpty {
             guard accountWide else { return .done(deleted: 0, everywhere: false) }
             ids = [newID()]
         }
         setDeleting(ids, for: who)
-        dropQueued(abort: false) { ids.contains($0["contributor"] as? String ?? "") }   // 整个编号在删，不用一段段丢
+        dropQueued(abort: false) { ids.contains($0["contributor"] as? String ?? "") }   // The whole ID is being deleted, no need to discard one by one
         stopUploads { ids.contains($0) }
 
         var deleted = 0, calls = 0, everywhere = true
@@ -1233,27 +1374,28 @@ enum Contribute {
             var finished = false
             while calls < maxDeleteCalls {
                 if calls > 0, deleteSpacing > 0 { try await Task.sleep(nanoseconds: UInt64(deleteSpacing * 1_000_000_000)) }
-                guard account == who else { return .unfinished(deleted: deleted) }   // 中途换了账号：停，这个账号下次接着删
+                guard account == who else { return .unfinished(deleted: deleted) }   // Account switched midway: stop; this account continues next time
                 calls += 1
                 var answer: [String: Any]?
                 var attempt = 0
                 while answer == nil {
                     do {
-                        // 后台一次最多删 45 秒（接口 60 秒超时）；带点的那一刻的令牌，不在半路重读
+                        // The backend deletes for at most 45 seconds per call (the endpoint times out at 60 seconds);
+                        // carries the token from the moment of the click, not re-read midway
                         answer = try await post("api/contrib/delete", ["contributor": id], timeout: 70, token: accountWide ? tok.token : nil, anonymous: !accountWide)
                     } catch let e as Backend.Failure where e.status == 429 {
-                        return .unfinished(deleted: deleted)   // 限流：过一会儿再点
+                        return .unfinished(deleted: deleted)   // Rate limited: click again later
                     } catch let e as Backend.Failure where (500..<600).contains(e.status) && attempt < 2 {
                         attempt += 1
                         try await Task.sleep(nanoseconds: UInt64(deleteRetryDelay * Double(attempt) * 1_000_000_000))
-                        guard account == who else { return .unfinished(deleted: deleted) }   // 等的时候换了账号：不用旧令牌再试
+                        guard account == who else { return .unfinished(deleted: deleted) }   // Account switched while waiting: don't retry with the old token
                     }
                 }
                 let r = answer ?? [:]
                 deleted += r["deleted"] as? Int ?? 0
-                if r["account"] as? Bool == false { everywhere = false }   // 令牌后台没认出来：只删了这个编号的
+                if r["account"] as? Bool == false { everywhere = false }   // The backend didn't recognize the token: only this ID's uploads were deleted
                 progress(deleted)
-                if r["done"] as? Bool != false { finished = true; break }   // 老后台不回 done：一次就删完了
+                if r["done"] as? Bool != false { finished = true; break }   // Older backends don't return done: everything was deleted in one call
             }
             guard finished else { return .unfinished(deleted: deleted) }
             setDeleting(deletingIDs(for: who).filter { $0 != id }, for: who)
@@ -1265,7 +1407,8 @@ enum Contribute {
         if let data = try? JSONSerialization.data(withJSONObject: pending) { try? data.write(to: queueURL, options: .atomic) }
     }
 
-    /// 读队列。以前的版本排的（没记账号、编号、凭据的）：不要（那时的同意不算数）；凭据和现在对不上的，传之前拿掉（flush）
+    /// Reads the queue. Entries queued by older versions (no account, ID or basis recorded):
+    /// dropped (consent from back then doesn't count); entries whose basis no longer matches are removed before uploading (flush)
     private static func load() -> [[String: Any]] {
         guard let data = try? Data(contentsOf: queueURL),
               let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }

@@ -1,11 +1,12 @@
 import AppKit
 import AVFoundation
 
-/// 主窗口里“需要处理的问题”的数据：权限、三个快捷键有没有撞上系统 / 别的 App、⌃⌥V 注册得上没有。
-/// 这些检查有的要跨进程问系统（查一次权限约 10ms、查系统快捷键约 13ms），以前在界面里每 2 秒同步算一遍，
-/// 主线程一顿一顿（首页“卡卡的”）。现在：
-/// - 在后台队列里算，算好了回主线程更新，界面只读结果；
-/// - 只在主窗口看得见时每 5 秒查一次；切回 App、有 App 启动 / 退出、快捷键或设置改了时马上查一次。
+/// Data for "issues to fix" in the main window: permissions, whether the three shortcuts clash with the system / other apps, whether ⌃⌥V registered.
+/// Some of these checks ask the system across processes (about 10ms per permission check, about 13ms for system shortcuts); they used to be computed
+/// synchronously in the UI every 2 seconds, making the main thread stutter (Home felt "laggy"). Now:
+/// - computed on a background queue, results sent back to the main thread; the UI only reads the results;
+/// - checked every 5 seconds only while the main window is visible; checked right away on switching back to the app, an app launching / quitting,
+///   or shortcuts or settings changing.
 @MainActor
 final class HealthMonitor: ObservableObject {
     static let shared = HealthMonitor()
@@ -15,8 +16,8 @@ final class HealthMonitor: ObservableObject {
         var screen = true
         var ax = true
         var talkConflict: String?
-        var talkConflictApp: String?   // talkConflict 说的是哪个已知 App（Shortcut.conflictingAppName）；系统快捷键冲突时 nil
-        var fnTaker: String?           // 抢 fn 抢不过的那个 App 的名字（FnKey.taker）
+        var talkConflictApp: String?   // the known app talkConflict refers to (Shortcut.conflictingAppName); nil for system shortcut conflicts
+        var fnTaker: String?           // name of the app that wins fn over us (FnKey.taker)
         var toggleConflict: String?
         var pasteLastConflict: String?
         var pasteLastTaken = false
@@ -28,15 +29,15 @@ final class HealthMonitor: ObservableObject {
     private var observers: [(NotificationCenter, Any)] = []
     private var inFlight = false
     private var again = false
-    private var appsDirty = false   // 有 App 启动 / 退出过：下次查的时候不用正在运行的 App 的缓存
+    private var appsDirty = false   // an app launched / quit: don't use the running-apps cache on the next check
 
-    /// 主窗口打开时调用
+    /// Called when the main window opens
     func start() {
         refresh()
         guard timer == nil else { return }
         let t = Timer(timeInterval: 5, repeats: true) { _ in
             MainActor.assumeIsolated {
-                // 窗口被挡住、最小化、在别的桌面时不查
+                // Don't check while the window is covered, minimized, or on another desktop
                 guard MainWindow.shared.isOnScreen else { return }
                 HealthMonitor.shared.refresh()
             }
@@ -45,7 +46,8 @@ final class HealthMonitor: ObservableObject {
         timer = t
         let ws = NSWorkspace.shared.notificationCenter, nc = NotificationCenter.default
         let refresh: (Notification) -> Void = { _ in MainActor.assumeIsolated { HealthMonitor.shared.refresh() } }
-        // 有 App 启动 / 退出：正在运行的 App 重新看（不用 5 秒的缓存：刚在冲突提示上点了“退出 X”，提示要马上消失）
+        // An app launched / quit: look at running apps again (skip the 5-second cache: right after clicking "Quit X" on a conflict notice,
+        // the notice should disappear at once)
         let appsChanged: (Notification) -> Void = { _ in MainActor.assumeIsolated { HealthMonitor.shared.refresh(appsChanged: true) } }
         for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
             observers.append((ws, ws.addObserver(forName: name, object: nil, queue: .main, using: appsChanged)))
@@ -55,7 +57,7 @@ final class HealthMonitor: ObservableObject {
         }
     }
 
-    /// 主窗口关掉时调用
+    /// Called when the main window closes
     func stop() {
         timer?.invalidate()
         timer = nil
@@ -63,12 +65,12 @@ final class HealthMonitor: ObservableObject {
         observers = []
     }
 
-    /// 重新查一遍（后台算，结果回主线程）；正在算的时候再要求，就算完再来一次
+    /// Check everything again (computed in the background, results on the main thread); if asked again while computing, run once more when done
     func refresh(appsChanged: Bool = false) {
         if appsChanged { appsDirty = true }
         guard !inFlight else { again = true; return }
         inFlight = true
-        // 设置值在主线程取好再交给后台（它们的缓存只在主线程改）
+        // Read settings on the main thread before handing off to the background (their caches are only changed on the main thread)
         let talk = Shortcuts.talk, toggle = Shortcuts.toggle, paste = Shortcuts.pasteLast
         let talkOn = FnKey.enabled, capturing = Shortcuts.capturing
         let taken = HotKey.pasteLast.map { !$0.isRegistered } ?? false
@@ -83,7 +85,7 @@ final class HealthMonitor: ObservableObject {
             r.screen = CGPreflightScreenCaptureAccess()
             r.ax = AXIsProcessTrusted()
             if !capturing {
-                // conflictDescription 只在这个队列里调用（它自己的缓存不加锁）
+                // conflictDescription is only called on this queue (its own cache isn't locked)
                 if talkOn { r.talkConflict = talk.conflictDescription; r.talkConflictApp = talk.conflictingAppName }
                 r.toggleConflict = toggle.conflictDescription
                 r.pasteLastConflict = paste.conflictDescription
@@ -101,7 +103,7 @@ final class HealthMonitor: ObservableObject {
     }
 }
 
-/// 麦克风列表（获取一次约 28ms）：后台取好缓存起来，插拔设备时再更新
+/// Microphone list (about 28ms to fetch): fetched and cached in the background, refreshed when devices are plugged or unplugged
 @MainActor
 final class MicDevices: ObservableObject {
     static let shared = MicDevices()

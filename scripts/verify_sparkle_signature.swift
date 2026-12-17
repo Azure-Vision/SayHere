@@ -1,7 +1,7 @@
-// 用 App 自己的公钥（Info.plist 的 SUPublicEDKey）验 Sparkle 更新包的 EdDSA 签名：和已安装的 App 收到更新时做的检查一样，
-// 不经过 Sparkle 的工具，所以私钥放错（钥匙串里的、CI 的密钥文件）在发布前就能发现。
-// 用法：swift scripts/verify_sparkle_signature.swift <SUPublicEDKey> <sparkle:edSignature> <文件>
-// 对得上退出码 0，对不上 1，参数不对 2。只读公钥和签名，不碰私钥。
+// Verifies a Sparkle update's EdDSA signature with the app's own public key (SUPublicEDKey in Info.plist): the same check an installed app
+// makes when it gets the update, without Sparkle's tools, so a wrong private key (in the keychain or CI's key file) shows up before release.
+// Usage: swift scripts/verify_sparkle_signature.swift <SUPublicEDKey> <sparkle:edSignature> <file>
+// Exit code 0 if it matches, 1 if not, 2 for bad arguments. Reads only the public key and the signature, never the private key.
 import CryptoKit
 import Foundation
 

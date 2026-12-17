@@ -40,7 +40,7 @@ When you change behaviour, please add a case to the matching self-check, and men
 ## Code style
 
 - Swift, built with the Swift 6 toolchain in Swift 5 language mode (see `Package.swift`). Four-space indentation. Match the style of the file you're editing.
-- Comments explain *why*. Most existing comments are in Chinese, and new comments in English are just as welcome.
+- Comments are in English and explain *why*.
 - User-facing text goes through `L.t("key")`, never a hard-coded string. Add the English text to `Resources/i18n/en.json`. Other languages fall back to English until they're translated, so you don't need to translate your change.
 - Keep the app light: please discuss new dependencies in an issue first.
 - Be careful with anything that reads the screen, the clipboard or keystrokes, or that sends data off the Mac. If your change affects what leaves the Mac, update the *Privacy & data* section of the README in the same pull request.

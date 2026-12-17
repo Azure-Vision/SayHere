@@ -1,30 +1,34 @@
 import AppKit
 import SwiftUI
 
-/// 试用结束、改用本机转写时，明明白白告诉用户体验变了：
-/// 屏幕右上角浮出一张卡片（不是报错、不是模态框，但不点不会走）：为什么结束（用完 5,000 字 / 14 天到了）、
-/// 现在起本机转写、不再整理、会慢一些准确率低一些；“升级 Pro”和“知道了”。
-/// 什么时候出（每个账户一次，见 Account.noteDowngrade）：第一段改用本机转写的录制录完时，或者在试用结束页点了“继续用本机转写”。
-/// 几天后还是免费版，再提醒一次（reminder），之后不再弹
+/// When the trial ends and transcription goes on-device,
+/// tell the user plainly that the experience changed:
+/// a card floats in at the top right of the screen (not an error, not a modal,
+/// but it stays until clicked): why it ended (5,000 words used / 14 days up),
+/// on-device transcription from now on, no more cleanup, a bit slower and less accurate; "Upgrade to Pro" and "Got It".
+/// When it appears (once per account, see Account.noteDowngrade): when the first recording that switched to
+/// on-device finishes, or when "Continue with On-Device Transcription" is clicked on the trial-ended page.
+/// If still on Free a few days later, remind once more (reminder), then never again
 @MainActor
 final class DowngradeNotice {
     static let shared = DowngradeNotice()
     private var panel: NSPanel?
 
-    /// recordingLimit：这段录到了单次上限（几秒）、Pro 单次能录多久、要不要带升级按钮（免费版每天最多一次）
+    /// recordingLimit: this recording hit the per-recording limit (seconds),
+    /// how long Pro can record at once, whether to include the upgrade button (Free, at most once a day)
     enum Kind: Equatable { case switched, reminder, recordingLimit(limit: Int, pro: Int, upsell: Bool) }
     private var hideWork: DispatchWorkItem?
 
     var isShowing: Bool { panel?.isVisible == true }
 
-    /// autoHide：几秒后自己收起（录音上限的提示是轻轻一句，不用点）
+    /// autoHide: hides itself after a few seconds (the recording-limit note is a light one-liner, no click needed)
     func show(_ kind: Kind, plan: Account.Plan?, autoHide: Double? = nil) {
         close()
         let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 440, height: 200), styleMask: [.borderless, .nonactivatingPanel],
                         backing: .buffered, defer: false)
         p.isOpaque = false
         p.backgroundColor = .clear
-        p.hasShadow = false   // 阴影 SwiftUI 自己画
+        p.hasShadow = false   // SwiftUI draws the shadow itself
         p.level = .floating
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         p.isReleasedWhenClosed = false
@@ -35,7 +39,7 @@ final class DowngradeNotice {
         p.contentView = host
         let size = host.fittingSize
         p.setContentSize(size)
-        // 放在右上角（系统通知的位置）：不挡底部的胶囊和结果卡片，录完马上就能出
+        // Placed at the top right (where system notifications go): doesn't cover the bottom pill or the result card, and can appear right after recording
         if let screen = NSScreen.main {
             let f = screen.visibleFrame
             p.setFrameOrigin(NSPoint(x: f.maxX - size.width + 8, y: f.maxY - size.height + 8))
@@ -56,7 +60,7 @@ final class DowngradeNotice {
     }
 }
 
-/// 卡片本身（截图预览也用它）
+/// The card itself (also used by the screenshot preview)
 struct DowngradeCard: View {
     var kind: DowngradeNotice.Kind
     var plan: Account.Plan?
@@ -80,7 +84,7 @@ struct DowngradeCard: View {
             HStack(spacing: 8) {
                 Spacer()
                 if case .recordingLimit(_, let pro, let upsell) = kind {
-                    // 不是用户自己停的，焦点可能已经换了：先给“粘贴上一次的结果”；升级只在免费版、每天最多一次
+                    // The user didn't stop it, and focus may have moved: offer "Paste Last Result" first; upgrade only on Free, at most once a day
                     Button(L.t("menu.pasteLast")) { dismiss(); RecordingLimit.pasteLast?() }.buttonStyle(SoftButtonStyle())
                     if upsell {
                         Button(L.t("limit.upsell", RecordingLimit.text(pro)), action: upgrade).buttonStyle(InkButtonStyle(small: true))
@@ -99,7 +103,7 @@ struct DowngradeCard: View {
         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(MP.card))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(MP.line, lineWidth: 1))
         .shadow(color: .black.opacity(0.18), radius: 16, y: 5)
-        .padding(20)   // 给阴影留地方
+        .padding(20)   // Room for the shadow
         .foregroundStyle(MP.ink)
         .environment(\.layoutDirection, L.isRightToLeft ? .rightToLeft : .leftToRight)
     }
@@ -112,7 +116,7 @@ struct DowngradeCard: View {
         }
     }
 
-    /// 为什么：用完 5,000 字 / 14 天到了（后台没说时用通用的说法）；录音上限：免费版单次最长几分钟
+    /// Why: 5,000 words used / 14 days up (the general wording when the backend doesn't say); recording limit: Free's max minutes per recording
     private var title: String {
         if kind == .reminder { return L.t("downgrade.reminderTitle") }
         if case .recordingLimit(let limit, _, _) = kind { return L.t("limit.reached", RecordingLimit.text(limit)) }
@@ -124,7 +128,7 @@ struct DowngradeCard: View {
     }
 }
 
-/// 结果卡片底部一行（免费版时）：“本机转写 · 升级获得更快更准的云端转写”
+/// The line at the bottom of the result card (on Free): "Transcribed on this Mac · Upgrade for faster, more accurate cloud transcription"
 struct FreePlanLine: View {
     @ObservedObject private var account = Account.shared
 

@@ -1,22 +1,24 @@
 import CoreGraphics
 
-/// 屏幕上的普通应用窗口（CGWindowList，layer 0，从前到后）。
-/// 浮在普通窗口之上的（layer 不是 0）不算：菜单栏、Dock、别的 App 的浮窗，还有我们自己的提示层——录制时盖住整块屏幕的
-/// 激光笔、点击标记（.screenSaver）、底部胶囊和结果卡片（再高一层）、分享提示（.statusBar）、向导和降级提示的小卡片（.floating）。
-/// Say Here 自己的主窗口、设置、向导是普通窗口，照算：用户可能正指着它说话。和录屏的规则一样（ScreenRecorder：自己的窗口只录 layer 0 的，
-/// 浮在上面的不录，截图里看到的是它下面的东西）。
-/// 读窗口标题需要“屏幕录制”权限（本来就有）。
+/// Ordinary app windows on screen (CGWindowList, layer 0, front to back).
+/// Windows floating above ordinary ones (layer not 0) don't count: the menu bar, the Dock, other apps' floating panels, and our own
+/// overlays: the laser pointer and click markers covering the whole screen while recording (.screenSaver), the bottom pill and the
+/// result card (one level higher), the share notice (.statusBar), and the small cards of onboarding and the downgrade notice (.floating).
+/// Say Here's own main window, settings and onboarding are ordinary windows and do count: the user may be pointing at them while
+/// talking. Same rule as screen recording (ScreenRecorder: of our own windows only layer 0 ones are recorded, floating ones aren't, so
+/// screenshots show what's beneath them).
+/// Reading window titles needs the Screen Recording permission (which the app already has).
 enum Windows {
     struct Info {
         var pid: pid_t
-        var id: Int                 // 窗口编号（kCGWindowNumber）：窗口关掉之前不变
-        var layer = normalLayer     // 窗口层级（kCGWindowLayer）
+        var id: Int                 // window number (kCGWindowNumber): stable until the window closes
+        var layer = normalLayer     // window layer (kCGWindowLayer)
         var app: String?
         var title: String?
         var bounds: CGRect
     }
 
-    /// 普通窗口的层级
+    /// The layer of ordinary windows
     static let normalLayer = 0
 
     static func onScreen() -> [Info] {
@@ -32,30 +34,32 @@ enum Windows {
         }
     }
 
-    /// 辅助进程归到主 App：“Lark Helper” → “Lark”，“Google Chrome Helper (Renderer)” → “Google Chrome”
+    /// Helper processes map to their main app: "Lark Helper" → "Lark", "Google Chrome Helper (Renderer)" → "Google Chrome"
     static func appName(_ owner: String) -> String {
         let s = owner.replacingOccurrences(of: #"\s+Helper(\s*\(.*\))?$"#, with: "", options: .regularExpression)
         return s.isEmpty ? owner : s
     }
 
-    /// 某一点上最前面的普通窗口，谁的都算（包括 Say Here 自己的主窗口、设置）。
-    /// 以前给辅助功能找元素时跳过了 Say Here 的所有窗口，指着自己的设置页，读到的是后面 Chrome 网页里的元素（见 AX.element(at:)）
+    /// The frontmost ordinary window at a point, whoever owns it (including Say Here's own main window and settings).
+    /// Finding accessibility elements used to skip all of Say Here's windows, so pointing at our own settings page read elements from the
+    /// Chrome page behind it (see AX.element(at:))
     static func topmost(at p: CGPoint) -> Info? {
         topmost(at: p, in: onScreen())
     }
 
-    /// 同上，窗口列表（从前到后）传进来：--window-check 用假的列表核对。列表里浮在上面的窗口（提示层、胶囊、菜单栏）跳过
+    /// Same, with the window list (front to back) passed in: --window-check verifies it with a fake list. Floating windows in the list
+    /// (overlays, the pill, the menu bar) are skipped
     static func topmost(at p: CGPoint, in windows: [Info]) -> Info? {
         windows.first { $0.layer == normalLayer && $0.bounds.contains(p) }
     }
 
-    /// 两个窗口位置、大小对得上（差不到 2 pt）：辅助功能读到的窗口框和窗口列表里的比
+    /// Two windows match in position and size (within 2 pt): compares the window frame from accessibility with the one in the window list
     static func sameFrame(_ a: CGRect, _ b: CGRect) -> Bool {
         abs(a.minX - b.minX) < 2 && abs(a.minY - b.minY) < 2 && abs(a.width - b.width) < 2 && abs(a.height - b.height) < 2
     }
 
-    /// 自检（--window-check）：光标下算哪个窗口（topmost(at:in:)），命中了我们自己的元素算不算（AX.acceptsOwnHit）。
-    /// 假的窗口列表，不碰任何 App
+    /// Self-check (--window-check): which window is under the cursor (topmost(at:in:)), and whether a hit on our own element counts
+    /// (AX.acceptsOwnHit). Uses a fake window list and touches no app
     static func selfCheck() -> Bool {
         var ok = true
         func check<T: Equatable>(_ name: String, _ got: T, _ want: T) {
@@ -64,8 +68,8 @@ enum Windows {
         }
         let own: pid_t = 100, chrome: pid_t = 200, menuBar: pid_t = 300
         let screen = CGRect(x: 0, y: 0, width: 1512, height: 982)
-        // 从前到后：我们的胶囊（.screenSaver + 1）、提示层（.screenSaver，盖住整块屏幕）、菜单栏（layer 24）、
-        // 我们的设置窗口（普通窗口）、后面的 Chrome（铺满屏幕）
+        // Front to back: our pill (.screenSaver + 1), the overlay (.screenSaver, covering the whole screen), the menu bar (layer 24),
+        // our settings window (an ordinary window), Chrome behind it (filling the screen)
         let pill = Info(pid: own, id: 11, layer: 1001, app: "Say Here", bounds: CGRect(x: 656, y: 900, width: 200, height: 50))
         let overlay = Info(pid: own, id: 10, layer: 1000, app: "Say Here", bounds: screen)
         let bar = Info(pid: menuBar, id: 30, layer: 24, app: "Window Server", bounds: CGRect(x: 0, y: 0, width: 1512, height: 33))
@@ -74,7 +78,7 @@ enum Windows {
         let list = [pill, overlay, bar, settings, browser]
         func hit(_ x: CGFloat, _ y: CGFloat, _ l: [Info] = list) -> Int { topmost(at: CGPoint(x: x, y: y), in: l)?.id ?? 0 }
 
-        // 用户反馈：指着 Say Here 的设置页，写成了后面 Chrome 网页里的标题
+        // User feedback: pointing at Say Here's settings page wrote down the title of the Chrome page behind it
         check("指着自己的设置窗口：是设置窗口，不跳到后面的 Chrome", hit(500, 400), 12)
         check("设置窗口外面：后面的 Chrome", hit(100, 400), 20)
         check("提示层盖着也一样（它不是普通窗口）", hit(700, 300, [overlay, settings, browser]), 12)
@@ -83,7 +87,7 @@ enum Windows {
         check("菜单栏下面还有普通窗口（全屏的 Chrome）：跳过菜单栏", hit(500, 10, [bar, Info(pid: chrome, id: 21, app: "Google Chrome", bounds: screen)]), 21)
         check("Chrome 盖在设置窗口前面：算 Chrome", hit(500, 400, [overlay, browser, settings]), 20)
 
-        // 命中了我们自己的元素：光标下最前面的普通窗口是我们的、元素也在那个窗口里才算
+        // A hit on our own element: counts only if the frontmost ordinary window under the cursor is ours and the element is in that window
         let top = topmost(at: CGPoint(x: 500, y: 400), in: list)
         check("自己的元素在设置窗口里：算", AX.acceptsOwnHit(elementWindow: settings.bounds.offsetBy(dx: 1, dy: -1), top: top, own: own), true)
         check("读不到元素在哪个窗口：窗口列表说是我们的，算", AX.acceptsOwnHit(elementWindow: nil, top: top, own: own), true)

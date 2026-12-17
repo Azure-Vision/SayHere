@@ -1,18 +1,22 @@
 import SwiftUI
 
-// 学生 / 教师优惠：学校邮箱 + 验证码。
-// - 升级页底部“学生 / 教师优惠”点开：选学生（5 折）或教师（6 折）、填学校邮箱、发验证码，再填 6 位验证码；
-// - 认证好了套餐里有 discount，升级页 Pro 卡片直接显示折后价（原价划掉），结账时后台自动用优惠券；
-// - 认证有效一年。过期了 edu 还在、discount 变回 nil：升级页和账户页提示重新认证（邮箱先填好）。
-// - 学生 / 教师价只给 12 个月（edu.price_until）。已订阅的在账户页就地再认证，价格从当天续 12 个月。
+// Student / educator discount: school email + verification code.
+// - Opened from "Student & Teacher Discount" at the bottom of the upgrade page: pick student (50% off)
+//   or educator (40% off), enter the school email, send a code, then enter the 6-digit code;
+// - once verified, the plan has discount: the Pro card on the upgrade page shows the discounted
+//   price (regular price struck through), and the backend applies the coupon at checkout;
+// - verification lasts a year. Once expired, edu stays and discount goes back to nil:
+//   the upgrade and account pages prompt to verify again (with the email filled in).
+// - The student / educator price lasts only 12 months (edu.price_until).
+//   Subscribers verify again in place on the account page, and the price renews for 12 months from that day.
 
-// MARK: - 折后价
+// MARK: - Discounted price
 
 extension PlanText {
-    /// 价格（美分，含税）：月付 $15，年付 $144（合 $12/月）
+    /// Prices (cents, tax included): $15 monthly, $144 yearly (which is $12/month)
     static let monthlyCents = 1500, yearlyPerMonthCents = 1200, yearlyCents = 14400
 
-    /// 学生 5 折、教师 6 折：付原价的百分之几。没有优惠时 nil
+    /// Students 50% off, educators 40% off: what percent of the regular price is paid. nil without a discount
     static func eduPercent(_ discount: String?) -> Int? {
         switch discount {
         case "student": return 50
@@ -21,13 +25,13 @@ extension PlanText {
         }
     }
 
-    /// 打折后的价格：整数美元不带小数（$6），否则两位小数（$7.50）
+    /// The discounted price: whole dollars without decimals ($6), otherwise two decimals ($7.50)
     static func price(_ cents: Int, percent: Int? = nil) -> String {
         let c = percent.map { cents * $0 / 100 } ?? cents
         return c % 100 == 0 ? "$\(c / 100)" : String(format: "$%d.%02d", c / 100, c % 100)
     }
 
-    /// Pro 卡片上的标签：“学生 5 折” / “教师 6 折”
+    /// The tag on the Pro card: "Student 50% Off" / "Teacher 40% Off"
     static func eduTag(_ discount: String?) -> String? {
         switch discount {
         case "student": return L.t("edu.tagStudent")
@@ -37,9 +41,9 @@ extension PlanText {
     }
 }
 
-// MARK: - 升级页底部：已认证 / 认证表单
+// MARK: - Bottom of the upgrade page: verified / verification form
 
-/// 认证好了：一行绿色的“已认证学生优惠”，下面是邮箱和有效期
+/// Verified: a green "Student discount verified" line, with the email and validity below
 struct EduVerifiedLine: View {
     var plan: Account.Plan
 
@@ -58,13 +62,14 @@ struct EduVerifiedLine: View {
     }
 }
 
-/// 认证表单：先选身份、填学校邮箱、发验证码；发出去以后填验证码（能重发、能换邮箱）
+/// The verification form: first pick a role, enter the school email and send a code; once sent, enter the code (can resend, can change the email)
 struct EduVerifyForm: View {
-    /// 过期了重新认证：上次用的邮箱
+    /// Verifying again after expiry: the email used last time
     var previousEmail: String?
-    /// 已订阅、续学生 / 教师价：现在的价格到哪天（已经结束也传，开头的话换成“再认证续 12 个月”）
+    /// Subscribed, renewing the student / educator price: until when the current price lasts (passed
+    /// even if it has ended; the opening sentence then becomes "verify again to renew for 12 months")
     var renewUntil: Date? = nil
-    /// 认证好了（账户页用来收起表单）
+    /// Verified (the account page uses it to collapse the form)
     var done: (() -> Void)? = nil
     @ObservedObject private var account = Account.shared
     @State private var role = "student"
@@ -77,7 +82,7 @@ struct EduVerifyForm: View {
     @FocusState private var emailFocused: Bool
     @FocusState private var codeFocused: Bool
 
-    /// 截图核对（--main-preview upgrade）：SAYHERE_PREVIEW_EDU=form / sent / error
+    /// Screenshot check (--main-preview upgrade): SAYHERE_PREVIEW_EDU=form / sent / error
     private static let preview = ProcessInfo.processInfo.environment["SAYHERE_PREVIEW_EDU"]
 
     var body: some View {
@@ -143,7 +148,7 @@ struct EduVerifyForm: View {
                 .disabled(busy || code.filter(\.isNumber).count < 6)
             }
             HStack(spacing: 16) {
-                // 重发要等后台说的秒数：每秒刷新一次倒计时
+                // Resending waits for the seconds the backend says: refresh the countdown every second
                 TimelineView(.periodic(from: .now, by: 1)) { ctx in
                     let left = Int(resendAt.timeIntervalSince(ctx.date).rounded(.up))
                     TextLink(title: left > 0 ? L.t("edu.resendIn", left) : L.t("edu.resend"), enabled: left <= 0 && !busy) { send() }
@@ -158,7 +163,7 @@ struct EduVerifyForm: View {
 
     private func start() {
         if email.isEmpty, let previousEmail { email = previousEmail }
-        if let d = account.plan?.discount, d == "student" || d == "educator" { role = d }   // 续期：身份照旧
+        if let d = account.plan?.discount, d == "student" || d == "educator" { role = d }   // Renewal: same role as before
         switch Self.preview {
         case "sent"?:
             sent = Account.EduSent(email: "alex@example.edu", resendIn: 60, expiresIn: 600); resendAt = Date().addingTimeInterval(42)
@@ -195,14 +200,14 @@ struct EduVerifyForm: View {
         Task {
             let f = await account.eduVerify(code: code)
             busy = false
-            guard let f else { done?(); return }   // 认证好了：套餐里有了 discount，升级页换成“已认证”和折后价；账户页收起表单
+            guard let f else { done?(); return }   // Verified: the plan now has discount, so the upgrade page switches to "verified" and the discounted price; the account page collapses the form
             error = f.message
-            if f.restart { code = ""; resendAt = .distantPast }   // 验证码作废了：可以马上重发
+            if f.restart { code = ""; resendAt = .distantPast }   // The code is void: can resend right away
         }
     }
 }
 
-/// 学生 / 教师二选一：选中的是墨色描边
+/// Student or educator, pick one: the selected one has an ink-colored outline
 private struct RoleChip: View {
     var title: String
     var on: Bool
@@ -225,7 +230,7 @@ private struct RoleChip: View {
     }
 }
 
-/// 一行文字按钮（重新发送、换个邮箱）
+/// A text button (Resend Code, Use a Different Email)
 private struct TextLink: View {
     var title: String
     var enabled = true

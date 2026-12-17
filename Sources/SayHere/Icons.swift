@@ -1,27 +1,30 @@
 import SwiftUI
 
-// MARK: - Say Here 自己的一套图标
-// 以前全是 SF Symbols 的默认样子。这一套照着标志的气质画：
-// - 20×20 的格子（图形画在中间 15 格里，占满视图），统一线宽（约 1.4pt）、圆头圆角，圆角矩形都用连续圆角；
-// - 每个图标里有一个“信号点”（标志里那颗红点）：平时和线条同色，选中时变成信号红，图形里面再铺一层很淡的底色；
-//   比如首页的门、开关的圆钮、键盘上的 fn 键、文字末尾的句点、鼠标指示光迹的落点。
-// - 线条、实心点、信号点、选中底色分开画，深浅色都跟着 MP 的颜色走。
+// MARK: - Say Here's own icon set
+// They used to be stock SF Symbols. This set is drawn in the spirit of the logo:
+// - A 20×20 grid (shapes drawn in the middle 15 units, filling the view), a uniform stroke width
+//   (about 1.4pt), round caps and joins, continuous corners on all rounded rectangles;
+// - Each icon has a "signal dot" (the red dot in the logo): the same color as the strokes
+//   normally, signal red when selected, with a very faint fill inside the shape;
+//   e.g. the door of Home, the knob of a switch, the fn key on a keyboard, the
+//   period at the end of text, the landing point of the pointer trail.
+// - Strokes, solid dots, signal dots and the selection fill are drawn separately, all following MP's colors in light and dark mode.
 
 enum Icon: String, CaseIterable {
-    // 侧边栏
+    // Sidebar
     case home, insights, style, dictionary, settings, feedback, help, community
-    // 设置分页
+    // Settings pages
     case account, privacy, general, shortcuts, transcription, pointer, permissions, storage, about
-    // 小工具图标
+    // Small tool icons
     case search, copy, folder, more, close, check, plus, reset, enter, info
-    // 数据页、分享面板
+    // Insights page, share panel
     case share, download, external, prev, next
-    // 邀请朋友（侧边栏“邀请朋友得 $15”、头像菜单）
+    // Invite friends (the sidebar's "Invite, Get $15", the avatar menu)
     case gift
-    // 试用结束后套餐页顶上的三块数字：说了多少字、省了多少时间、录了几段
+    // The three numbers at the top of the plan page after the trial ends: words spoken, time saved, recordings made
     case words, timeSaved, recordings
 
-    /// Discord 标志（Simple Icons 里的路径，24×24 画布），缩放到 20 格里：宽约 14.9、居中
+    /// Discord logo (path from Simple Icons, 24×24 canvas), scaled into the 20 grid: about 14.9 wide, centered
     private static let discordMark: Path = {
         let k: CGFloat = 0.62
         return SVGPath.parse(discordPath).applying(CGAffineTransform(translationX: 10 - 12 * k, y: 10 - 12 * k).scaledBy(x: k, y: k))
@@ -39,7 +42,7 @@ enum Icon: String, CaseIterable {
             }
             return Glyph(stroke: house, dot: circle(10, 12.1, 1.75), tint: house)
         case .insights:
-            // 一条折线往上走，最新的那个点是信号点；选中时折线下面铺一层淡底
+            // A polyline going up, its newest point is the signal dot; when selected, a faint fill under the line
             let pts = [pt(3.6, 14.6), pt(7.3, 10.4), pt(10.5, 12.6), pt(14.6, 6.8)]
             let trend = Path { p in p.addLines(pts) }
             var s = trend
@@ -47,7 +50,8 @@ enum Icon: String, CaseIterable {
             let area = Path { p in p.addLines(pts); p.addLine(to: pt(14.6, 17.0)); p.addLine(to: pt(3.6, 17.0)); p.closeSubpath() }
             return Glyph(stroke: s, dot: circle(14.6, 6.8, 1.9), tint: area)
         case .style:
-            // 风格：一支钢笔的笔尖，中间那道缝通到笔尖，透气孔是信号点；选中时笔尖里铺一层淡底
+            // Style: a fountain pen nib, the slit in the middle running to the tip, the breather
+            // hole is the signal dot; when selected, a faint fill inside the nib
             let nib = Path { p in
                 p.move(to: pt(10, 16.9))
                 p.addLine(to: pt(5.5, 10.4)); p.addQuadCurve(to: pt(6.6, 7.2), control: pt(5.0, 8.4))
@@ -59,7 +63,7 @@ enum Icon: String, CaseIterable {
             s.addPath(line(10, 16.9, 10, 12.0))
             return Glyph(stroke: s, dot: circle(10, 10.1, 1.5), tint: nib)
         case .dictionary:
-            // 一张标签（词条），挂绳孔是信号点
+            // A tag (dictionary entry), the string hole is the signal dot
             let tag = Path { p in
                 p.move(to: pt(9.4, 3.4)); p.addLine(to: pt(14.4, 3.4))
                 p.addQuadCurve(to: pt(16.6, 5.6), control: pt(16.6, 3.4)); p.addLine(to: pt(16.6, 10.4))
@@ -69,7 +73,7 @@ enum Icon: String, CaseIterable {
                 p.addQuadCurve(to: pt(9.4, 3.4), control: pt(8.4, 3.4))
                 p.closeSubpath()
             }
-            // 斜放的标签比别的图标显大，整体缩一点
+            // A tilted tag looks bigger than the other icons, so scale it down a bit overall
             let k: CGFloat = 0.88, t = CGAffineTransform(translationX: 10 * (1 - k), y: 10 * (1 - k)).scaledBy(x: k, y: k)
             return Glyph(stroke: tag.applying(t), dot: circle(12.9, 7.1, 1.5).applying(t), tint: tag.applying(t))
         case .settings:
@@ -89,7 +93,7 @@ enum Icon: String, CaseIterable {
                 p.addQuadCurve(to: pt(7.2, 3.9), control: pt(3.4, 3.9))
                 p.closeSubpath()
             }
-            // 里面一句话：一短横 + 信号点
+            // A sentence inside: a short dash + the signal dot
             var s = bubble
             s.addPath(line(6.9, 8.9, 9.9, 8.9))
             return Glyph(stroke: s, dot: circle(12.9, 8.9, 1.4), tint: bubble)
@@ -104,7 +108,7 @@ enum Icon: String, CaseIterable {
             })
             return Glyph(stroke: s, dot: circle(10, 13.7, 1.15), tint: circle(10, 10, 6.9))
         case .gift:
-            // 礼盒：盒身、盒盖、一条竖丝带，上面两个蝴蝶结圈；结是信号点
+            // Gift box: body, lid, a vertical ribbon, two bow loops on top; the knot is the signal dot
             let body = rr(4.4, 9.4, 15.6, 16.6, 1.6)
             var s = body
             s.addPath(rr(3.4, 6.8, 16.6, 9.4, 1.2))
@@ -118,8 +122,9 @@ enum Icon: String, CaseIterable {
             })
             return Glyph(stroke: s, dot: circle(10, 6.8, 1.45), tint: body)
         case .community:
-            // 加入社区：Discord 的官方标志（不改形状、不加信号点，颜色只用黑 / 白，见 IconView 和 Discord 的品牌规范）。
-            // 标志在 24×24 的画布里横向铺满，缩到和别的图标差不多大、放在格子中间
+            // Join Community: Discord's official logo (shape unchanged, no signal dot,
+            // black / white only; see IconView and Discord's brand guidelines).
+            // The logo fills the 24×24 canvas horizontally; scaled to about the size of the other icons and centered in the grid
             return Glyph(stroke: Path(), solid: Self.discordMark)
         case .account:
             let shoulders = Path { p in
@@ -134,7 +139,7 @@ enum Icon: String, CaseIterable {
             let pill = rr(2.8, 5.7, 17.2, 14.3, 4.3)
             return Glyph(stroke: pill, dot: circle(12.9, 10, 2.3), tint: pill)
         case .shortcuts:
-            // 键盘：左下角的键是 fn（信号点），旁边一条空格键
+            // Keyboard: the bottom-left key is fn (the signal dot), with a space bar next to it
             let board = rr(2.6, 5.0, 17.4, 15.0, 2.8)
             var s = board
             s.addPath(line(8.3, 12.0, 14.4, 12.0))
@@ -147,7 +152,7 @@ enum Icon: String, CaseIterable {
             s.addPath(line(3.6, 14.4, 10.4, 14.4))
             return Glyph(stroke: s, dot: circle(13.9, 14.4, 1.55))
         case .pointer:
-            // 鼠标箭头 + 指着的那个点（信号点）
+            // Mouse arrow + the point it's pointing at (the signal dot)
             let arrow = Path { p in
                 p.move(to: pt(4.6, 4.2)); p.addLine(to: pt(4.6, 15.4)); p.addLine(to: pt(7.6, 12.6))
                 p.addLine(to: pt(9.7, 16.8)); p.addLine(to: pt(11.6, 15.9)); p.addLine(to: pt(9.5, 11.7))
@@ -165,7 +170,8 @@ enum Icon: String, CaseIterable {
             s.addPath(line(10, 10.7, 10, 12.4))
             return Glyph(stroke: s, dot: circle(10, 9.0, 1.5), tint: shield)
         case .privacy:
-            // 数据与隐私：盾牌里一个勾（和“权限”的盾牌带锁孔区分开）
+            // Data and Privacy: a check mark in a shield (distinct from the "Permissions"
+            // shield with a keyhole)
             let shield = Path { p in
                 p.move(to: pt(10, 3.3)); p.addLine(to: pt(15.4, 5.3)); p.addLine(to: pt(15.4, 9.6))
                 p.addQuadCurve(to: pt(10, 16.8), control: pt(15.4, 14.6))
@@ -224,7 +230,7 @@ enum Icon: String, CaseIterable {
             s.addPath(line(4.4, 10, 15.6, 10))
             return Glyph(stroke: s)
         case .reset:
-            // ↺：从左上开始往下、绕过底部和右边回到顶上，箭头朝左
+            // ↺: starts at the top left, goes down, around the bottom and the right back to the top, arrow pointing left
             let c = pt(10, 10.6), r: CGFloat = 5.6
             var s = Path { p in
                 for (i, deg) in stride(from: 205.0, through: -86.0, by: -7.0).enumerated() {
@@ -244,7 +250,7 @@ enum Icon: String, CaseIterable {
             s.addPath(line(10, 9.3, 10, 13.6))
             return Glyph(stroke: s, solid: circle(10, 6.6, 1.15))
         case .share:
-            // 盒子 + 往上的箭头（系统“分享”的意思），盒口留空
+            // Box + an upward arrow (the system's "Share" symbol), the box open at the top
             var s = Path { p in
                 p.move(to: pt(7.4, 8.2)); p.addLine(to: pt(6.4, 8.2)); p.addQuadCurve(to: pt(4.4, 10.2), control: pt(4.4, 8.2))
                 p.addLine(to: pt(4.4, 14.6)); p.addQuadCurve(to: pt(6.4, 16.6), control: pt(4.4, 16.6))
@@ -263,7 +269,7 @@ enum Icon: String, CaseIterable {
             })
             return Glyph(stroke: s)
         case .external:
-            // ↗：在浏览器里打开
+            // ↗: open in the browser
             var s = line(9.0, 11.0, 15.4, 4.6)
             s.addPath(Path { p in p.move(to: pt(10.6, 4.6)); p.addLine(to: pt(15.4, 4.6)); p.addLine(to: pt(15.4, 9.4)) })
             s.addPath(Path { p in
@@ -277,7 +283,8 @@ enum Icon: String, CaseIterable {
         case .next:
             return Glyph(stroke: Path { p in p.move(to: pt(7.8, 4.6)); p.addLine(to: pt(13.2, 10)); p.addLine(to: pt(7.8, 15.4)) })
         case .words:
-            // 说出来的字：一个对话气泡（左下角带尾巴），里面两行字，第二行末尾的句点是信号点
+            // Words spoken: a speech bubble (tail at the bottom left) with two lines of text
+            // inside; the period at the end of the second line is the signal dot
             let bubble = Path { p in
                 p.move(to: pt(5.6, 3.8)); p.addLine(to: pt(14.4, 3.8))
                 p.addQuadCurve(to: pt(16.6, 6.0), control: pt(16.6, 3.8)); p.addLine(to: pt(16.6, 11.4))
@@ -292,7 +299,7 @@ enum Icon: String, CaseIterable {
             s.addPath(line(6.6, 10.2, 10.2, 10.2))
             return Glyph(stroke: s, dot: circle(12.6, 10.2, 1.1), tint: bubble)
         case .timeSaved:
-            // 省下的时间：秒表（表盘、顶上的按钮），指针指向右上，轴心是信号点
+            // Time saved: a stopwatch (dial, button on top), the hand pointing to the top right, the pivot is the signal dot
             let dial = circle(10, 11.0, 6.0)
             var s = dial
             s.addPath(line(8.4, 3.4, 11.6, 3.4))
@@ -301,19 +308,19 @@ enum Icon: String, CaseIterable {
             s.addPath(line(15.0, 5.6, 15.9, 6.5))
             return Glyph(stroke: s, dot: circle(10, 11.0, 1.35), tint: dial)
         case .recordings:
-            // 录了几段：录制键（一圈外环，中间的圆点是信号点）
+            // Recordings made: a record button (an outer ring; the dot in the middle is the signal dot)
             let ring = circle(10, 10, 6.4)
             return Glyph(stroke: ring, dot: circle(10, 10, 3.0), tint: ring)
         }
     }
 }
 
-/// 一个图标的几层（都在 20×20 的格子里）
+/// The layers of an icon (all in the 20×20 grid)
 struct Glyph {
     var stroke: Path
-    var solid = Path()   // 实心、和线条同色
-    var dot = Path()     // 信号点：选中时变信号红
-    var tint = Path()    // 选中时铺一层很淡的底色
+    var solid = Path()   // Solid, same color as the strokes
+    var dot = Path()     // Signal dot: turns signal red when selected
+    var tint = Path()    // A very faint fill when selected
 }
 
 private func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
@@ -327,11 +334,11 @@ private func rr(_ x0: CGFloat, _ y0: CGFloat, _ x1: CGFloat, _ y1: CGFloat, _ r:
     Path(roundedRect: CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0), cornerRadius: r, style: .continuous)
 }
 
-/// 把 20×20 格子里的路径放大到视图大小（居中）
+/// Scale the paths in the 20×20 grid up to the view size (centered)
 private struct GridShape: Shape {
     var path: Path
     func path(in r: CGRect) -> Path {
-        let s = min(r.width, r.height) / 15   // 图形大多画在 2.5…17.5 之间：这 15 格占满视图
+        let s = min(r.width, r.height) / 15   // Most shapes are drawn within 2.5…17.5: those 15 units fill the view
         return path.applying(CGAffineTransform(a: s, b: 0, c: 0, d: s, tx: r.midX - 10 * s, ty: r.midY - 10 * s))
     }
 }
@@ -341,12 +348,12 @@ struct IconView: View {
     var size: CGFloat = 18
     var selected = false
     var color: Color = MP.muted
-    /// 线宽（pt）：默认按大小算，18pt 约 1.4pt，14pt 约 1.25pt
+    /// Stroke width (pt): by default derived from the size, about 1.4pt at 18pt, about 1.25pt at 14pt
     var weight: CGFloat? = nil
 
     var body: some View {
         let g = icon.glyph
-        // 别人的标志（Discord）按它的规范只用黑 / 白，不跟着灰色、墨色走
+        // Someone else's logo (Discord) is black / white only per its guidelines, not following our gray or ink
         let color = icon == .community ? MP.dyn(0x000000, 0xFFFFFF) : color
         ZStack {
             GridShape(path: g.tint).fill(color.opacity(selected ? 0.13 : 0))
@@ -359,7 +366,7 @@ struct IconView: View {
     }
 }
 
-// MARK: - 图标一览（--main-preview icons 截图核对用）
+// MARK: - Icon overview (for checking --main-preview icons screenshots)
 
 struct IconGallery: View {
     var body: some View {
@@ -370,7 +377,7 @@ struct IconGallery: View {
                     row(size: size, selected: true)
                 }
             }
-            // 侧边栏里实际的样子
+            // How they actually look in the sidebar
             HStack(alignment: .top, spacing: 40) {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach([Icon.home, .insights, .style, .dictionary, .settings, .community, .feedback, .help], id: \.self) { i in

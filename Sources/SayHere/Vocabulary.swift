@@ -1,30 +1,33 @@
 import AppKit
 
-/// 用户自定义词表：人名、产品名、术语、缩写，每行一个。
-/// 交给 Soniox 实时转写的 context.terms，识别时就往这些词上靠。
-/// 实测：“Whisper Flow”→“Wispr Flow”、model→modal 都能认对；
-/// 代价是读音一样的常用词也会被写成词表里的样子（说 Whisper 也可能写成 Wispr），设置窗口里有提示。
-/// 不交给文字整理：实测整理模型拿到词表会把本来对的词也换掉（真说 model 时改成 modal），而 Soniox 认对之后整理会原样保留。
-/// 本地 Whisper 不用：它吃提示词容易凭空编内容（见 Transcriber 的 usePromptHints，默认关）。
-/// 词表本身（词、学到的、见过一次的）加密存在 Application Support 里，不在 UserDefaults 里（见 VocabularyStore）：
-/// 别的软件不能 `defaults read` 一下就整份拿走。开关类的设置（vocabularyAutoLearn 等）还在 UserDefaults
+/// The user's custom dictionary: names, product names, terms, abbreviations, one per line.
+/// Passed to Soniox live transcription as context.terms, so recognition leans toward these words.
+/// Tested: "Whisper Flow" → "Wispr Flow" and model → modal are both recognized correctly;
+/// the cost is that common words that sound the same also get written the dictionary's way (saying Whisper may come out as Wispr);
+/// the Settings window notes this.
+/// Not passed to text cleanup: in testing, the cleanup model given the dictionary also replaced words that were already right
+/// (changing a real "model" to "modal"), while once Soniox gets it right cleanup keeps it as is.
+/// Local Whisper doesn't use it: fed prompt words, it tends to make up content (see Transcriber's usePromptHints, off by default).
+/// The dictionary itself (words, learned ones, ones seen once) is stored encrypted in Application Support, not in UserDefaults (see VocabularyStore):
+/// so other software can't take the whole thing with one `defaults read`. Switch-type settings (vocabularyAutoLearn etc.) are still in UserDefaults
 enum Vocabulary {
     static let maxTerms = 300
     static let maxTermLength = 60
 
-    /// 这个 App 自己的那一份（正式版、测试版、命令行调试版各一份）。自测时可以换成临时的（useStoreForTesting）
+    /// This app's own copy (one each for the release build, test build and command-line debug build). Self-tests can swap in a temporary one (useStoreForTesting)
     nonisolated(unsafe) private(set) static var store = VocabularyStore.standard()
 
-    /// 词表改了（主线程上发）：主窗口靠它重画（以前靠 UserDefaults 的变化通知）
+    /// The dictionary changed (posted on the main thread): the main window redraws on it (it used to rely on UserDefaults change notifications)
     static var changed: Notification.Name { VocabularyStore.changed }
 
-    /// 启动时在后台先读一次，之后主线程上读不用等钥匙串
+    /// Read once in the background at launch, so later reads on the main thread don't wait for the keychain
     static func preload() { store.preload() }
 
-    /// 词表暂时读不到（钥匙串锁着、没允许 Say Here 读取）：词表页上提示；这时加的词先暂存，读到后并进去
+    /// The dictionary can't be read for now (keychain locked, Say Here not allowed to read it): the dictionary page says so;
+    /// words added meanwhile are held and merged in once it's read
     static var unavailable: Bool { store.isUnavailable }
 
-    /// 词表页上点“重试”：再读一次（允许钥匙串弹框）
+    /// "Try Again" on the dictionary page: read once more (allowing the keychain prompt)
     static func retryLoad() { store.retry() }
 
     static var terms: [String] {
@@ -32,7 +35,7 @@ enum Vocabulary {
         set { store.update { $0.terms = newValue } }
     }
 
-    /// 每行一个词：去掉首尾空白、空行和重复的（不分大小写），太长的截断，最多 maxTerms 个
+    /// One word per line: trim surrounding whitespace, drop empty lines and duplicates (case-insensitive), truncate overly long ones, at most maxTerms
     static func parse(_ text: String) -> [String] {
         var seen = Set<String>()
         var out: [String] = []
@@ -45,34 +48,39 @@ enum Vocabulary {
         return out
     }
 
-    // MARK: 从修改里学到的词（见 CorrectionLearner）
+    // MARK: Words learned from edits (see CorrectionLearner)
 
-    /// 用户把认错的专有名词改对后，把改对的词加进词表、胶囊上给一个撤销（默认开）。撤销过 / 从词表里删掉过的词改成先问
+    /// After the user corrects a misrecognized proper noun, add the corrected word to the dictionary with an undo on the pill
+    /// (on by default). Words that were undone / deleted from the dictionary are asked about first instead
     static var autoLearn: Bool {
         get { settings.object(forKey: "vocabularyAutoLearn") as? Bool ?? true }
         set { settings.set(newValue, forKey: "vocabularyAutoLearn") }
     }
-    /// 开关存在哪：App 里是 UserDefaults.standard；自测换成一次性的（useSettingsForTesting），两个会话同时跑自测、或者 App 正开着，都不互相改到
+    /// Where the switches are stored: UserDefaults.standard in the app; self-tests swap in a throwaway one (useSettingsForTesting),
+    /// so two sessions running self-tests at once, or the app being open, never change each other's
     nonisolated(unsafe) private(set) static var settings = UserDefaults.standard
     static func useSettingsForTesting(_ d: UserDefaults) { settings = d }
 
-    /// 词表里哪些是从修改里学到的（列表里带个小标记；词表满了先挤掉最旧的这种词）
+    /// Which dictionary words were learned from edits (they get a small mark in the list; when the dictionary is full, the oldest of these is pushed out first)
     private(set) static var autoTerms: [String] {
         get { store.read().auto }
         set { store.update { $0.auto = newValue } }
     }
 
-    /// 被改成过的词（小写）：再有一次改成它才学。按改成的词记，不管原来被认成了什么
-    /// （Claude 可能被认成 cloud、Cloud、claud，都算在 Claude 头上）。
-    /// 读音相近的中文按“原来的␟改成的”这一对记（见 CorrectionRules.Outcome.pairKeyed）。
-    /// 记录一直留到这个词进了词表（按对记的、改成的是这个词的也一起清掉）；加进去之后又被拿掉（接着改了、撤销了），记录放回去
+    /// Words that were corrected to once (lowercased): learned the next time something is corrected to it. Keyed by the corrected word,
+    /// whatever it was originally recognized as
+    /// (Claude may be recognized as cloud, Cloud, claud; all count toward Claude).
+    /// Chinese words with similar pronunciation are keyed by the pair "original␟corrected" (see CorrectionRules.Outcome.pairKeyed).
+    /// The record stays until the word is in the dictionary (pair-keyed ones whose corrected word is this word are cleared too);
+    /// if it's taken out again after being added (edited again, undone), the record goes back
     private static var seenOnce: [String] {
         get { store.read().seenOnce }
         set { store.update { $0.seenOnce = Array(newValue.suffix(200)) } }
     }
 
-    /// 用户撤销过、或者从词表里删掉过的学到的词（小写）：不再自动加，再改对时改成在胶囊上问（点了“加入”才加）。
-    /// 用户手动加回去、或者在胶囊上点了“加入”，就不算了
+    /// Learned words (lowercased) the user undid or deleted from the dictionary: no longer added automatically;
+    /// on the next correction, the pill asks instead (added only on "Add").
+    /// No longer counted once the user adds it back by hand or clicks "Add" on the pill
     private static var rejected: [String] {
         get { store.read().rejected }
         set { store.update { $0.rejected = Array(newValue.suffix(500)) } }
@@ -82,31 +90,33 @@ enum Vocabulary {
 
     static func isAuto(_ term: String) -> Bool { autoTerms.contains(term) }
 
-    /// 词表里有没有这个词（不分大小写）
+    /// Whether the dictionary has this word (case-insensitive)
     static func has(_ term: String) -> Bool {
         let key = term.trimmingCharacters(in: .whitespaces).lowercased()
         return terms.contains { $0.lowercased() == key }
     }
 
-    /// 从修改里学到的词加进词表时改了什么：撤销（removeLearned）照着它原样改回去
+    /// What changed when a word learned from edits was added to the dictionary: undo (removeLearned) reverts exactly this
     struct LearnedAdd: Equatable {
         var term: String
-        /// 词表满了，为了放它挤掉的那个以前学到的词，和它原来在第几个（撤销时放回去）
+        /// The previously learned word pushed out to make room when the dictionary was full, and its original position (put back on undo)
         var evicted: String?
         var evictedAt = 0
-        /// 加之前有“被改成过一次”的记录（加的时候消掉了，撤销时放回去）
+        /// There was a "corrected to once" record before adding (cleared on add, put back on undo)
         var wasSeen = false
-        /// 加之前按对记着的“被改成过一次”（“原来的␟这个词”，加的时候消掉了，撤销时放回去）
+        /// Pair-keyed "corrected to once" records from before adding ("original␟this word"; cleared on add, put back on undo)
         var seenPairs: [String] = []
     }
 
-    /// 把这几个从修改里学到的词加进词表。返回现在确实在词表里的那些（刚加的，和本来就有的）。
-    /// 词表满了先挤掉最旧的学到的词，但不挤这一次要加的（不然后加的会把先加的挤出去）；被手动加的词占满了就加不进
+    /// Add these words learned from edits to the dictionary. Returns the ones now actually in the dictionary (just added, and ones already there).
+    /// When full, push out the oldest learned word first, but never one being added this time (otherwise later ones would push out earlier ones);
+    /// if manually added words fill it, nothing can be added
     @discardableResult
     static func addLearned(_ raws: [String]) -> [String] { addLearnedTracked(raws).present }
 
-    /// 同 addLearned，另外返回这次真的加进去的词各改了什么（本来就有的不算）：撤销时交给 removeLearned。
-    /// protecting：词表满了要挤掉旧的学到的词时，这些也不挤（同一次跟踪里先加的词，见 CorrectionLearner.evaluate）
+    /// Same as addLearned, and also returns what changed for each word actually added this time (ones already there don't count): passed to removeLearned on undo.
+    /// protecting: when the full dictionary needs to push out old learned words, these aren't pushed out either
+    /// (words added earlier in the same tracking, see CorrectionLearner.evaluate)
     static func addLearnedTracked(_ raws: [String], protecting: [String] = []) -> (present: [String], added: [LearnedAdd]) {
         var wanted: [String] = []
         for raw in raws {
@@ -143,19 +153,20 @@ enum Vocabulary {
         return (present, added)
     }
 
-    /// seenOnce 里按对记的一项（“原来的␟改成的”），改成的是 term（小写）
+    /// A pair-keyed entry in seenOnce ("original␟corrected") whose corrected word is term (lowercased)
     private static func isPair(_ key: String, of term: String) -> Bool { key.hasSuffix("\u{1F}" + term) }
 
-    /// 把 addLearnedTracked 加的词原样拿掉（撤销，或者接着改了、那个词已经不成立）：
-    /// 只拿还在词表里、还标着“学到的”的（用户手动又加了一次的不动）；当时挤掉的旧词放回原处，“被改成过一次”的记录放回去。
-    /// 返回真的拿掉了的词
+    /// Take out the words added by addLearnedTracked exactly (undo, or edited again so the word no longer holds):
+    /// only ones still in the dictionary and still marked "learned" (ones the user added again by hand stay);
+    /// old words pushed out back then go back in place, and "corrected to once" records go back.
+    /// Returns the words actually taken out
     @discardableResult
     static func removeLearned(_ changes: [LearnedAdd]) -> [String] {
         var list = terms
         var auto = autoTerms.filter { list.contains($0) }
         var seen = seenOnce
         var removed: [String] = []
-        for c in changes.reversed() {   // 后加的先拿：挤掉的词按原来的位置放回
+        for c in changes.reversed() {   // take out the last added first: pushed-out words go back to their original positions
             if let i = list.firstIndex(of: c.term), auto.contains(c.term) {
                 list.remove(at: i)
                 auto.removeAll { $0 == c.term }
@@ -174,38 +185,41 @@ enum Vocabulary {
         return removed.reversed()
     }
 
-    /// 输入框还在跟踪、刚学到的词（CorrectionLearner 设）：还可能被拿掉（只打了一半、改回去了），跟踪结束时还成立才算定下来。
-    /// 在词表里照常显示，但先不交给识别（termsForRecognition）。标记和词表存在一起（加密文件里）：
-    /// App 崩了 / 被强制退出时还标着的，下次启动读文件时拿掉（VocabularyStore.load），不会变成永久的、也不会被交给识别
+    /// Words just learned while a text field is still being tracked (set by CorrectionLearner): may still be taken out (half typed, reverted);
+    /// they're settled only if still valid when tracking ends.
+    /// Shown in the dictionary as usual, but not yet passed to recognition (termsForRecognition). The mark is stored with the dictionary (in the encrypted file):
+    /// any still marked when the app crashes / is force-quit are removed when the file is read at next launch (VocabularyStore.load),
+    /// so they never become permanent or reach recognition
     static var tentative: Set<String> {
         get { Set(store.read().tentative) }
         set { store.update { $0.tentative = newValue.sorted() } }
     }
 
-    /// 等词表写进文件（App 退出前）
+    /// Wait for the dictionary to be written to the file (before the app quits)
     static func flush() { store.flush() }
 
-    /// 交给识别的词：词表里的，去掉还没定下来的（开始录下一段时，上一段的跟踪要再过 1 秒才结算完，那时它学到的半个词不能先带上）
+    /// Words passed to recognition: the dictionary minus unsettled ones (when the next recording starts,
+    /// the previous one's tracking needs another second to settle, and a half word it learned can't go along yet)
     static var termsForRecognition: [String] {
         let skip = tentative
         let all = terms
         return skip.isEmpty ? all : all.filter { !skip.contains($0) }
     }
 
-    /// 用户撤销了这几个学到的词：记下来，以后再改对时先问，不自动加
+    /// The user undid these learned words: record them, so next time a correction asks first instead of adding automatically
     static func reject(_ raws: [String]) {
         let keys = raws.map { $0.lowercased() }.filter { !rejected.contains($0) }
         if !keys.isEmpty { rejected += keys }
     }
 
-    /// 用户在胶囊上点了“加入”（以前撤销 / 删掉过的词）：不再算删过
+    /// The user clicked "Add" on the pill (for a word undone / deleted before): no longer counted as deleted
     static func unreject(_ raws: [String]) {
         let keys = Set(raws.map { $0.lowercased() })
         if rejected.contains(where: keys.contains) { rejected = rejected.filter { !keys.contains($0) } }
     }
 
-    /// 用户自己加词。词表满了先挤掉最旧的学到的词（学到的词不该占着位置，让手动的加不进去）；
-    /// 加的词本来是学到的，就改成手动的；以前撤销 / 删掉过的也不再算删过
+    /// The user adds words themselves. When full, push out the oldest learned word first (learned words shouldn't hold a spot and keep manual ones out);
+    /// a word that was learned becomes manual; ones undone / deleted before are no longer counted as deleted
     static func addManual(_ new: [String]) {
         var list = terms
         let newKeys = Set(new.map { $0.lowercased() })
@@ -224,9 +238,10 @@ enum Vocabulary {
         unreject(new)
     }
 
-    /// 用户在词表页面改过词表之后调用：已经不在词表里的词，“学到的”标记也去掉。
-    /// before：改之前的词表（不给就不记删过的词）。删掉的是学到的词：记下来，以后再改对时先问，不自动加回来；
-    /// 删过的词又手动加回来了：不再算删过
+    /// Called after the user edits the dictionary on the dictionary page: words no longer in the dictionary lose their "learned" mark too.
+    /// before: the dictionary before the edit (without it, deleted words aren't recorded). A deleted learned word is recorded,
+    /// so next time a correction asks first and doesn't add it back automatically;
+    /// a deleted word added back by hand is no longer counted as deleted
     static func edited(before: [String]? = nil) {
         let now = terms
         let auto = autoTerms
@@ -238,28 +253,30 @@ enum Vocabulary {
         autoTerms = auto.filter { now.contains($0) }
     }
 
-    /// 以前有没有被改成过这个词（只看，不记）
+    /// Whether something was corrected to this word before (only looks, doesn't record)
     static func seenBefore(_ to: String) -> Bool {
         seenOnce.contains(to.lowercased())
     }
 
-    /// 记下“被改成过这个词”：下一次再改成它就学
+    /// Record "corrected to this word": learn it the next time something is corrected to it
     static func noteSeen(_ to: String) {
         let key = to.lowercased()
         if !seenOnce.contains(key) { seenOnce += [key] }
     }
 
-    // MARK: 自测用
+    // MARK: For self-tests
 
-    /// 调试命令测学词前后用（以前直接存取 UserDefaults 的 vocabulary / vocabularyAuto / vocabularySeenOnce，
-    /// 那几个键现在没用了）：let saved = Vocabulary.snapshotForTesting(); Vocabulary.replaceForTesting(.init()); …; Vocabulary.replaceForTesting(saved)
+    /// For debug commands testing word learning before / after (they used to read and write the UserDefaults keys vocabulary / vocabularyAuto /
+    /// vocabularySeenOnce directly,
+    /// those keys are unused now): let saved = Vocabulary.snapshotForTesting(); Vocabulary.replaceForTesting(.init()); …; Vocabulary.replaceForTesting(saved)
     static func snapshotForTesting() -> VocabularyStore.Lists { store.read() }
     static func replaceForTesting(_ lists: VocabularyStore.Lists) { store.update { $0 = lists } }
-    /// 换成一个临时的词表（自测时不碰这个 App 自己的那一份）
+    /// Swap in a temporary dictionary (self-tests don't touch this app's own copy)
     static func useStoreForTesting(_ s: VocabularyStore) { store = s }
 }
 
-/// 本 App 没有主菜单（菜单栏 App），输入框里的 ⌘X / ⌘C / ⌘V / ⌘A / ⌘Z 默认不起作用：这里直接转给当前输入框
+/// This app has no main menu (menu bar app), so ⌘X / ⌘C / ⌘V / ⌘A / ⌘Z don't work in text fields by default:
+/// forward them straight to the current text field here
 enum EditKeys {
     static func handle(_ e: NSEvent, from sender: Any?) -> Bool {
         let mods = e.modifierFlags.intersection(.deviceIndependentFlagsMask)

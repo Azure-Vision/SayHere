@@ -2,12 +2,15 @@ import AppKit
 import AVFoundation
 import SwiftUI
 
-/// 首页：
-/// - 上面：按时间问候，一句大标题，按的键是一颗信号红的键帽；
-/// - “边说边指”横幅：墨色底，右边一小块屏幕示意（鼠标绕一圈圈住一个按钮、底部的小胶囊在听），一眼看懂可以指着屏幕说；可以关掉；
-/// - 需要处理的问题（权限、fn 冲突）；
-/// - 左边按天分组的录制记录，右边一列大数字（字数、省下的时间、连续天数）+ 最近 7 天，新用户还有一张“上手”清单。
-/// 右上角留空：窗口标题栏右边会放“升级到 Pro”和头像（登录那边加），标题区不往那边伸东西
+/// Home:
+/// - Top: a time-of-day greeting and a big title, with the key to press as a signal-red keycap;
+/// - "Talk and point" banner: ink background, a small screen sketch on the right (the mouse circles a button, the pill at the
+///   bottom is listening), showing at a glance that you can talk while pointing at the screen; can be closed;
+/// - Issues that need attention (permissions, fn conflicts);
+/// - Left: recordings grouped by day; right: a column of big numbers (words, time saved,
+///   streak) + the last 7 days, plus a "Getting started" checklist for new users.
+/// The top right stays empty: the right side of the window title bar will hold "Upgrade to Pro" and the
+/// avatar (added by the sign-in work), so nothing in the title area reaches over there
 struct HomePage: View {
     @ObservedObject var nav: MainNav
     @ObservedObject private var history = History.shared
@@ -16,9 +19,11 @@ struct HomePage: View {
     @State private var searching = false
     @State private var selected: OpenDetail?
 
-    /// 截图核对新用户的样子：`SAYHERE_HOME_NEW=1 SayHere --main-preview home …`，当作一条记录都没有
+    /// For checking what a new user sees in screenshots: `SAYHERE_HOME_NEW=1 SayHere
+    /// --main-preview home …`, treated as having no records at all
     private static let fresh = ProcessInfo.processInfo.environment["SAYHERE_HOME_NEW"] == "1"
-    /// 截图核对用：不套滚动区（`SAYHERE_HOME_FLAT=1`）。屏幕锁着时系统截图截不了窗口，cacheDisplay 又画不出滚动区里的内容
+    /// For screenshot checks: no scroll view (`SAYHERE_HOME_FLAT=1`). With the screen locked, system
+    /// screenshots can't capture the window, and cacheDisplay can't draw a scroll view's content
     private static let flat = ProcessInfo.processInfo.environment["SAYHERE_HOME_FLAT"] == "1"
 
     var body: some View {
@@ -28,7 +33,7 @@ struct HomePage: View {
                     .frame(maxHeight: .infinity, alignment: .top).clipped()
                     .padding(.top, MP.titlebarClearance)
             } else {
-                // 滚动区不伸进标题栏底下（见 MP.titlebarClearance）
+                // The scroll view doesn't extend under the title bar (see MP.titlebarClearance)
                 ScrollView { content(wide: g.size.width > 940) }.padding(.top, MP.titlebarClearance)
             }
         }
@@ -38,7 +43,7 @@ struct HomePage: View {
         .onAppear { history.reload() }
     }
 
-    /// wide：窄的时候统计放到上面一排，记录列表占满宽度
+    /// wide: when narrow, the stats go in a row on top and the record list takes the full width
     private func content(wide: Bool) -> some View {
         let totals = Self.fresh ? Self.emptyTotals : history.totals
         let streak = Self.fresh ? 0 : InsightStats.make(history.usage, range: .all).streak
@@ -46,14 +51,15 @@ struct HomePage: View {
                                     hasWords: !Self.fresh && !Vocabulary.terms.isEmpty, remember: !Self.fresh, nav: nav)
         return VStack(alignment: .leading, spacing: 0) {
             Greeting().padding(.bottom, 26)
-            HomeWelcome()   // 刚走完向导：“准备好了”
+            HomeWelcome()   // Just finished the guide: "You're all set"
             HealthCard(nav: nav)
             PointHero { nav.page = .pointer }
             if wide {
                 HStack(alignment: .top, spacing: 28) {
                     historySection.frame(maxWidth: .infinity)
-                    // 没做完的“上手”清单放在右栏最上面：放在数字下面时，常见的窗口高度（约 1000pt）要往下滚才看得到。
-                    // 做完或关掉后清单不显示，数字回到最上面
+                    // An unfinished "Getting started" checklist goes at the top of the right column: below the
+                    // numbers, at a common window height (about 1000pt) you'd have to scroll to see it.
+                    // Once it's done or closed, the checklist isn't shown and the numbers move back to the top
                     VStack(alignment: .leading, spacing: 16) {
                         StartList(steps: start)
                         StatsCard(totals: totals, streak: streak) { nav.page = .insights }
@@ -78,7 +84,7 @@ struct HomePage: View {
         return t
     }
 
-    // MARK: 历史
+    // MARK: History
 
     private var filtered: [HistoryItem] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
@@ -101,7 +107,7 @@ struct HomePage: View {
         let list = filtered
         let groups = Self.days(list)
         return VStack(alignment: .leading, spacing: 0) {
-            // 一级：“录制记录”+ 搜索；二级：每天的日期；三级：一条条记录
+            // Level 1: "Recordings" + search; level 2: each day's date; level 3: the individual records
             HStack(spacing: 10) {
                 Text(L.t("main.home.history")).font(.system(size: 17, weight: .semibold)).kerning(-0.2).padding(.leading, 2)
                 Spacer()
@@ -170,10 +176,10 @@ struct SearchField: View {
     @Binding var text: String
     var placeholder: String
     var autofocus = false
-    var onClose: (() -> Void)? = nil   // 有的话：清空按钮一直显示，点了收起
+    var onClose: (() -> Void)? = nil   // If set: the clear button is always shown, and clicking it closes the field
     @FocusState private var focused: Bool
     var body: some View {
-        // 外观（悬停、焦点环、文本光标）见 Fields.swift
+        // Look (hover, focus ring, text cursor): see Fields.swift
         InkTextField(placeholder: placeholder, text: $text, focus: $focused, size: 13, height: 32, radius: 9, leading: { f in
             FieldIcon(icon: .search, active: f || !text.isEmpty, size: 13)
         }, trailing: { _ in
@@ -186,27 +192,31 @@ struct SearchField: View {
     }
 }
 
-/// 打开哪条记录的详情；play：从一条记录的“…”菜单点“播放录屏”，打开时直接放。
-/// 放进 sheet 的 item 里一起传（另放一个 @State 的话，第一次打开时 sheet 里读到的还是旧值）
+/// Which record's details to open; play: "Play Recording" clicked in a record's "…" menu, so it plays right away on open.
+/// Passed inside the sheet's item (with a separate @State, the sheet would still read the old value the first time it opens)
 private struct OpenDetail: Identifiable {
     let item: HistoryItem
     let play: Bool
     var id: String { item.id }
 }
 
-// MARK: - 刚走完向导
+// MARK: - Just finished the guide
 
-/// 第一次走完向导后首页顶上的一张小卡片：准备好了，在任何 App 里按住 fn（画成键帽）说话；
-/// 关掉这个窗口不会退出，Say Here 一直在顶栏。点 ✕ 就不再出现（Onboarding.finish 只在第一次走完时打开它）。
-/// 没点 ✕ 的也不一直挂着：出现以后说成了 3 段、或者过了 3 天，自己收起
+/// A small card at the top of Home after the guide is finished the first time:
+/// you're all set, hold fn (drawn as a keycap) in any app and talk;
+/// closing this window doesn't quit, Say Here stays in the menu bar. Click ✕ and it
+/// never shows again (Onboarding.finish only opens it after the first run).
+/// Not left hanging even without ✕:
+/// it hides itself after 3 recordings or 3 days since it appeared
 struct HomeWelcome: View {
-    static let visibleKey = "homeWelcome"        // 现在要不要显示
-    static let shownKey = "homeWelcomeShown"     // 出现过了（重新走一遍向导不再出现）
-    static let sinceKey = "homeWelcomeSince"     // 什么时候出现的（秒）：从这时起数说成了几段、过了几天
+    static let visibleKey = "homeWelcome"        // Whether to show it now
+    static let shownKey = "homeWelcomeShown"     // Has appeared (going through the guide again won't bring it back)
+    static let sinceKey = "homeWelcomeSince"     // When it appeared (seconds): recordings and days are counted from then
     static let enoughRecordings = 3, enoughDays = 3.0
 
-    /// 该自己收起了：出现以后说成了（有字的）3 段，或者出现了 3 天。since 是 nil（这一版之前就出现了、没记时间）：
-    /// 一共说成过 3 段的老用户马上收起，不然从现在起算
+    /// Time to hide itself: 3 recordings (with text) since it appeared, or 3 days since it
+    /// appeared. since is nil (it appeared before this version, no time recorded):
+    /// existing users with 3 recordings in total hide it right away; otherwise count from now
     static func expired(usage: [UsageEntry], since: Double?, now: Date = Date()) -> Bool {
         let start = since.map { Date(timeIntervalSince1970: $0) } ?? .distantPast
         if usage.filter({ $0.words > 0 && $0.date >= start }).count >= enoughRecordings { return true }
@@ -216,24 +226,27 @@ struct HomeWelcome: View {
 
     @AppStorage(HomeWelcome.visibleKey) private var visible = false
     @ObservedObject private var history = History.shared
-    @ObservedObject private var prefs = Prefs.shared   // 快捷键改了：键帽跟着变
-    /// 出现的时候定下来，之后不变（看到那一行、记下告知过之后，needsNotice 就变了，这一行不能跟着消失）。
-    /// 只给这一版里走完向导、在向导里没看到开着的那一行、后来才变成默认开的新用户（Contribute.needsNotice）；老用户不用告知
+    @ObservedObject private var prefs = Prefs.shared   // Shortcut changed: the keycap follows
+    /// Fixed when it appears and unchanged after that (once the line has been seen and the notice
+    /// recorded, needsNotice changes, but this line must not disappear with it).
+    /// Only for new users who finished the guide in this version, didn't see the line saying it's on in the guide,
+    /// and only later got it on by default (Contribute.needsNotice); existing users need no notice
     @State private var contributeLine = Contribute.needsNotice
-    @State private var improveDetails = false   // 那一行末尾的“了解详情 →”：弹出全文
-    @Environment(\.staticPreview) private var staticPreview   // 截图预览（--main-preview）：不记告知
+    @State private var improveDetails = false   // The "Learn more →" at the end of that line: pops up the full text
+    @Environment(\.staticPreview) private var staticPreview   // Screenshot preview (--main-preview): don't record the notice
 
-    /// 现在已经该收起了（截图预览里不算）
+    /// Already due to hide (doesn't apply in screenshot previews)
     private var expiredNow: Bool {
         !staticPreview && Self.expired(usage: history.usage, since: UserDefaults.standard.object(forKey: Self.sinceKey) as? Double)
     }
 
-    /// 收起（和点 ✕ 一样，之后不再出现）。“帮助改进”那一行没看到的新用户：没告知过，就一直不传（要传得自己在设置里打开）
+    /// Hide (same as clicking ✕, never shows again). New users who never saw the "Help improve Say Here" line
+    /// weren't notified, so nothing is ever uploaded (to share, they turn it on in Settings themselves)
     private func hide(animated: Bool) {
         if animated { withAnimation(.easeOut(duration: 0.2)) { visible = false } } else { visible = false }
     }
 
-    /// 出现后说成了 3 段、或者过了 3 天：收起；这一版之前出现的（没记时间）从现在起算天数
+    /// 3 recordings or 3 days since it appeared: hide; for one that appeared before this version (no time recorded), days count from now
     private func hideIfExpired() {
         guard visible, !staticPreview else { return }
         let d = UserDefaults.standard
@@ -241,15 +254,17 @@ struct HomeWelcome: View {
         if d.object(forKey: Self.sinceKey) == nil { d.set(Date().timeIntervalSince1970, forKey: Self.sinceKey) }
     }
 
-    /// 那一行真的看得见（主窗口在屏幕上、没被挡住）才算告知过
+    /// The notice only counts once the line is actually visible (main window on screen, not covered)
     private func recordLineIfSeen() {
         guard !staticPreview, MainWindow.shared.isOnScreen else { return }
         Contribute.noticeShown(kind: "new")
     }
 
     var body: some View {
-        // 第一次画出来时就已经该收起（比如走完向导去了结账页、过了 3 天才打开首页）：整张卡片都不画、直接收起——
-        // 不然它会淡出 0.2 秒，这一下“帮助改进”那一行的 onAppear 也会记成告知过（审查发现）；没看到的由一次性通知补上
+        // Already due to hide when first drawn (e.g. went to the checkout page after the guide and
+        // opened Home only 3 days later): don't draw the card at all, just hide it;
+        // otherwise it would fade out over 0.2 s, and in that moment the "Help improve Say Here" line's onAppear would also
+        // record the notice as shown (found in review); a one-time notification covers those who didn't see it
         if visible, expiredNow {
             Color.clear.frame(height: 0).onAppear { hide(animated: false) }
         } else if visible {
@@ -262,16 +277,17 @@ struct HomeWelcome: View {
                     KeyText(text: L.t(fn ? "home.welcome.fn" : "home.welcome.key", fn ? Shortcuts.talk.display : Shortcuts.toggle.display),
                             size: 13)
                         .font(.system(size: 13)).foregroundStyle(MP.muted).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
-                    // “帮助改进”默认开的新用户：一行说明（不是选择），看到就算告知过（Contribute.noticeShown）
+                    // New users with "Help improve Say Here" on by default: a one-line explanation (not
+                    // a choice); seeing it counts as notified (Contribute.noticeShown)
                     if contributeLine {
-                        // 和引导里那一行同一句（同一版告知），句末一样有“了解详情 →”
+                        // The same sentence as the line in the guide (the same version of the notice), also ending in "Learn more →"
                         Text(ImproveText.withMore(L.t("onb.improve.row"))).font(.system(size: 13)).foregroundStyle(MP.muted)
                             .fixedSize(horizontal: false, vertical: true)
                             .tint(MP.red)
                             .environment(\.openURL, OpenURLAction { _ in improveDetails = true; return .handled })
                             .popover(isPresented: $improveDetails, arrowEdge: .bottom) { ImproveDetails().frame(width: 400, height: 440) }
                             .onAppear { recordLineIfSeen() }
-                            // 窗口在后面、最小化、在别的桌面时出现的：等它真的露出来再算
+                            // Appeared while the window was behind, minimized or on another desktop: count it only once it's actually visible
                             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { _ in recordLineIfSeen() }
                     }
                 }
@@ -294,7 +310,7 @@ struct HomeWelcome: View {
     }
 }
 
-// MARK: - 一条记录
+// MARK: - A record
 
 private struct HistoryRow: View {
     var item: HistoryItem
@@ -307,8 +323,9 @@ private struct HistoryRow: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(alignment: .top, spacing: 16) {
-                // 时间；前面是结果去了哪：粘贴到的 App 的图标（平时灰度、半透明，鼠标移到这行才有颜色，免得一列彩色小图标抢眼），
-                // 只复制没粘贴的是“复制”图标；都没有时留空位，时间始终对齐
+                // Time; before it, where the result went: the icon of the app it was pasted into (normally grayscale and translucent,
+                // in color only when the mouse is on this row, so a column of colorful icons doesn't grab attention),
+                // a "copy" icon if only copied, not pasted; an empty slot when neither, so the times always line up
                 HStack(spacing: 8) {
                     Group {
                         if let id = item.bundleID, let app = item.app {
@@ -323,15 +340,15 @@ private struct HistoryRow: View {
                     Text(Fmt.time(item.date)).font(.system(size: 12.5).monospacedDigit()).foregroundStyle(MP.faint).lineLimit(1)
                 }
                 .frame(width: 88, alignment: .leading).padding(.top, 2)
-                // 列表里只是预览：几段话接成一段，最多两行；点开详情还是原来的分段
+                // Only a preview in the list: passages joined into one, at most two lines; the details still show the original paragraphs
                 Text(item.speech.isEmpty ? L.t("main.home.noSpeech") : History.joinSentences(item.speech.components(separatedBy: .newlines)))
                     .font(.system(size: 14.5)).lineSpacing(3).lineLimit(2)
                     .foregroundStyle(item.speech.isEmpty ? MP.muted : MP.ink)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    // 缩略图在右边让出固定宽度：宽度确定，高度就按实际行数算
+                    // Thumbnails take a fixed width on the right: with the width fixed, the height follows the actual number of lines
                     .padding(.trailing, item.shots.isEmpty ? 0 : thumbsWidth + 12)
             }
-            .frame(minHeight: item.shots.isEmpty ? 0 : 36, alignment: .top)   // 一行字时也给缩略图留够高度，不压到分隔线
+            .frame(minHeight: item.shots.isEmpty ? 0 : 36, alignment: .top)   // Even with one line of text, leave enough height for the thumbnails so they don't overlap the divider
             .overlay(alignment: .topTrailing) {
                 if !item.shots.isEmpty, !hover {
                     HStack(spacing: -16) {
@@ -346,7 +363,7 @@ private struct HistoryRow: View {
             .background(hover ? MP.hover : Color.clear)
             .contentShape(Rectangle())
             .onTapGesture(perform: open)
-            // 鼠标移上去：时长、截图数和几个按钮，从右边浮出来，下面的文字渐隐，不挤动排版
+            // On hover: duration, screenshot count and a few buttons float in from the right, the text underneath fades out, the layout doesn't shift
             .overlay(alignment: .trailing) {
                 if hover {
                     HStack(spacing: 6) {
@@ -368,7 +385,7 @@ private struct HistoryRow: View {
         .onHover { h in withAnimation(.easeOut(duration: 0.12)) { hover = h } }
     }
 
-    /// 时长 · 截图数（鼠标移上去才显示）
+    /// Duration · screenshot count (shown only on hover)
     private var meta: String {
         var parts: [String] = []
         if item.duration > 0 { parts.append(Fmt.duration(item.duration)) }
@@ -376,7 +393,7 @@ private struct HistoryRow: View {
         return parts.joined(separator: " · ")
     }
 
-    /// 右上角缩略图一共多宽（最多 3 张，每张 54，叠着 16）
+    /// Total width of the top-right thumbnails (at most 3, 54 each, overlapping by 16)
     private var thumbsWidth: CGFloat { 54 + 38 * CGFloat(min(3, item.shots.count) - 1) }
 
     private func copy() {
@@ -386,7 +403,8 @@ private struct HistoryRow: View {
     }
 }
 
-/// 所在 App · 时长 · 截图数 · 指了几处。始终一行：放不下时从后往前少显示几项，最后才把 App 名截短
+/// App · duration · screenshot count · places pointed at. Always one line: if it
+/// doesn't fit, drop items from the end; truncating the app name comes last
 private struct MetaLine: View {
     var item: HistoryItem
     var body: some View {
@@ -426,7 +444,7 @@ private struct MetaLine: View {
 
 private struct MoreMenu: View {
     var item: HistoryItem
-    var play: (() -> Void)?   // 没有：不显示“播放录屏”（详情里已经在放）
+    var play: (() -> Void)?   // nil: no "Play Recording" (already playing in the details)
     var onDelete: () -> Void = {}
     var body: some View {
         Menu {
@@ -449,19 +467,19 @@ private struct MoreMenu: View {
 
 @MainActor
 enum Actions {
-    /// 和录完时一样复制：Agent 版文字 + 各 App 的图文格式
+    /// Copy the same way as after recording: the agent version of the text + each app's rich text format
     static func copy(_ item: HistoryItem) {
         guard let text = try? String(contentsOf: item.sessionURL, encoding: .utf8) else { return }
         Task { await Clipboard.copy(session: text, dir: item.dir) }
     }
 
-    /// video：选中录屏文件（详情里正在放录屏时），平时选中 session.md
+    /// video: select the screen recording file (when it's playing in the details); otherwise select session.md
     static func reveal(_ item: HistoryItem, video: Bool = false) {
         NSWorkspace.shared.activateFileViewerSelecting([video ? item.videoURL : item.sessionURL])
     }
 }
 
-// MARK: - 记录详情
+// MARK: - Record details
 
 struct HistoryDetail: View {
     var close: () -> Void
@@ -469,12 +487,12 @@ struct HistoryDetail: View {
     @State private var showRaw = false
     @State private var copied = false
     @State private var units: [ResultDraft.Unit]
-    @State private var canRetranscribe: Bool   // 录屏、原始事件都还在（打开时查一次）
+    @State private var canRetranscribe: Bool   // The screen recording and raw events still exist (checked once on open)
     @State private var retranscribing = false
     @State private var retranscribeError: String?
-    @State private var confirmRetranscribe = false   // 改过字的：重新转写前先问
-    @State private var playing: Bool               // 录屏在详情最上面放着
-    @State private var playID = 0                  // 每次点“播放录屏”换一个播放器（从头放）
+    @State private var confirmRetranscribe = false   // Text was edited: ask before re-transcribing
+    @State private var playing: Bool               // The screen recording plays at the top of the details
+    @State private var playID = 0                  // A new player each time "Play Recording" is clicked (plays from the start)
 
     init(item: HistoryItem, playing: Bool = false, close: @escaping () -> Void) {
         _item = State(initialValue: item)
@@ -533,7 +551,7 @@ struct HistoryDetail: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .id(Self.top)
                 }
-                // 在底部点“播放录屏”时可能已经往下滚了：滚回最上面，看得到播放器
+                // "Play Recording" clicked at the bottom, maybe after scrolling down: scroll back to the top so the player is visible
                 .onChange(of: playing) { _, on in if on { withAnimation(.easeOut(duration: 0.2)) { scroll.scrollTo(Self.top, anchor: .top) } } }
             }
             Rectangle().fill(MP.line).frame(height: 1)
@@ -550,7 +568,7 @@ struct HistoryDetail: View {
                 Button(L.t("main.action.reveal")) {
                     Actions.reveal(item, video: playing && FileManager.default.fileExists(atPath: item.videoURL.path))
                 }.buttonStyle(SoftButtonStyle())
-                // 用录屏重新转写、整理，换掉说的话，截图照旧（Retranscribe）
+                // Re-transcribe and clean up from the screen recording, replacing what was said; screenshots stay as they are (Retranscribe)
                 if canRetranscribe {
                     Button(retranscribing ? L.t("retx.running") : L.t("retx.button")) {
                         if Retranscribe.edited(item.dir) { confirmRetranscribe = true } else { retranscribe() }
@@ -605,7 +623,7 @@ struct HistoryDetail: View {
         }
     }
 
-    /// 连在一起的截图两张一行；说的话、没有截图的操作各占一行
+    /// Consecutive screenshots two per row; speech and actions without screenshots each get their own row
     private var groups: [[ResultDraft.Unit]] {
         var out: [[ResultDraft.Unit]] = []
         for u in units {
@@ -626,7 +644,7 @@ struct HistoryDetail: View {
         }
     }
 
-    /// 操作说明去掉行首的 “> ”
+    /// Remove the leading "> " from action descriptions
     static func clean(_ s: String) -> String { s.hasPrefix("> ") ? String(s.dropFirst(2)) : s }
 
     private func chip(_ s: String) -> some View {
@@ -636,10 +654,11 @@ struct HistoryDetail: View {
     }
 }
 
-// MARK: - 问候和大标题
+// MARK: - Greeting and big title
 
-/// 问候（早上好 / 下午好 / 晚上好 / 夜深了，前面一颗信号红点）+ 大标题“按住 [fn]，说出来，指出来”。
-/// 键帽用信号红，标题放不下一行时换成整句文字（键名标红）
+/// Greeting (Good morning / Good afternoon / Good evening / Working late, with a
+/// signal-red dot in front) + big title "Hold [fn], say it, point at it".
+/// The keycap is signal red; when the title doesn't fit on one line, it becomes a plain sentence (key name in red)
 private struct Greeting: View {
     var body: some View {
         let fn = FnKey.enabled && AX.isTrusted
@@ -672,7 +691,7 @@ private struct Greeting: View {
         }
     }
 
-    /// 放不下一行时：整句文字，键名用信号红
+    /// When it doesn't fit on one line: a plain sentence, key name in signal red
     private static func joined(_ parts: [String], _ key: String) -> AttributedString {
         var s = AttributedString(parts.first ?? "")
         var k = AttributedString(key)
@@ -683,7 +702,7 @@ private struct Greeting: View {
     }
 }
 
-/// 信号红的键帽（底下一道深一点的红，像按得下去的键）
+/// A signal-red keycap (a darker red strip underneath, like a key you can press down)
 private struct AccentKey: View {
     var text: String
     var size: CGFloat
@@ -699,10 +718,12 @@ private struct AccentKey: View {
     }
 }
 
-// MARK: - 边说边指
+// MARK: - Talk and point
 
-/// “边说边指”横幅：墨色底（深色模式下比面板亮一点），左边一句话和“试一试”（去“鼠标指示”页，那里有试的地方），
-/// 右边一小块屏幕：鼠标绕一圈圈住一个按钮、气泡里是正在说的话、底部的小胶囊在听。关掉就不再出现
+/// "Talk and point" banner: ink background (slightly lighter than the panel in dark mode), a sentence
+/// and "Try it" on the left (goes to the "Pointing" page, which has a place to try it),
+/// a small screen on the right: the mouse circles a button, a bubble shows what's being
+/// said, the pill at the bottom is listening. Never shows again once closed
 private struct PointHero: View {
     var tryIt: () -> Void
     @AppStorage("home.pointHeroClosed") private var closed = false
@@ -759,7 +780,7 @@ private struct PointHero: View {
     }
 }
 
-/// 横幅上的按钮：象牙色胶囊、墨色字
+/// The banner's button: ivory pill, ink text
 private struct HeroButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.system(size: 12.5, weight: .semibold))
@@ -774,15 +795,15 @@ private struct HeroButtonStyle: ButtonStyle {
     }
 }
 
-/// 横幅右边的小屏幕（262×150，下沿压出横幅、被裁掉）：
-/// 标题栏三个点、几行字、一个按钮；鼠标绕着按钮转一圈（白线、红色的头，和录制时一样），
-/// 左边气泡是正在说的话，底部是在听的小胶囊。只画示意，不随语言镜像
+/// The small screen on the right of the banner (262×150, its bottom edge extends past the banner and is clipped):
+/// three title bar dots, a few lines of text, a button; the mouse circles the button (white trail, red head, same as while recording),
+/// a bubble on the left with what's being said, the listening pill at the bottom. Only a sketch, not mirrored for right-to-left languages
 private struct HeroScreen: View {
     private let ivory = PointHero.ivory
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            // 屏幕
+            // Screen
             RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.07))
                 .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.13), lineWidth: 1))
                 .frame(width: 262, height: 172)
@@ -796,13 +817,13 @@ private struct HeroScreen: View {
             bar(118, 7, 0.24).offset(x: 76, y: 32)
             bar(150, 5, 0.12).offset(x: 76, y: 48)
             bar(104, 5, 0.12).offset(x: 76, y: 58)
-            // 被指着的按钮
+            // The button being pointed at
             RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.white.opacity(0.9))
                 .overlay(Capsule().fill(Color.black.opacity(0.55)).frame(width: 38, height: 5))
                 .frame(width: 80, height: 26)
                 .position(x: 186, y: 92)
             Loop(center: CGPoint(x: 186, y: 92), rx: 56, ry: 28)
-            // 正在说的话
+            // What's being said
             Text(L.t("main.home.hero.sample"))
                 .font(.system(size: 11, weight: .medium)).foregroundStyle(Color(white: 0.1))
                 .lineLimit(1).minimumScaleFactor(0.7)
@@ -812,7 +833,7 @@ private struct HeroScreen: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .offset(x: 10, y: 82)
                 .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
-            // 在听的小胶囊
+            // The listening pill
             HStack(spacing: 6) {
                 Circle().fill(MP.red).frame(width: 7, height: 7)
                 HStack(spacing: 2.5) {
@@ -836,7 +857,8 @@ private struct HeroScreen: View {
         Capsule().fill(Color.white.opacity(o)).frame(width: w, height: h)
     }
 
-    /// 绕着按钮的指示光迹：手画的椭圆转一圈多一点（略微歪一点、一圈比一圈大），尾巴淡出，头在右上角，头上一个鼠标箭头
+    /// The pointer trail around the button: a hand-drawn ellipse going a bit more than one full turn (slightly
+    /// tilted, each loop a bit bigger), tail fading out, head at the top right with a mouse arrow on it
     private struct Loop: View {
         var center: CGPoint
         var rx: CGFloat
@@ -856,7 +878,7 @@ private struct HeroScreen: View {
             }
             let end = pts.last ?? center
             ZStack(alignment: .topLeading) {
-                // 分三段画，越往后越不透明：尾巴淡出，和录制时的光迹一样
+                // Drawn in three segments, more opaque toward the end: the tail fades out, like the trail while recording
                 ForEach(0..<3, id: \.self) { n in
                     Path { p in p.addLines(Array(pts[(n * 60)...min(pts.count - 1, n * 60 + 61)])) }
                         .stroke(Color.white.opacity([0.3, 0.65, 1][n]), style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
@@ -871,7 +893,7 @@ private struct HeroScreen: View {
         }
     }
 
-    /// 鼠标箭头
+    /// Mouse arrow
     private struct Arrow: Shape {
         func path(in r: CGRect) -> Path {
             let s = r.width / 11
@@ -884,9 +906,11 @@ private struct HeroScreen: View {
         }
     }
 
-    /// 气泡：圆角矩形，右下角一个小尾巴指向胶囊
-    /// 气泡 + 右下角的小尾巴。尾巴的走向要和圆角矩形一致：以前方向相反，按默认的填充规则两块重叠的地方互相抵消成镂空，
-    /// 重叠的那 1pt 就成了一道透出深色的细线。尾巴伸进气泡里一截，接缝处不会露底
+    /// Bubble: a rounded rectangle with a small tail at the bottom right pointing at the pill
+    /// Bubble + the small tail at the bottom right. The tail must wind the same way as the rounded rectangle: it
+    /// used to wind the other way, and with the default fill rule the overlap canceled out into a hole,
+    /// so the 1pt overlap became a thin line showing the dark background.
+    /// The tail reaches a bit into the bubble, so the seam doesn't show through
     private struct Bubble: Shape {
         func path(in r: CGRect) -> Path {
             var p = Path(roundedRect: r, cornerRadius: 9, style: .continuous)
@@ -899,10 +923,10 @@ private struct HeroScreen: View {
     }
 }
 
-// MARK: - 统计
+// MARK: - Stats
 
-/// 右边一列的数字卡：几个大数字（字数、省下的打字时间、连续天数）、最近 7 天、去数据页。
-/// 速度、边说边指、结果去了哪、活跃日历都在“数据”页（Insights.swift）
+/// The number card in the right column: a few big numbers (words, typing time saved, streak), the last 7 days, a link to the Insights page.
+/// Speed, talk and point, where results went and the activity calendar are all on the "Insights" page (Insights.swift)
 private struct StatsCard: View {
     var totals: History.Totals
     var streak: Int
@@ -927,7 +951,7 @@ private struct StatsCard: View {
     }
 }
 
-/// 大数字 + 说明（说明跟着数字的基线，太长就折行）
+/// Big number + caption (the caption sits on the number's baseline and wraps if too long)
 private struct BigStat: View {
     var value: String
     var label: String
@@ -943,7 +967,7 @@ private struct BigStat: View {
     }
 }
 
-/// 窗口窄的时候：几个数字排成一排，最后是去数据页
+/// When the window is narrow: the numbers in one row, ending with a link to the Insights page
 private struct StatsRow: View {
     var totals: History.Totals
     var streak: Int
@@ -961,7 +985,7 @@ private struct StatsRow: View {
             divider
             MoreLink(open: open).padding(.horizontal, 20).frame(maxHeight: .infinity)
         }
-        .fixedSize(horizontal: false, vertical: true)   // 几栏一样高
+        .fixedSize(horizontal: false, vertical: true)   // All columns the same height
         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(MP.card))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(MP.line, lineWidth: 1))
     }
@@ -977,10 +1001,11 @@ private struct StatsRow: View {
     private var divider: some View { Rectangle().fill(MP.line).frame(width: 1).padding(.vertical, 14) }
 }
 
-// MARK: - 上手
+// MARK: - Getting started
 
-/// 新用户的“上手”清单：几件事做过一次就打勾（都看真实记录：有没有说过话、指过、贴进过输入框、词表里有没有词），
-/// 上面一条信号红的进度。全做完、或者点了关掉就不显示
+/// The new user's "Getting started" checklist: each item gets checked once done (all from real
+/// records: talked, pointed, pasted into a text box, words in the dictionary),
+/// with a signal-red progress bar on top. Hidden once everything is done or it's closed
 private struct StartList: View {
     struct Step: Identifiable {
         var id: String
@@ -993,14 +1018,14 @@ private struct StartList: View {
     @AppStorage("home.startClosed") private var closed = false
     @State private var closeHover = false
 
-    /// 做过一次就一直算做过（存下来）：删光词表、清掉记录后清单不会再冒出来。
-    /// 关了“自动贴进输入框”的人，“贴进输入框”这一步没法完成，直接算做过
+    /// Done once counts as done for good (stored): the checklist won't come back after emptying the dictionary or clearing the records.
+    /// For people who turned off auto-paste into the text box, the "paste into a text box" step can't be done, so it counts as done
     @MainActor static func steps(talked: Bool, totals: History.Totals, hasWords: Bool, remember: Bool, nav: MainNav) -> [Step] {
         let live = [Step(id: "talk", text: L.t("main.home.start.talk"), done: talked),
                     Step(id: "point", text: L.t("main.home.start.point"), done: totals.points > 0) { nav.page = .pointer },
                     Step(id: "paste", text: L.t("main.home.start.paste"), done: totals.pastedCount > 0 || !Clipboard.autoPasteIntoInput),
                     Step(id: "word", text: L.t("main.home.start.word"), done: hasWords) { nav.page = .dictionary }]
-        guard remember else { return live }   // 截新用户的样子（SAYHERE_HOME_NEW）时不读不写
+        guard remember else { return live }   // When capturing what a new user sees (SAYHERE_HOME_NEW): neither read nor write
         var saved = Set(UserDefaults.standard.stringArray(forKey: doneKey) ?? [])
         let newlyDone = live.filter { $0.done && !saved.contains($0.id) }.map(\.id)
         if !newlyDone.isEmpty {
@@ -1080,7 +1105,7 @@ private struct StartRow: View {
     }
 }
 
-/// “查看全部数据 ›”：去数据页
+/// "All insights ›": go to the Insights page
 private struct MoreLink: View {
     var open: () -> Void
     @State private var hover = false
@@ -1099,7 +1124,7 @@ private struct MoreLink: View {
     }
 }
 
-/// 最近 7 天每天说的字数
+/// Words spoken per day over the last 7 days
 private struct WeekChart: View {
     var days: [(date: Date, words: Int)]
     var total: Int
@@ -1129,13 +1154,16 @@ private struct WeekChart: View {
     }
 }
 
-// MARK: - 需要处理的问题
+// MARK: - Issues that need attention
 
-/// 权限没开、fn 和别的 App 冲突、系统 🌐 键会切输入法：在首页顶上列出来，带按钮去处理。都好的时候不显示
-/// 需要处理的问题：一条浅底的小提示，不再是红框大按钮。
-/// - 权限没开、系统 🌐 键会切输入法：每条一行，后面一个“去开启”，关不掉（真的影响使用）；
-/// - 快捷键可能撞上别的 App / 系统快捷键：合成一行“N 个快捷键可能冲突 · 查看”，可以关掉，冲突的内容变了才再出现。
-/// 都好的时候不显示。检查在后台做（HealthMonitor），这里只读结果
+/// Permissions off, fn conflicting with another app, the system 🌐 key switching input sources:
+/// listed at the top of Home, with buttons to fix them. Hidden when all is well
+/// Issues that need attention: a small hint on a light background, no longer big buttons in red boxes.
+/// - Permissions off, the system 🌐 key switching input sources: one line each,
+///   followed by "Turn On…", can't be dismissed (they really get in the way);
+/// - Shortcuts that may clash with other apps / macOS shortcuts: merged into one line "N
+///   shortcuts may clash · View", dismissible, comes back only when the conflicts change.
+/// Hidden when all is well. The checks run in the background (HealthMonitor); this only reads the results
 struct HealthCard: View {
     @ObservedObject var nav: MainNav
     @ObservedObject private var monitor = HealthMonitor.shared
@@ -1154,7 +1182,8 @@ struct HealthCard: View {
         let keys = Self.keyConflicts(r)
         let signature = keys.map(\.id).joined(separator: ",")
         let showKeys = !keys.isEmpty && dismissed != signature
-        // 抢 fn 抢不过的 App（不在已知名单里、上面那条冲突说不到它）：和 设置 → 快捷键与录制 里一样说一句，带“退出 X”
+        // Apps we can't win fn from (not on the known list, so the conflict line above can't
+        // name them): say so as in Settings → Shortcuts & Recording, with "Quit X"
         let taker = FnKey.enabled && Shortcuts.talk.usesFn && r.talkConflict == nil ? r.fnTaker.flatMap { n in FnKey.taker.map { (n, $0) } } : nil
         if !issues.isEmpty || showKeys || taker != nil {
             VStack(alignment: .leading, spacing: 8) {
@@ -1172,7 +1201,7 @@ struct HealthCard: View {
                     let text = keys.count == 1 ? L.t("main.health.keyConflict", keys[0].name) : L.t("main.health.keysConflict", keys.count)
                     row(text) {
                         HStack(spacing: 14) {
-                            // fn 和正在运行的别的 App 冲突：可以直接退出它（和 设置 → 快捷键与录制 里那条一样）
+                            // fn conflicts with another running app: it can be quit right here (same as that line in Settings → Shortcuts & Recording)
                             if Shortcuts.talk.usesFn, keys.contains(where: { $0.id.hasPrefix("talk:") }), let known = r.talkConflictApp,
                                let app = FnKey.runningKnownApp(named: known), let name = app.localizedName {
                                 Button(L.t("fn.quitApp", name)) { app.terminate() }
@@ -1208,7 +1237,7 @@ struct HealthCard: View {
         if !r.mic { out.append(Issue(id: "mic", text: L.t("main.health.mic"), button: L.t("main.health.fix")) { Permissions.requestMic() }) }
         if !r.screen { out.append(Issue(id: "screen", text: L.t("main.health.screen"), button: L.t("main.health.fix")) { Permissions.requestScreen() }) }
         if !r.ax { out.append(Issue(id: "ax", text: L.t("main.health.ax"), button: L.t("main.health.fix")) { Permissions.requestAX() }) }
-        // 拦截 fn 挡不住系统的 🌐 键动作（见 FnKey.systemFnAction），有没有辅助功能权限都提示
+        // Intercepting fn can't stop the system's 🌐 key action (see FnKey.systemFnAction); shown with or without Accessibility permission
         if FnKey.enabled, Shortcuts.talk.usesFn, let action = FnKey.systemFnAction {
             out.append(Issue(id: "fnAction", text: L.t("menu.fnSystemAction", action), button: L.t("main.health.fnDoNothing")) {
                 FnKey.setSystemFnDoNothing()
@@ -1217,7 +1246,8 @@ struct HealthCard: View {
         return out
     }
 
-    /// 三个快捷键里撞上别的 App / 系统快捷键（或者注册不上）的：id 带上具体的键和问题，内容变了“关掉”就失效
+    /// The ones among the three shortcuts that clash with another app / a macOS shortcut (or can't be registered): the
+    /// id includes the specific key and problem, so "dismiss" stops applying once the content changes
     @MainActor static func keyConflicts(_ r: HealthMonitor.Report) -> [(id: String, name: String)] {
         guard !Shortcuts.capturing else { return [] }
         let paste = r.pasteLastConflict ?? (r.pasteLastTaken ? "taken" : nil)
@@ -1227,7 +1257,7 @@ struct HealthCard: View {
     }
 }
 
-/// 打开系统设置里的各项权限（和设置向导一样的做法）
+/// Open the individual permissions in System Settings (the same way the setup guide does)
 @MainActor
 enum Permissions {
     static func requestMic() {
@@ -1258,13 +1288,13 @@ enum Permissions {
     }
 }
 
-// MARK: - 格式
+// MARK: - Formatting
 
 @MainActor
 enum Fmt {
     static var locale: Locale { Locale(identifier: L.code) }
 
-    /// 格式器新建一次不便宜（列表每行都要用）：按界面语言 + 样式缓存
+    /// Creating a formatter isn't cheap (every row in the list uses one): cached by UI language + style
     private static var cache: [String: Formatter] = [:]
     private static func formatter<F: Formatter>(_ key: String, _ make: () -> F) -> F {
         let k = L.code + "|" + key
@@ -1284,7 +1314,7 @@ enum Fmt {
         }.string(from: d)
     }
 
-    /// 今天 / 昨天 / 11月16日 星期日
+    /// Today / Yesterday / Sunday, November 16
     static func day(_ d: Date) -> String {
         let cal = Calendar.current
         if cal.isDateInToday(d) { return L.t("main.today") }

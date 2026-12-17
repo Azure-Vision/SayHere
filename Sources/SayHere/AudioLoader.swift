@@ -1,7 +1,7 @@
 import AVFoundation
 
-/// 把任意音视频文件（mp4 / m4a / wav …）的音轨解码成 Whisper 需要的 16kHz 单声道 Float32 采样。
-/// 不走 WhisperKit 自带的文件读取：它读 AAC/m4a 时会出现时长和语言识别错误。
+/// Decodes the audio track of any audio/video file (mp4 / m4a / wav …) into the 16kHz mono Float32 samples Whisper needs.
+/// Doesn't use WhisperKit's own file reading: it gets duration and language detection wrong on AAC/m4a.
 enum AudioLoader {
     static let sampleRate: Double = 16_000
 
@@ -38,9 +38,11 @@ enum AudioLoader {
     }
 }
 
-/// 判断有没有人说话前先滤掉 200 Hz 以下：风扇、空调、电源的嗡嗡声几乎都在低频，不滤的话说话只比底噪响一两分贝，
-/// 按音量就分不出来（实测一段录音底噪 -31 dBFS 全在 100 Hz 以下，300–3000 Hz 里说话比底噪响 20 dB）。
-/// 只用来算音量，送去转写的还是原始音频。二阶巴特沃斯高通，16 kHz
+/// Filter out everything below 200 Hz before deciding whether someone is speaking: fan, AC and power hum is almost all low-frequency;
+/// unfiltered, speech is only
+/// a dB or two louder than the noise floor and volume can't tell them apart (measured on one recording:
+/// noise floor -31 dBFS all below 100 Hz, speech 20 dB above it in 300–3000 Hz).
+/// Only used for computing volume; transcription still gets the original audio. Second-order Butterworth high-pass, 16 kHz
 struct HighPass {
     private let b0, b1, b2, a1, a2: Float
     private var x1: Float = 0, x2: Float = 0, y1: Float = 0, y2: Float = 0
@@ -64,19 +66,20 @@ struct HighPass {
     }
 }
 
-/// 简单的能量检测：找出“有人在说话”的区间，用于语言识别和过滤静音处的幻觉。
+/// Simple energy detection: finds the stretches where "someone is speaking", for language detection and filtering hallucinations in silence.
 struct VoiceActivity {
     let frameSize = 480                 // 30ms @16kHz
     private(set) var voiced: [Bool] = []
     private(set) var rms: [Float] = []
     let sampleRate = AudioLoader.sampleRate
 
-    /// noiseFloor：已知的环境底噪（RMS）。边录边转时每段很短、可能几乎全是说话，段内自己估的底噪会偏高，用整场录音跟踪到的底噪
+    /// noiseFloor: a known ambient noise floor (RMS). When transcribing while recording, each chunk is short and may be almost all speech,
+    /// so a floor estimated within the chunk runs high; use the floor tracked over the whole recording
     init(samples: [Float], noiseFloor: Float? = nil) {
         let n = samples.count / frameSize
         guard n > 0 else { return }
         var rms = [Float](repeating: 0, count: n)
-        let samples = HighPass.filtered(samples)   // 去掉低频嗡嗡声再算音量
+        let samples = HighPass.filtered(samples)   // Remove low-frequency hum before computing volume
         samples.withUnsafeBufferPointer { p in
             for i in 0..<n {
                 var sum: Float = 0
@@ -85,10 +88,10 @@ struct VoiceActivity {
             }
         }
         self.rms = rms
-        let floor = min(rms.sorted()[n / 10], noiseFloor ?? .infinity)   // 第 10 百分位作为底噪
-        let threshold = max(floor * 3, 0.004)             // 约 -48 dBFS 以上才算有声
+        let floor = min(rms.sorted()[n / 10], noiseFloor ?? .infinity)   // 10th percentile as the noise floor
+        let threshold = max(floor * 3, 0.004)             // Only above about -48 dBFS counts as sound
         var v = rms.map { $0 > threshold }
-        // 前后各延长 ~200ms，避免把字头字尾切掉
+        // Extend ~200ms on each side so word starts and ends aren't cut off
         let hang = 7
         var out = v
         for i in 0..<n where v[i] {
@@ -98,7 +101,7 @@ struct VoiceActivity {
         voiced = v
     }
 
-    /// [start, end) 区间里有声帧的比例
+    /// Fraction of voiced frames in [start, end)
     func voicedFraction(start: Double, end: Double) -> Double {
         guard !voiced.isEmpty else { return 1 }
         let a = max(0, Int(start * sampleRate) / frameSize)
@@ -107,7 +110,7 @@ struct VoiceActivity {
         return Double(voiced[a..<b].filter { $0 }.count) / Double(b - a)
     }
 
-    /// 合并后的有声区间（秒）
+    /// Merged voiced intervals (seconds)
     func intervals() -> [[Double]] {
         var out: [[Double]] = []
         var startIdx: Int? = nil
@@ -121,13 +124,13 @@ struct VoiceActivity {
         return out
     }
 
-    /// 把片段起止吸附到区间内实际有声的范围（Whisper 的句级时间戳常把前后静音也包进去）
+    /// Snap a segment's start and end to the actually voiced part of the interval (Whisper's sentence timestamps often include the silence around it)
     func snap(start: Double, end: Double) -> (Double, Double) {
         guard !voiced.isEmpty else { return (start, end) }
         let a = max(0, Int(start * sampleRate) / frameSize)
         let b = min(voiced.count, Int(end * sampleRate) / frameSize)
         guard b > a, var first = voiced[a..<b].firstIndex(of: true), let last = voiced[a..<b].lastIndex(of: true) else { return (start, end) }
-        // 区间开头那段有声如果是从上一句延续过来的（尾音），跳过它，从下一段有声开始
+        // If the voiced part at the start of the interval carries over from the previous sentence (its tail), skip it and start at the next voiced part
         if first == a, a > 0, voiced[a - 1], let gap = voiced[a..<b].firstIndex(of: false),
            let next = voiced[gap..<b].firstIndex(of: true) {
             first = next
@@ -135,8 +138,8 @@ struct VoiceActivity {
         return (Double(first * frameSize) / sampleRate, Double((last + 1) * frameSize) / sampleRate)
     }
 
-    /// 建议的增益：把说话部分的音量拉到约 -20 dBFS（配合 normalize 里的软限幅压住点击声等尖峰）。
-    /// 麦克风录得偏小时（实测笔记本麦克风常在 -50 dB 左右），Whisper 会把整段判成“无语音”，输出空结果。
+    /// Suggested gain: brings the speech up to about -20 dBFS (with the soft limiter in normalize holding down spikes like clicks).
+    /// When the mic records too quietly (laptop mics are often around -50 dB in tests), Whisper judges the whole thing "no speech" and outputs nothing.
     func suggestedGain() -> Float {
         let speechRMS = zip(rms, voiced).filter { $0.1 }.map { $0.0 }.sorted()
         guard !speechRMS.isEmpty else { return 1 }
@@ -145,13 +148,13 @@ struct VoiceActivity {
         return max(1, min(0.1 / median, 60))
     }
 
-    /// 放大 + 软限幅（tanh）：小信号近似线性放大，尖峰平滑压到 ±1 以内
+    /// Amplify + soft-limit (tanh): small signals are amplified almost linearly, spikes are smoothly squeezed within ±1
     static func normalize(_ samples: [Float], gain: Float) -> [Float] {
         guard gain > 1.05 else { return samples }
         return samples.map { tanhf($0 * gain) }
     }
 
-    /// 只保留有声部分拼接起来（用于语言识别）
+    /// Keep only the voiced parts, joined together (for language detection)
     func voicedSamples(_ samples: [Float], maxSeconds: Double) -> [Float] {
         var out: [Float] = []
         let limit = Int(maxSeconds * sampleRate)
@@ -163,7 +166,7 @@ struct VoiceActivity {
     }
 }
 
-/// 麦克风采样缓冲 → 16kHz 单声道 16 位 PCM（云端实时转写、本地边录边转共用）
+/// Mic sample buffer → 16kHz mono 16-bit PCM (shared by cloud live transcription and local transcribe-while-recording)
 final class PCM16Converter {
     private var converter: AVAudioConverter?
     private let outFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true)!
@@ -192,7 +195,8 @@ final class PCM16Converter {
         return Data(bytes: p, count: Int(outBuf.frameLength) * 2)
     }
 
-    /// 采样缓冲在录制时间轴上的起点（秒）：采样时间戳和 CACurrentMediaTime 是同一个时钟；对不上（差太多）就用收到的时刻
+    /// Start of the sample buffer on the recording timeline (seconds): the sample timestamp and CACurrentMediaTime use the same clock;
+    /// if they don't match (too far apart), use the time it arrived
     static func recordingTime(_ sb: CMSampleBuffer, t0: CFTimeInterval) -> Double {
         let pts = CMSampleBufferGetPresentationTimeStamp(sb).seconds, now = CACurrentMediaTime()
         return (pts.isFinite && abs(pts - now) < 5 ? pts : now) - t0

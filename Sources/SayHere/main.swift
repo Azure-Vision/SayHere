@@ -4,24 +4,25 @@ import ScreenCaptureKit
 import SwiftUI
 import AVFoundation
 
-// 命令行模式：对已有录制目录重跑后处理（调试 / 后处理失败时补救）
-//   SayHere --process <会话目录>
-/// --use-vocabulary：调试命令用命令行调试版自己的词表（vocabulary.debug.enc）。不加时一律用一次性的空词表（见 useScratchVocabulary）
+// Command-line mode: rerun post-processing on an existing recording directory (debugging / recovering when post-processing failed)
+//   SayHere --process <session dir>
+/// --use-vocabulary: debug commands use the command-line debug build's own vocabulary (vocabulary.debug.enc). Without it they always use a throwaway empty vocabulary (see useScratchVocabulary)
 let useDebugVocabulary = CommandLine.arguments.contains("--use-vocabulary")
 let args = CommandLine.arguments.filter { $0 != "--use-vocabulary" }
-/// 调试命令（自检、评测：--learn-check、--cloud-stream、--process……）：不读也不写命令行调试版自己的词表和设置里的学词开关，
-/// 换成一次性的空词表和偏好域，退出时删掉。调试版的词表里留着的词（以前的自检写进去的 ZGLM）会被当成提示发给识别、交给整理，
-/// 评测“不带上下文”时其实带了一个无关的词，临界的例子就翻了。要用它：加 --use-vocabulary
+/// Debug commands (self-checks, evals: --learn-check, --cloud-stream, --process ...) neither read nor write the command-line debug build's own vocabulary
+/// or the word-learning switches in settings; they get a throwaway empty vocabulary and defaults domain, deleted on exit. Words left in the debug
+/// build's vocabulary (the ZGLM an old self-check wrote) were sent to recognition as hints and handed to cleanup, so an eval "without context"
+/// actually carried an unrelated word and borderline examples flipped. To use it anyway: add --use-vocabulary
 func useScratchVocabulary() {
-    Vocabulary.useSettingsForTesting(MemoryDefaults())   // 学词开关这些：只在内存里
+    Vocabulary.useSettingsForTesting(MemoryDefaults())   // Word-learning switches and the like: in memory only
     Vocabulary.useStoreForTesting(.temporary())
     atexit { VocabularyStore.removeTemporaries() }
 }
 if args.count >= 2, args[1].hasPrefix("--"), args[1] != AppInstall.relaunchArgument, args[1] != AppInstall.ejectArgument {
-    VocabularyStore.sweepStaleSelfTests()   // 以前被杀掉的自检留下的
+    VocabularyStore.sweepStaleSelfTests()   // Left behind by self-checks that were killed earlier
     if !useDebugVocabulary { useScratchVocabulary() }
 }
-// 调试命令、自检：输出按行写出（被杀掉时日志里能看到停在哪一步；写进文件时默认是攒满一块才写）
+// Debug commands, self-checks: line-buffered output (when killed, the log shows which step it stopped at; writing to a file buffers a whole block by default)
 if args.count >= 2, args[1].hasPrefix("--") { setvbuf(stdout, nil, _IOLBF, 0) }
 if args.count >= 3, args[1] == "--process" {
     let dir = URL(fileURLWithPath: args[2])
@@ -33,7 +34,7 @@ if args.count >= 3, args[1] == "--process" {
         let sem = DispatchSemaphore(value: 0)
         Task {
             do {
-                // --reuse：沿用目录里已有的 transcript.json（只重新生成截图和时间线，调试筛选、分段用）
+                // --reuse: keep the transcript.json already in the directory (only regenerate screenshots and the timeline; for debugging filtering and segmenting)
                 let reuse = args.contains("--reuse")
                     ? try? JSONDecoder().decode(TranscriptOutput.self, from: Data(contentsOf: dir.appendingPathComponent("transcript.json"))) : nil
                 let md = try await PostProcessor.run(dir: dir, events: events, meta: meta, reuse: reuse) { print("…", $0) }
@@ -51,14 +52,14 @@ if args.count >= 3, args[1] == "--process" {
     }
 }
 
-// 调试：把某次录制的结果按 App 的方式放进剪贴板（纯文本 + 带图片的 HTML / RTFD）
-//   SayHere --copy <会话目录>
+// Debug: put one recording's result on the clipboard the way the app does (plain text + HTML / RTFD with images)
+//   SayHere --copy <session dir>
 if args.count >= 3, args[1] == "--copy" {
     let md = URL(fileURLWithPath: args[2]).appendingPathComponent("session.md")
     guard let text = try? String(contentsOf: md, encoding: .utf8) else { print("读不到", md.path); exit(1) }
-    // 和 App 一样跑 NSApplication 事件循环：文字是“粘贴时才提供”的，Slack 的 ⌘V 监听也要靠它收到事件。
-    // 剪贴板被别的内容替换或 2 小时后退出（退出后剪贴板里只剩已经被读过的那份）。
-    // --press <秒>：过几秒替你按一次 ⌘V（当作用户自己按的，测“按一次自动贴完”；要用 open -a 启动才有辅助功能权限）
+    // Run the NSApplication event loop like the app: the text is provided lazily at paste time, and Slack's ⌘V monitor needs it to get events too.
+    // Quits when the clipboard is replaced by other content or after 2 hours (after quitting, only the representations already read stay on the clipboard).
+    // --press <seconds>: press ⌘V for you once after that many seconds (counts as the user's own press, tests "one press pastes everything"; launch with open -a to have Accessibility permission)
     let app = NSApplication.shared
     app.setActivationPolicy(.prohibited)
     let press = args.firstIndex(of: "--press").flatMap { $0 + 1 < args.count ? Double(args[$0 + 1]) : nil }
@@ -75,9 +76,9 @@ if args.count >= 3, args[1] == "--copy" {
     app.run()
 }
 
-// 调试：放进剪贴板，等几秒（把光标放到目标 App 的输入框里）后像录完一样自动粘贴，30 秒后退出。
-// 要用辅助功能权限按 ⌘V：用 open -g -n -a "/Applications/Say Here.app" --args --paste-test <会话目录> [秒数] 启动
-//   SayHere --paste-test <会话目录> [等几秒，默认 3]
+// Debug: put it on the clipboard, wait a few seconds (put the cursor in the target app's input field), then paste automatically as after a recording; quit after 30 seconds.
+// Pressing ⌘V needs Accessibility permission: launch with open -g -n -a "/Applications/Say Here.app" --args --paste-test <session dir> [seconds]
+//   SayHere --paste-test <session dir> [seconds to wait, default 3]
 if args.count >= 3, args[1] == "--paste-test" {
     let md = URL(fileURLWithPath: args[2]).appendingPathComponent("session.md")
     guard let text = try? String(contentsOf: md, encoding: .utf8) else { print("读不到", md.path); exit(1) }
@@ -87,7 +88,7 @@ if args.count >= 3, args[1] == "--paste-test" {
     Task { @MainActor in
         await Clipboard.copy(session: text, dir: md.deletingLastPathComponent())
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            // 锁屏了就不按 ⌘V（测试时 Mac 自动锁屏，⌘V 贴进了登录框）
+            // Don't press ⌘V when the screen is locked (during testing the Mac auto-locked and ⌘V pasted into the login field)
             let session = CGSessionCopyCurrentDictionary() as? [String: Any]
             if session?["CGSSessionScreenIsLocked"] as? Bool == true { print("屏幕锁着，不粘贴"); exit(2) }
             PasteController.shared.autoPaste()
@@ -97,12 +98,14 @@ if args.count >= 3, args[1] == "--paste-test" {
     app.run()
 }
 
-// 调试：测“录制时就截图、OCR”省了多少时间。真的录 N 秒屏幕，按时间造几次点击 / 划选 / 滚动（不碰鼠标），
-// 录完分别用录制时截好的图和老办法（从录屏里取图再 OCR）各处理一遍，把耗时写进日志文件。
-// 要用屏幕录制权限：open -g -n -a "/Applications/Say Here.app" --args --live-test <日志文件> [秒数，默认 12]
-// 量：按下快捷键（这里是程序开始录）到录屏开始、到第一段麦克风采样隔了多久；读屏（ScreenContextRead）同时在后台跑和不跑各几次。
-// 要已经给了麦克风和录屏权限（没给就不量，不弹授权框）；录下的临时文件量完就删
-//   SayHere --audio-start-check [每种几次，默认 4]
+// Debug: measure how much time "screenshot and OCR during recording" saves. Really records N seconds of screen and fakes a few clicks / selections /
+// scrolls on a schedule (without touching the mouse); afterwards processes it once with the shots taken during recording and once the old way (frames from
+// the screen video, then OCR), and writes the timings to a log file.
+// Needs Screen Recording permission: open -g -n -a "/Applications/Say Here.app" --args --live-test <log file> [seconds, default 12]
+// Measures: time from pressing the shortcut (here: the program starting to record) to the screen recording starting and to the first microphone samples;
+// with the screen read (ScreenContextRead) running in the background and without it, a few times each.
+// Needs Microphone and Screen Recording permission already granted (otherwise it doesn't measure and shows no prompt); temp files are deleted afterwards
+//   SayHere --audio-start-check [runs per variant, default 4]
 if args.count >= 2, args[1] == "--audio-start-check" {
     let n = args.count >= 3 ? Int(args[2]) ?? 4 : 4
     guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized, CGPreflightScreenCaptureAccess() else {
@@ -119,7 +122,7 @@ if args.count >= 2, args[1] == "--audio-start-check" {
                 let read = withRead ? ScreenContextRead.start(front: NSWorkspace.shared.frontmostApplication) : nil
                 let rec = ScreenRecorder()
                 do { try await rec.start(to: dir.appendingPathComponent("rec.mp4")) } catch { print("开始失败：", error.localizedDescription); continue }
-                // 和 App 一样：开始之后才接上给云端转写的那一路，看接上之前有没有已经录到、却没送出去的声音
+                // Like the app: the cloud-transcription feed is attached only after starting; check for audio already recorded before that but never sent
                 let hooked = CACurrentMediaTime()
                 let lockFirst = NSLock(); var firstFed: CFTimeInterval?
                 rec.onAudio = { _ in lockFirst.withLock { if firstFed == nil { firstFed = CACurrentMediaTime() } } }
@@ -156,23 +159,25 @@ if args.count >= 3, args[1] == "--live-test" {
             try await rec.start(to: Storage.videoURL(in: dir))
             let live = LiveShots()
             var events: [InputEvent] = []
-            // 造的事件：t 秒时发生，到时才加进列表（和真实的一样，点击在松手时才记下、拖拽松手时；滚动不再录）
+            // Fake events: happen at t seconds and are added to the list only then (like the real ones, a point is recorded when the wiggle stops, a drag on release; clicks and scrolls are no longer recorded)
             let plan: [(Double, InputEvent)] = {
-                var c1 = InputEvent(kind: .click, t: 1.0, x: 0.3, y: 0.3, button: "left", clickCount: 1)
-                c1.app = "Test"
+                func point(_ t: Double, _ x: Double, _ y: Double) -> InputEvent {
+                    var e = InputEvent(kind: .point, t: t, x: x, y: y); e.endT = t + 0.6
+                    e.path = [[t, x - 0.02, y], [t + 0.3, x + 0.02, y], [t + 0.6, x, y]]
+                    return e
+                }
+                var p1 = point(1.0, 0.3, 0.3)
+                p1.app = "Test"
                 var d = InputEvent(kind: .drag, t: 2.0, x: 0.2, y: 0.4, button: "left"); d.endT = 2.8; d.endX = 0.5; d.endY = 0.4
                 d.path = [[2.0, 0.2, 0.4], [2.8, 0.5, 0.4]]
-                let c2 = InputEvent(kind: .click, t: 4.0, x: 0.6, y: 0.5, button: "left", clickCount: 1)
-                let c3 = InputEvent(kind: .click, t: 8.0, x: 0.4, y: 0.6, button: "left", clickCount: 1)
-                let c4 = InputEvent(kind: .click, t: seconds - 1.5, x: 0.7, y: 0.3, button: "left", clickCount: 1)
-                return [(1.1, c1), (2.8, d), (4.1, c2), (8.1, c3), (seconds - 1.4, c4)]
+                let p2 = point(4.0, 0.6, 0.5), p3 = point(8.0, 0.4, 0.6), p4 = point(seconds - 1.5, 0.7, 0.3)
+                return [(1.6, p1), (2.8, d), (4.6, p2), (8.6, p3), (seconds - 0.9, p4)]
             }()
             var next = 0
             let start = CACurrentMediaTime()
             while CACurrentMediaTime() - start < seconds {
                 let now = CACurrentMediaTime() - rec.t0
                 while next < plan.count, now >= plan[next].0 {
-                    if plan[next].1.kind == .click { live.press(at: plan[next].1.t, frame: rec.currentFrame()) }
                     events.append(plan[next].1); next += 1
                 }
                 live.poll(events: events, now: now) { rec.currentFrame() }
@@ -199,8 +204,8 @@ if args.count >= 3, args[1] == "--live-test" {
     app.run()
 }
 
-// 调试：预览粘到聊天软件 / ChatGPT 的文字和附件
-//   SayHere --preview <会话目录>
+// Debug: preview the text and attachments pasted into chat apps / ChatGPT
+//   SayHere --preview <session dir>
 if args.count >= 3, args[1] == "--preview" {
     let md = URL(fileURLWithPath: args[2]).appendingPathComponent("session.md")
     guard let text = try? String(contentsOf: md, encoding: .utf8) else { print("读不到", md.path); exit(1) }
@@ -223,8 +228,8 @@ if args.count >= 3, args[1] == "--preview" {
     exit(0)
 }
 
-// 调试：直接转写一个音频文件
-//   SayHere --transcribe <音频文件>
+// Debug: transcribe an audio file directly
+//   SayHere --transcribe <audio file>
 if args.count >= 3, args[1] == "--transcribe" {
     let sem = DispatchSemaphore(value: 0)
     Task {
@@ -241,24 +246,24 @@ if args.count >= 3, args[1] == "--transcribe" {
     exit(0)
 }
 
-// 调试：检查辅助功能读取（需以 App 身份运行才能用到它的授权）：
+// Debug: check Accessibility reads (must run as the app to use its permission):
 //   open -W --stdout /tmp/ax.txt -a "/Applications/Say Here.app" --args --ax-probe
-//   可选参数 x y（全局坐标，可多组）；不给时用当前光标位置
-// 调试：在某个 App 的最前面窗口里按网格取点，列出命中的各种界面元素（看某个 App 的元素都叫什么、哪些是容器）
-//   open -W -n --stdout /tmp/scan.txt -a "/Applications/Say Here.app" --args --ax-scan <App 名> [步长，默认 20]
+//   optional x y arguments (global coordinates, several pairs allowed); without them uses the current cursor position
+// Debug: sample points on a grid in an app's frontmost window and list the UI elements hit (to see what an app's elements are called and which are containers)
+//   open -W -n --stdout /tmp/scan.txt -a "/Applications/Say Here.app" --args --ax-scan <app name> [step, default 20]
 if args.count >= 3, args[1] == "--ax-scan" {
-    let name = args[2], step = max(4, args.count >= 4 ? CGFloat(Double(args[3]) ?? 20) : 20)   // 步长太小（0、负数）会扫不完
+    let name = args[2], step = max(4, args.count >= 4 ? CGFloat(Double(args[3]) ?? 20) : 20)   // A step that's too small (0, negative) would never finish scanning
     print("trusted:", AX.isTrusted)
     let list = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
     guard let info = list.first(where: { ($0[kCGWindowOwnerName as String] as? String) == name && ($0[kCGWindowLayer as String] as? Int) == 0 }),
           let pid = info[kCGWindowOwnerPID as String] as? pid_t,
           let b = info[kCGWindowBounds as String] as? [String: CGFloat] else { print("没找到窗口：", name); exit(1) }
     let turnedOn = AX.enableWebAccessibility(pid: pid, allowEUI: true)
-    Thread.sleep(forTimeInterval: turnedOn == AX.enhancedUserInterface ? 3 : 1.5)   // 用 AXEnhancedUserInterface 打开的（新版 ChatGPT）要 2~3 秒
+    Thread.sleep(forTimeInterval: turnedOn == AX.enhancedUserInterface ? 3 : 1.5)   // Turned on via AXEnhancedUserInterface (new ChatGPT): takes 2-3 seconds
     let r = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
     print("window:", r)
     for l in AX.debugScan(r, step: step) { print(l) }
-    // 是这里打开的就关回去（开着时 VS Code 会以为有读屏软件，弹提示、切到读屏优化模式）
+    // If we turned it on, turn it back off (while on, VS Code thinks a screen reader is running, shows a prompt and switches to screen-reader-optimized mode)
     if let turnedOn { AX.restoreWebAccessibility(pid: pid, attribute: turnedOn) }
     exit(0)
 }
@@ -271,9 +276,9 @@ if args.count >= 2, args[1] == "--ax-probe" {
     print("trusted:", AX.isTrusted)
     var turnedOn: [pid_t: String] = [:]
     for p in points {
-        // 打开光标下 App 的网页辅助功能树（Electron / Chrome）；同一个 App 只等一次
+        // Turn on the web accessibility tree of the app under the cursor (Electron / Chrome); wait only once per app
         if let w = Windows.topmost(at: p) {
-            if let attr = AX.enableWebAccessibility(pid: w.pid, allowEUI: true) {   // 刚打开时 0.8 秒有时还读不到；AXEnhancedUserInterface（新版 ChatGPT）要 2~3 秒
+            if let attr = AX.enableWebAccessibility(pid: w.pid, allowEUI: true) {   // Right after turning it on, 0.8 seconds is sometimes not enough to read it; AXEnhancedUserInterface (new ChatGPT) takes 2-3 seconds
                 turnedOn[w.pid] = attr; Thread.sleep(forTimeInterval: attr == AX.enhancedUserInterface ? 3 : 1.5)
             }
             print("at", p, "app:", w.app ?? "?")
@@ -282,12 +287,12 @@ if args.count >= 2, args[1] == "--ax-probe" {
         print("  pointing:", AX.describeElement(at: p, nearText: 60) ?? "nil")
         print("  selected:", AX.selectedText(at: p).map { "\"\($0.prefix(200))\"" } ?? "nil")
     }
-    // 是这里打开的就关回去（开着时 VS Code 会以为有读屏软件，弹提示、切到读屏优化模式）
+    // If we turned it on, turn it back off (while on, VS Code thinks a screen reader is running, shows a prompt and switches to screen-reader-optimized mode)
     for (pid, attr) in turnedOn { AX.restoreWebAccessibility(pid: pid, attribute: attr) }
     exit(0)
 }
 
-// 调试：三个快捷键和几个常见组合可能跟谁冲突
+// Debug: what the three shortcuts and a few common combinations might conflict with
 //   open -W -n --stdout /tmp/c.txt -a "/Applications/Say Here.app" --args --shortcut-conflicts
 if args.count >= 2, args[1] == "--shortcut-conflicts" {
     func mk(_ f: NSEvent.ModifierFlags, _ k: Int) -> Shortcut { Shortcut(modifiers: f.rawValue, keyCode: UInt16(k)) }
@@ -300,7 +305,7 @@ if args.count >= 2, args[1] == "--shortcut-conflicts" {
     exit(0)
 }
 
-// 调试：把顶栏菜单弹出来截成图（看排版、缩进；会在屏幕上闪一下）
+// Debug: pop up the menu bar menu and capture it as an image (to check layout, indentation; flashes on screen briefly)
 //   open -W -n -a "/Applications/Say Here.app" --args --menu-preview /tmp/menu.png
 if args.count >= 3, args[1] == "--menu-preview" {
     let out = args[2]
@@ -325,23 +330,23 @@ if args.count >= 3, args[1] == "--menu-preview" {
     exit(0)
 }
 
-// 调试：某个 App 当前的输入焦点（不需要它在最前面）
+// Debug: an app's current input focus (it doesn't need to be frontmost)
 //   open -W --stdout /tmp/f.txt -a "/Applications/Say Here.app" --args --focus-probe com.tencent.xinWeChat
 if args.count >= 3, args[1] == "--focus-probe" {
     print("trusted:", AX.isTrusted)
     for app in NSWorkspace.shared.runningApplications where app.bundleIdentifier == args[2] {
         print("pid", app.processIdentifier, app.localizedName ?? "")
         let el = AXUIElementCreateApplication(app.processIdentifier)
-        var turnedOn: [String] = []   // 只关回我们打开的，原来就开着的（比如 App 录制时开的）不动
-        for attr in args.dropFirst(3) {   // 可选：先打开这些开关再读，例如 AXManualAccessibility AXEnhancedUserInterface
+        var turnedOn: [String] = []   // Only turn off the ones we turned on; leave those that were already on (e.g. turned on by the app while recording)
+        for attr in args.dropFirst(3) {   // Optional: turn these switches on before reading, e.g. AXManualAccessibility AXEnhancedUserInterface
             var v: CFTypeRef?
             let wasOn = AXUIElementCopyAttributeValue(el, attr as CFString, &v) == .success && (v as? Bool) == true
             let r = AXUIElementSetAttributeValue(el, attr as CFString, kCFBooleanTrue)
             print("set", attr, r.rawValue)
-            // 不看返回值：AXEnhancedUserInterface 在新版 ChatGPT 上报错 -25208 却已经打开了。原本关着的都关回去（本来没打开的，设成 false 也没影响）
+            // Ignore the return value: AXEnhancedUserInterface reports -25208 on new ChatGPT yet is turned on. Turn back off everything that was off (setting false on one that never turned on does no harm)
             if !wasOn { turnedOn.append(attr) }
         }
-        if args.count > 3 { Thread.sleep(forTimeInterval: args.contains(AX.enhancedUserInterface) ? 3 : 1.5) }   // AXEnhancedUserInterface（新版 ChatGPT）要 2~3 秒
+        if args.count > 3 { Thread.sleep(forTimeInterval: args.contains(AX.enhancedUserInterface) ? 3 : 1.5) }   // AXEnhancedUserInterface (new ChatGPT) takes 2-3 seconds
         print(AX.describeFocus(pid: app.processIdentifier))
         if ProcessInfo.processInfo.environment["SAYHERE_INPUTS"] != nil { print(AX.describeInputs(pid: app.processIdentifier)) }
         for attr in turnedOn { AXUIElementSetAttributeValue(el, attr as CFString, kCFBooleanFalse) }
@@ -349,19 +354,19 @@ if args.count >= 3, args[1] == "--focus-probe" {
     exit(0)
 }
 
-// 调试：读 ChatGPT 当前是 Chat 还是 Work 模式（需以 App 身份运行）。每次打印两行：
-//   app：和 App 粘贴时一样的上限（0.15 秒、300 个元素）读到的；full：不限（5 秒、5000 个）读到的——两行不一样，就是上限不够。
-//   每行有结论（work=work/chat/nil）、依据（reason，见 AX.ChatGPTModeRead）、输入框的提示文字、焦点角色、往上找了几层、
-//   看了几个元素、跳过几个（列表、对话消息）、放到最后的侧边栏几个、看到的说明模式的控件、用时
-//   open -W --stdout /tmp/m.txt -a "/Applications/Say Here.app" --args --chatgpt-mode [--repeat 秒数] [--dump]
-//   --repeat：每秒读一次，读这么多秒（边切模式、边打字边看）
+// Debug: read whether ChatGPT is in Chat or Work mode (must run as the app). Prints two lines each time:
+//   app: what's read with the same limits as the app uses when pasting (0.15 seconds, 300 elements); full: no limits (5 seconds, 5000). If the two differ, the limits are too low.
+//   Each line has the verdict (work=work/chat/nil), the reason (reason, see AX.ChatGPTModeRead), the input field's placeholder, the focus role, how many levels up it searched,
+//   how many elements it looked at, how many it skipped (lists, conversation messages), how many sidebars it put last, the mode-indicating controls it saw, the time taken
+//   open -W --stdout /tmp/m.txt -a "/Applications/Say Here.app" --args --chatgpt-mode [--repeat seconds] [--dump]
+//   --repeat: read once a second for that many seconds (switch modes, type, and watch)
 if args.count >= 2, args[1] == "--chatgpt-mode" {
     let repeats = args.firstIndex(of: "--repeat").flatMap { $0 + 1 < args.count ? Int(args[$0 + 1]) : nil } ?? 1
     for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular && Clipboard.chatGPTApps.contains(app.bundleIdentifier ?? "") {
         let pid = app.processIdentifier
         let switches = AX.webSwitches(pid: pid)
         print(app.bundleIdentifier ?? "", "pid", pid, "manual:", switches.manual.map { "\($0)" } ?? "-", "EUI:", switches.eui.map { "\($0)" } ?? "-")
-        // 是这里打开的：等树建好再读，读完关回去（以前开了不关）
+        // If we turned it on here: wait for the tree to be built before reading, turn it back off after (it used to be left on)
         let turnedOn = AX.enableWebAccessibility(pid: pid, allowEUI: true)
         if let turnedOn { print("turned on", turnedOn, "— waiting 3 s"); Thread.sleep(forTimeInterval: 3) }
         if args.contains("--dump") { AX.debugFocused(pid: pid) }
@@ -376,9 +381,9 @@ if args.count >= 2, args[1] == "--chatgpt-mode" {
     exit(0)
 }
 
-// 调试：走 App 自己的路径（WebAXSession）打开某个 App 的网页辅助功能树，看它自己的输入焦点多久后能被认成输入框
-// （不用它在最前面），然后关回去；开、关两轮（关掉后再开也要能打开）。最后打印两个开关的值，应该都回到原样
-//   SayHere --webax-check com.openai.codex   （要辅助功能权限：用有权限的终端直接跑，或者用装好的 App 跑）
+// Debug: open an app's web accessibility tree through the app's own path (WebAXSession) and see how long until its own input focus is recognized as an input field
+// (it doesn't need to be frontmost), then turn it back off; two rounds of on/off (it must open again after being turned off). Finally prints both switches' values, which should both be back as they were
+//   SayHere --webax-check com.openai.codex   (needs Accessibility permission: run it directly from a terminal that has it, or with the installed app)
 if args.count >= 3, args[1] == "--webax-check" {
     print("trusted:", AX.isTrusted)
     for app in NSWorkspace.shared.runningApplications where app.bundleIdentifier == args[2] {
@@ -387,9 +392,9 @@ if args.count >= 3, args[1] == "--webax-check" {
         print("before:", AX.webAXReport(pid: pid, bundleID: bundleID).line)
         for round in 1...2 {
             let t0 = Date()
-            WebAXSession.shared.enable(pid, allowEUI: true)   // 当它是粘贴目标（光标在它的输入框里时）
+            WebAXSession.shared.enable(pid, allowEUI: true)   // Treat it as the paste target (as when the cursor is in its input field)
             var last = "", found: TimeInterval?
-            // 和录完时等输入框用同一个循环；这里一直看到预热期结束（窗口有好几个时，各个窗口的内容先后出来）
+            // Same loop as waiting for the input field after a recording; here it watches until the warm-up ends (with several windows, their contents appear one after another)
             _ = WebAXSession.shared.waitWhileWarming(pid, timeout: 5) {
                 let r = AX.webAXReport(pid: pid, bundleID: bundleID)
                 if r.line != last { print(String(format: "  [%d] %.1fs", round, Date().timeIntervalSince(t0)), r.line); last = r.line }
@@ -409,8 +414,8 @@ if args.count >= 3, args[1] == "--webax-check" {
     exit(0)
 }
 
-// 调试：过几秒后看此刻的输入焦点——最前面的 App、焦点元素的类型、能不能改、算不算输入框（自动粘贴就按这个判断）
-//   open -g -n -a "/Applications/Say Here.app" --args --focus-check [秒数，默认 3]   （要辅助功能权限，所以用装好的 App 跑；结果写到 /tmp/sayhere-focus.txt）
+// Debug: after a few seconds, look at the input focus at that moment: the frontmost app, the focused element's type, whether it's editable, whether it counts as an input field (auto-paste decides by this)
+//   open -g -n -a "/Applications/Say Here.app" --args --focus-check [seconds, default 3]   (needs Accessibility permission, so run it with the installed app; results go to /tmp/sayhere-focus.txt)
 if args.count >= 2, args[1] == "--focus-check" {
     let delay = args.count >= 3 ? Double(args[2]) ?? 3 : 3
     Thread.sleep(forTimeInterval: delay)
@@ -423,11 +428,11 @@ if args.count >= 2, args[1] == "--focus-check" {
     exit(0)
 }
 
-// 调试：把一次录制按某个 App 会拿到的样子放进系统剪贴板，然后退出（不按任何键、不碰那个 App）——自己去真 App 里按 ⌘V 看图文混排贴得怎么样。
-// 放进去的格式和真的粘贴时一样（HTML / RTFD / 纯文本 / 飞书的格式），只是全部现成写好（真的粘贴时是被读时才给）。
-// 两步粘贴的 App（Slack 等）、逐段粘贴的（Notion）、认不出的网页：剪贴板里只有第一步，后面几步打印出来
-//   SayHere --paste-preview <会话目录> [bundle id，默认此刻最前面的 App] [焦点标记：浏览器里的域名 / doc.local / ide-chat.local / chatgpt-work.local]
-//   加 --dry-run：只打印，不动系统剪贴板
+// Debug: put one recording on the system clipboard the way a given app would get it, then quit (presses no keys, doesn't touch that app), so you can press ⌘V in the real app and see how the mixed text and images paste.
+// The formats are the same as for a real paste (HTML / RTFD / plain text / Feishu's format), only all written up front (a real paste provides them when read).
+// Two-step paste apps (Slack etc.), piecewise paste (Notion), unrecognized web pages: only the first step is on the clipboard, the later steps are printed
+//   SayHere --paste-preview <session dir> [bundle id, default the frontmost app now] [focus tag: a domain in a browser / doc.local / ide-chat.local / chatgpt-work.local]
+//   add --dry-run: only print, don't touch the system clipboard
 if args.count >= 3, args[1] == "--paste-preview" {
     let dry = args.contains("--dry-run")
     let args = args.filter { $0 != "--dry-run" }
@@ -441,14 +446,14 @@ if args.count >= 3, args[1] == "--paste-preview" {
     Task { box.c = await Clipboard.contents(session: md, dir: dir); sem.signal() }
     sem.wait()
     guard let c = box.c else { exit(1) }
-    // 先放进私有剪贴板（粘贴时才提供），按格式读出来，再原样写进系统剪贴板（退出后还在）
+    // Put it on a private pasteboard first (provided lazily at paste time), read it back per type, then write it to the system clipboard as is (stays after quitting)
     let scratch = NSPasteboard(name: NSPasteboard.Name("sayhere.preview." + UUID().uuidString))
     let pc = PasteController()
     pc.pasteboard = scratch
     pc.previewLoad(agentText: c.agentText, larkData: c.lark, targets: c.targets, rich: c.rich, front: front, focusKey: key)
     let item = NSPasteboardItem()
     var formats: [String] = []
-    // 只要 UTI 形式的（“NSStringPboardType”这类旧名字是同一份内容的别名，系统自己会对上）
+    // Only UTI-style types (old names like "NSStringPboardType" are aliases of the same content; the system maps them itself)
     for t in scratch.types ?? [] where t != PasteController.transientType && t.rawValue.contains(".") {
         guard let d = scratch.data(forType: t) else { continue }
         item.setData(d, forType: t)
@@ -477,10 +482,10 @@ if args.count >= 3, args[1] == "--paste-preview" {
     exit(0)
 }
 
-// 调试：每半秒打一行——最前面的 App、谁开着“安全输入”（front / other / none）、此刻的焦点判断。
-// 看微信这种界面什么都不暴露的 App：点输入框、点聊天记录时安全输入开不开（开关跟着焦点走的话，就能分出光标在不在输入框里，见 FocusDecision.secureInput）。
-// 只读，不点、不按任何键
-//   open -W --stdout /tmp/s.txt -a "/Applications/Say Here Test.app" --args --secure-input-watch [秒数，默认 20]
+// Debug: print a line every half second: the frontmost app, who has Secure Input on (front / other / none), the focus verdict at that moment.
+// For apps like WeChat whose UI exposes nothing: does Secure Input turn on when you click the input field vs. the chat history (if the switch follows focus, it tells whether the cursor is in the input field, see FocusDecision.secureInput).
+// Read-only: clicks nothing, presses no keys
+//   open -W --stdout /tmp/s.txt -a "/Applications/Say Here Test.app" --args --secure-input-watch [seconds, default 20]
 if args.count >= 2, args[1] == "--secure-input-watch" {
     let seconds = args.count >= 3 ? Double(args[2]) ?? 20 : 20
     let until = Date().addingTimeInterval(seconds)
@@ -491,48 +496,48 @@ if args.count >= 2, args[1] == "--secure-input-watch" {
                   "secure_input:", InputFocus.secureInputHolder(front: front.processIdentifier), "focus:", p.state.rawValue, p.reason)
             fflush(stdout)
         }
-        RunLoop.current.run(until: Date().addingTimeInterval(0.5))   // 让最前面的 App 跟着更新（Thread.sleep 读到的一直是开始时那个）
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))   // Let the frontmost app update (with Thread.sleep it always reads the one from the start)
     }
     exit(0)
 }
 
-// 自检：录完判断光标在不在输入框（在 / 肯定不在 / 看不出来）——假的焦点元素进去、判断出来；看不出来时哪些 App 不闭眼粘贴；认 ChatGPT 桌面版。
-// 不碰任何 App。全对退出码 0
+// Self-check: deciding after a recording whether the cursor is in an input field (yes / definitely not / can't tell): fake focused elements in, verdicts out; which apps
+// don't get a blind paste when it can't tell; recognizing the ChatGPT desktop app. Touches no app. Exit code 0 when all pass
 //   SayHere --focus-decision-check
 if args.count >= 2, args[1] == "--focus-decision-check" {
     exit(InputFocus.selfCheck() ? 0 : 1)
 }
 
-// 自检：光标下算哪个窗口（提示层、胶囊这些浮在上面的不算，Say Here 自己的主窗口、设置照算），命中了我们自己的元素算不算。
-// 假的窗口列表，不碰任何 App。全对退出码 0
+// Self-check: which window counts as under the cursor (floating layers like the hint layer and the pill don't count; Say Here's own main window and settings do), and whether hitting our own element counts.
+// Fake window list, touches no app. Exit code 0 when all pass
 //   SayHere --window-check
 if args.count >= 2, args[1] == "--window-check" {
     exit(Windows.selfCheck() ? 0 : 1)
 }
 
-// 自检：粘贴前读到的光标前后的字（零宽字符不算、只显示提示文字的输入框算空的）和前后补什么（PasteController.affix）。
-// 用写好的输入框内容，不碰任何 App。全对退出码 0
+// Self-check: the text read before and after the cursor before pasting (zero-width characters don't count; an input field showing only its placeholder counts as empty) and what to add on either side (PasteController.affix).
+// Uses prewritten input field contents, touches no app. Exit code 0 when all pass
 //   SayHere --paste-context-check
 if args.count >= 2, args[1] == "--paste-context-check" {
     exit(PasteController.contextSelfCheck() ? 0 : 1)
 }
 
-// 自检：贴完核对怎么下结论（输入框没变、剪贴板却被读走 = 没贴进去）、按 ⌘V 前要等哪些修饰键松开、剪贴板被换掉时重新放、
-// 结论补进 .diag.json。用写好的输入框内容和私有剪贴板，不碰任何 App、不按任何键。全对退出码 0
+// Self-check: how the after-paste check reaches a verdict (input field unchanged but the clipboard was read = not pasted), which modifier keys to wait for before pressing ⌘V,
+// putting it back when the clipboard was replaced, the verdict added to .diag.json. Uses prewritten input field contents and a private pasteboard; touches no app, presses no keys. Exit code 0 when all pass
 //   SayHere --paste-verify-check
 if args.count >= 2, args[1] == "--paste-verify-check" {
     exit(PasteCheck.selfCheck() ? 0 : 1)
 }
 
-// 自检：认不出的网页（Clipboard.webTargetName）——各种 App、网址挑中哪个版本，网页版的文字里没有本机路径、截图按顺序一张一张贴，
-// 截图贴进去没有怎么判断。不碰任何 App。给一个会话目录时另外打印它贴进网页的前后对比（给 Agent 的原文 / 认不出的网页拿到的文字和几步）。全对退出码 0
-//   SayHere --web-paste-check [会话目录]
+// Self-check: unrecognized web pages (Clipboard.webTargetName): which version various apps and URLs pick, no local paths in the web version's text, screenshots pasted one by one in order,
+// how to tell the screenshots didn't paste. Touches no app. Given a session dir, also prints a before/after of what it pastes into a web page (the original for agents / the text and steps an unrecognized page gets). Exit code 0 when all pass
+//   SayHere --web-paste-check [session dir]
 if args.count >= 2, args[1] == "--web-paste-check" {
     exit(Clipboard.webSelfCheck(sessionDir: args.count >= 3 ? URL(fileURLWithPath: (args[2] as NSString).expandingTildeInPath) : nil) ? 0 : 1)
 }
 
-// 自检：混淆的规则表（Obf.swift）都能解回合法内容、条数对。不在二进制里留明文：只核对条数和“可打印、非空”。
-// 加 --dump 额外把解出来的内容打到 stdout（不是字符串字面量，不进二进制），开发时人工核对。全对退出码 0
+// Self-check: the obfuscated rule tables (Obf.swift) all decode to valid content with the right counts. No plaintext left in the binary: only checks counts and "printable, non-empty".
+// Add --dump to also print the decoded content to stdout (not string literals, so not in the binary) for checking by hand during development. Exit code 0 when all pass
 //   SayHere --obf-check [--dump]
 if args.count >= 2, args[1] == "--obf-check" {
     let dump = args.contains("--dump")
@@ -571,8 +576,8 @@ if args.count >= 2, args[1] == "--obf-check" {
     exit(failed ? 1 : 0)
 }
 
-// 自检：套餐模拟的管理员门禁（见 Features.planSimulator、Account.isAdmin）。is_admin 能从 /me 的 JSON 解出来、
-// 缺省当不是管理员；非测试版只有 adminUnlocked 开着才有模拟（防止普通账户关掉用量上报）。不碰网络、不改账户状态。全对退出码 0
+// Self-check: the admin gate on the plan simulator (see Features.planSimulator, Account.isAdmin). is_admin decodes from the /me JSON and
+// defaults to not admin; non-test builds only get the simulator when adminUnlocked is on (so regular accounts can't turn off usage reporting). No network, doesn't change account state. Exit code 0 when all pass
 //   SayHere --admin-gate-check
 if args.count >= 2, args[1] == "--admin-gate-check" {
     var ok = true
@@ -591,13 +596,13 @@ if args.count >= 2, args[1] == "--admin-gate-check" {
     exit(ok ? 0 : 1)
 }
 
-// 调试：这台 Mac 上正在运行的 App（普通 App，不含后台进程和 Say Here 自己），录完时会被判成哪一种。每个 App：
-// 1. 它自己的输入焦点（不用它在最前面；Chromium 的 App 不在前台时常常不报焦点）；
-// 2. 走 App 自己的路径（WebAXSession）打开网页辅助功能树（两个开关，安全的才开），等预热期过去，再看焦点、在窗口里找能被认成输入框的元素
-//    ——找得到的，光标在它的输入框里时就认得出来；找不到、界面又读不到的（微信、QQ），光标在输入框里也会落到“看不出来”，按闭眼粘贴的规则处理；
-// 3. 把打开的开关全部关回去，核对两个开关都回到了原样。
-// 不启动、不退出、不切换任何 App，不打字、不粘贴。可以只查几个：SayHere --input-survey com.openai.codex com.tencent.xinWeChat
-//   SayHere --input-survey   （要辅助功能权限：用有权限的终端直接跑）
+// Debug: the apps running on this Mac (regular apps, not background processes or Say Here itself) and which kind each would be judged as after a recording. For each app:
+// 1. its own input focus (it doesn't need to be frontmost; Chromium apps often don't report focus when not in front);
+// 2. open the web accessibility tree through the app's own path (WebAXSession) (two switches, only the safe ones), wait out the warm-up, then look at the focus again and search the window for elements recognizable as input fields
+//    — where found, a cursor in its input field will be recognized; where none is found and the UI can't be read (WeChat, QQ), a cursor in the input field still ends up as "can't tell" and follows the blind-paste rules;
+// 3. turn every switch we turned on back off and check that both switches are back as they were.
+// Launches, quits and switches no apps; types nothing, pastes nothing. You can check just a few: SayHere --input-survey com.openai.codex com.tencent.xinWeChat
+//   SayHere --input-survey   (needs Accessibility permission: run it directly from a terminal that has it)
 if args.count >= 2, args[1] == "--input-survey" {
     print("trusted:", AX.isTrusted)
     let only = Set(args.dropFirst(2))
@@ -610,10 +615,10 @@ if args.count >= 2, args[1] == "--input-survey" {
     func show(_ p: AX.FocusProbe) -> String { "\(p.state.rawValue)(\(p.reason)\(p.role.map { " " + $0 } ?? ""))" }
     let original = Dictionary(uniqueKeysWithValues: apps.map { ($0.processIdentifier, AX.webSwitches(pid: $0.processIdentifier)) })
     let before = Dictionary(uniqueKeysWithValues: apps.map { ($0.processIdentifier, AX.appFocusProbe(pid: $0.processIdentifier, bundleID: $0.bundleIdentifier)) })
-    // 一起打开（各 App 的树同时建），再一个个等到预热期过去（最多 5 秒）
-    for app in apps { WebAXSession.shared.enable(app.processIdentifier, allowEUI: true) }   // 每个都当粘贴目标
+    // Turn them all on together (each app builds its tree at the same time), then wait for each in turn until the warm-up is over (at most 5 seconds)
+    for app in apps { WebAXSession.shared.enable(app.processIdentifier, allowEUI: true) }   // Treat each one as the paste target
     for app in apps { _ = WebAXSession.shared.waitWhileWarming(app.processIdentifier, timeout: 5) { false } }
-    // Electron 的 AXManualAccessibility 设成 true 之后读回来还是 0（实测 Claude、Slack；树其实建好了），这一列只对 EUI 有意义
+    // Electron's AXManualAccessibility still reads back 0 after being set to true (measured on Claude, Slack; the tree is in fact built), so this column only means something for EUI
     print("| App | bundle ID | 内核 | 分类 | 开关原样 (manual/EUI) | 打开后读回 | 打开前焦点 | 打开后焦点 | 文本框 (认得出/全部) | 光标在输入框里时 | 看不出来时闭眼粘贴 |")
     print("|---|---|---|---|---|---|---|---|---|---|---|")
     var unknownApps: [String] = []
@@ -624,7 +629,7 @@ if args.count >= 2, args[1] == "--input-survey" {
         let after = AX.appFocusProbe(pid: pid, bundleID: app.bundleIdentifier)
         let scan = AX.inputScan(pid: pid, bundleID: app.bundleIdentifier)
         let denial = BlindPaste.denial(bundleID: app.bundleIdentifier, category: traits.categoryType)
-        // 没找到输入框的：界面读得到的只是此刻窗口里没有输入框（有的话认得出来）；读不到的才是光标在输入框里也会落到“看不出来”
+        // No input field found: if the UI is readable, there's just no input field in the window right now (it would be recognized if there were); only unreadable ones end up as "can't tell" even with the cursor in the input field
         let readable = scan.inputs > 0 || AX.exposesContent(pid: pid)
         let verdict = scan.inputs > 0 ? "input" + (scan.sample.map { "：" + $0 } ?? "")
             : readable ? "此刻窗口里没有输入框（界面读得到）" : "unknown（界面读不到）"
@@ -632,7 +637,7 @@ if args.count >= 2, args[1] == "--input-survey" {
         print("| \(app.localizedName ?? "-") | \(id) | \(traits.kind ?? "-") | \(traits.category ?? "-") | \(show(was.manual))/\(show(was.eui)) | \(show(now.manual))/\(show(now.eui)) | \(show(before[pid]!)) | \(show(after)) | \(scan.inputs)/\(scan.textBoxes)（看了 \(scan.elements) 个元素） | \(verdict) | \(denial.map { "✗ " + $0 } ?? "✓") |")
     }
     print("\n光标在输入框里也会落到“看不出来”的：" + (unknownApps.isEmpty ? "无" : unknownApps.joined(separator: "、")))
-    // 关回去：只关我们打开的（原来就开着的不动），再核对
+    // Turn back off: only what we turned on (leave what was already on), then check
     WebAXSession.shared.restoreNow()
     Thread.sleep(forTimeInterval: 1)
     var mismatched: [String] = []
@@ -646,39 +651,39 @@ if args.count >= 2, args[1] == "--input-survey" {
     exit(mismatched.isEmpty ? 0 : 1)
 }
 
-// 调试：录音时调低其他声音（AudioDucker）——调低、恢复、中途改过音量不恢复、静音档、崩溃后恢复。
-//   SayHere --duck-test   （会让系统音量短暂变小约 2 秒，最后还原成测试前的音量）
+// Debug: lowering other audio while recording (AudioDucker): lower, restore, don't restore when the volume was changed in between, the mute level, restoring after a crash.
+//   SayHere --duck-test   (briefly lowers the system volume for about 2 seconds, then restores the volume from before the test)
 if args.count >= 2, args[1] == "--duck-test" {
     MainActor.assumeIsolated { AudioDucker.shared.selfTest().forEach { print($0) } }
     exit(0)
 }
 
-// 自检：“自动”档怎么判断外放 / 耳机（OutputRoute）——编出来的设备逐条核对，再看这台 Mac 现在的输出设备算什么。
-//   SayHere --duck-route-check   （只读，不动音量）
+// Self-check: how the "Auto" level decides speakers vs. headphones (OutputRoute): checks made-up devices one by one, then what this Mac's current output device counts as.
+//   SayHere --duck-route-check   (read-only, doesn't change the volume)
 if args.count >= 2, args[1] == "--duck-route-check" {
     exit(MainActor.assumeIsolated { AudioDucker.routeCheck() } ? 0 : 1)
 }
 
-// 自检：哪些操作写进给 AI 的版本、截图（PostProcessor.listingSelfCheck：滚动、停住一律不列；名字沿用）
+// Self-check: which actions go into the AI version and get screenshots (PostProcessor.listingSelfCheck: scrolls and pauses are never listed; the name is kept)
 //   SayHere --scroll-check
 if args.count >= 2, args[1] == "--scroll-check" {
     exit(PostProcessor.listingSelfCheck() ? 0 : 1)
 }
 
-/// --pointing-sim 的一部分：甩过去冲过头、从别的屏幕进来、光标跳（PointingTracker.Approach）。返回不对的用例数。
-/// 用户访谈：从一处甩到很远的地方（甚至另一块屏幕），被记成了“指向”。每个用例写明期望：不亮，或者亮一次（还要和改动前一样快）。
-/// 以后拿到用户的真实轨迹，照 approachReplayCases 的格式加进来（[(秒, x, y)]，屏幕 point，录制坐标 × 屏幕尺寸）
+/// Part of --pointing-sim: flinging over and overshooting, coming in from another screen, the cursor jumping (PointingTracker.Approach). Returns the number of failing cases.
+/// From user interviews: flinging from one place to somewhere far away (even another screen) got recorded as a "point". Each case states what's expected: no light, or one light (and as fast as before the change).
+/// When we get real user trajectories, add them in approachReplayCases' format ([(seconds, x, y)], screen points, recording coordinates × screen size)
 func pointingApproachSim() -> Int {
     struct Case {
         var name: String
         var seconds: Double
         var f: (Double) -> CGPoint
-        var lit: Bool                 // 期望：灵敏度 0.5 时亮一次（true）还是一次都不亮（false）
-        var runEnd: Double = 0        // 甩完（或进屏）的时刻：亮起的延迟从这里算
-        var display = CGRect(x: 0, y: 0, width: 1920, height: 1200)   // 被录制的屏幕（全局坐标）；不在里面的帧按“在别的屏幕上”喂
+        var lit: Bool                 // Expected at sensitivity 0.5: lights once (true) or never (false)
+        var runEnd: Double = 0        // When the fling ends (or it enters the screen): the delay until lighting is measured from here
+        var display = CGRect(x: 0, y: 0, width: 1920, height: 1200)   // The recorded screen (global coordinates); frames outside it are fed as "on another screen"
     }
     func bell(_ u: Double) -> Double { let v = max(0, min(1, u)); return 10 * pow(v, 3) - 15 * pow(v, 4) + 6 * pow(v, 5) }
-    /// 甩：from → to，dur 秒（钟形速度），冲过头 over pt，然后按 fixes 往回修正（每下：相对目标的位置 pt（沿甩的方向）、用时）
+    /// Fling: from → to in dur seconds (bell-shaped speed), overshoot by `over` pt, then correct back per `fixes` (each: position relative to the target in pt (along the fling direction), duration)
     func fling(_ from: CGPoint, _ to: CGPoint, dur: Double, over: Double, fixes: [(Double, Double)], start: Double = 0.3) -> (Double) -> CGPoint {
         let dx = Double(to.x - from.x), dy = Double(to.y - from.y), d = hypot(dx, dy), ux = dx / d, uy = dy / d
         var keys: [(t: Double, s: Double)] = [(start, -d), (start + dur, over)]
@@ -693,7 +698,7 @@ func pointingApproachSim() -> Int {
             return CGPoint(x: Double(to.x) + ux * s, y: Double(to.y) + uy * s)
         }
     }
-    /// 手搁着的抖动（2~11Hz 正弦叠加，最大约 ±a pt）
+    /// Jitter of a resting hand (sum of 2-11 Hz sines, at most about ±a pt)
     func jitter(_ t: Double, _ a: Double) -> Double {
         let w: Double = 2 * Double.pi
         return a * (0.5 * sin(w * 2.3 * t) + 0.3 * sin(w * 5.1 * t + 1) + 0.2 * sin(w * 10.7 * t + 2))
@@ -703,7 +708,7 @@ func pointingApproachSim() -> Int {
     }
     var cases: [Case] = []
     let a = CGPoint(x: 200, y: 700), b = CGPoint(x: 1000, y: 500), c = CGPoint(x: 1500, y: 1000)
-    // 冲过头 + 修正：一次都不该亮（以前有的会亮，见下面“改动前”那一列）
+    // Overshoot + correction: should never light (some used to, see the "before the change" column below)
     cases.append(Case(name: "甩 800pt 冲过头 40pt 拉回", seconds: 1.5,
                       f: shaky(fling(a, b, dur: 0.35, over: 40, fixes: [(-8, 0.15), (0, 0.12)])), lit: false))
     cases.append(Case(name: "甩 800pt 冲过头 80pt 拉回两下", seconds: 1.6,
@@ -714,19 +719,19 @@ func pointingApproachSim() -> Int {
                       f: shaky(fling(CGPoint(x: 1400, y: 300), CGPoint(x: 900, y: 300), dur: 0.3, over: 50, fixes: [(-15, 0.13), (0, 0.1)])), lit: false))
     cases.append(Case(name: "甩 1600pt 用力冲过头 120pt 来回修正", seconds: 1.8,
                       f: shaky(fling(CGPoint(x: 100, y: 600), CGPoint(x: 1700, y: 600), dur: 0.45, over: 120, fixes: [(-50, 0.15), (25, 0.12), (-10, 0.1), (0, 0.08)])), lit: false))
-    // 从左边那块屏幕（x < 0）甩进来，冲过头修正
+    // Flung in from the left screen (x < 0), overshooting and correcting
     cases.append(Case(name: "从左边屏幕甩进来 冲过头 60pt", seconds: 1.6,
                       f: shaky(fling(CGPoint(x: -900, y: 600), CGPoint(x: 500, y: 650), dur: 0.4, over: 60, fixes: [(-20, 0.13), (8, 0.1), (0, 0.1)])), lit: false))
     cases.append(Case(name: "从右边屏幕慢慢进来后修正两下", seconds: 2.0,
                       f: shaky({ t in
                           let x: Double = t < 1.0 ? 2300 - 600 * t : 1700 + 30 * sin(2 * .pi * 2.5 * (t - 1.0)) * max(0, 1 - (t - 1.0) / 0.4)
                           return CGPoint(x: x, y: 400) }), lit: false))
-    // 光标一帧里跳了 700pt（App 挪了光标、点了别的屏幕上的东西），跳完带着手抖修正一下
+    // The cursor jumped 700pt in one frame (an app moved the cursor, something on another screen was clicked), then a small correction with hand tremor
     cases.append(Case(name: "光标跳 700pt 后修正一下", seconds: 1.5,
                       f: shaky({ t in
                           let x: Double = t < 0.5 ? 300 : 1000 + 30 * sin(2 * .pi * 2.5 * (t - 0.5)) * (t < 0.9 ? 1 : 0)
                           return CGPoint(x: x, y: 500) }), lit: false))
-    // 甩完真的在指：要亮，而且和以前一样快（见“延迟”那一列）
+    // Really pointing after the fling: must light, and as fast as before (see the "delay" column)
     cases.append(Case(name: "甩 800pt 后左右晃 25pt 2.5Hz", seconds: 2.4,
                       f: { t in
                           let p = fling(a, b, dur: 0.35, over: 30, fixes: [(0, 0.12)])(t)
@@ -754,11 +759,11 @@ func pointingApproachSim() -> Int {
                           return t < 0.7 ? p : CGPoint(x: p.x + 30 * sin(2 * .pi * 3 * (t - 0.7)), y: p.y) }, lit: true, runEnd: 0.7))
     cases.append(Case(name: "光标跳 700pt 后晃 ±25pt 3Hz", seconds: 2.0,
                       f: { t in t < 0.5 ? CGPoint(x: 300, y: 500) : CGPoint(x: 1000 + 25 * sin(2 * .pi * 3 * (t - 0.5)), y: 500) }, lit: true, runEnd: 0.5))
-    // 慢慢减速的甩（触控板惯性、缓出：指数衰减的尾巴），冲过头再往回拉两下：减到平均速度 30% 以下时最近 0.5 秒已经走不满 250pt，
-    // 认甩和确认停下要分开（PointingTracker.candidate），不然一直认不出是甩、修正那几下照样亮（审查实测 144 种组合 50/62 种亮）
+    // A slowly decelerating fling (trackpad inertia, ease-out: an exponentially decaying tail), overshooting then pulling back twice: once below 30% of the average speed, the last 0.5 seconds
+    // no longer cover 250pt, so recognizing the fling and confirming the stop must be separate (PointingTracker.candidate), or it never sees a fling and the corrections light anyway (review measured 50/62 lighting out of 144 combinations)
     for tau in [0.25, 0.4, 0.6] {
         let tEnd = 0.3 + 4.6 * tau
-        let momentum: (Double) -> Double = { t in   // 沿甩的方向，相对目标：-800 → +80（冲过头）
+        let momentum: (Double) -> Double = { t in   // Along the fling direction, relative to the target: -800 → +80 (overshoot)
             t <= 0.3 ? -800 : -800 + 880 * (1 - exp(-(t - 0.3) / tau)) / (1 - exp(-4.6))
         }
         let fixes: [(Double, Double)] = [(tEnd, 80), (tEnd + 0.15, -40), (tEnd + 0.3, 20), (tEnd + 0.45, 0)]
@@ -775,7 +780,7 @@ func pointingApproachSim() -> Int {
             let s = momentum(min(t, tEnd)) + (t > tEnd ? 20 * sin(2 * .pi * 4 * (t - tEnd)) : 0)
             return CGPoint(x: 1700 + 0.8 * s, y: 1000 + 0.6 * s) }), lit: true, runEnd: tEnd))
     }
-    // 审查：甩完轻轻晃 ±8pt（来回 16pt，离起点总不到 10pt）以前一趟都数不出来，整个 2 秒都不亮
+    // Review: a gentle ±8pt wiggle after the fling (16pt back and forth, never 10pt from the start) used to count zero passes, never lighting in the whole 2 seconds
     cases.append(Case(name: "甩 900pt 后垂直轻晃 ±8pt 4Hz", seconds: 2.8,
                       f: { t in
                           let p = fling(CGPoint(x: 200, y: 600), CGPoint(x: 1100, y: 600), dur: 0.4, over: 0, fixes: [])(t)
@@ -800,7 +805,7 @@ func pointingApproachSim() -> Int {
         tr.reset(final: true)
         return r
     }
-    // 为了快，只跑三档（最不灵敏、默认、最灵敏）；改动前的只跑默认那档（比亮得快慢）
+    // For speed, run only three levels (least sensitive, default, most sensitive); the before-the-change version runs only the default (to compare how fast it lights)
     let levels = [0, 0.5, 1.0]
     print("\n甩过去冲过头 / 从别的屏幕进来 / 光标跳（灵敏度 0 / 0.5 / 1 各记几次；括号里是改动前在 0.5 记几次）")
     var failed = 0
@@ -811,13 +816,13 @@ func pointingApproachSim() -> Int {
         let mid = now[1]
         if k.lit {
             if mid.gestures != 1 { problems.append("灵敏度 0.5 应亮一次") }
-            // 和以前一样快：亮起不晚于改动前 0.15 秒以上（改动前没亮的，甩完 0.8 秒内亮）
+            // As fast as before: lights no more than 0.15 seconds later than before the change (where it didn't light before, within 0.8 seconds after the fling)
             if let o = mid.onset {
                 let limit = old.onset.map { $0 + 0.15 } ?? k.runEnd + 0.8
                 if o > limit + 1e-9 { problems.append(String(format: "亮得太晚（%.2f，限 %.2f）", o, limit)) }
             }
         } else {
-            // 冲过头修正：每一档都不亮
+            // Overshoot and correction: no level lights
             if let i = now.firstIndex(where: { $0.gestures > 0 }) { problems.append(String(format: "灵敏度 %.2f 亮了", levels[i])) }
         }
         if !problems.isEmpty { failed += 1 }
@@ -825,7 +830,7 @@ func pointingApproachSim() -> Int {
         let delay = k.lit ? "  延迟 " + [mid, old].map { $0.onset.map { String(format: "%.2f", $0 - k.runEnd) } ?? "—" }.joined(separator: "（改动前 ") + "）" : ""
         print((problems.isEmpty ? "  ✓ " : "  ✗ ") + k.name + "  " + counts + delay + (problems.isEmpty ? "" : "   ← " + problems.joined(separator: "；")))
     }
-    // 从静止画大圈（半径 250pt 以上时 0.5 秒里的那段弧也“直线走了 250pt”）：不能当成甩过来——和改动前记的次数一样，亮得不晚 0.15 秒以上
+    // Drawing a big circle from rest (at a radius of 250pt or more, the 0.5-second arc also "moves 250pt in a straight line"): mustn't count as a fling in; same count as before the change, lighting no more than 0.15 seconds later
     for (r, rps) in [(250.0, 0.8), (320.0, 0.6), (400.0, 0.5), (400.0, 1.0)] {
         for turns in [1.0, 1.5] {
             let secs = 0.3 + turns / rps
@@ -843,14 +848,14 @@ func pointingApproachSim() -> Int {
             print(mark + k.name + "  灵敏度 0.5 记 \(now.gestures)（改动前 \(old.gestures)）  亮起 " + onsets + "）" + tail)
         }
     }
-    failed += flingGrid(full: false)   // 有代表性的 24 种、只跑认甩过来的；全部 432 种和改动前的对比在 --pointing-fling-grid（约 1 分钟）
+    failed += flingGrid(full: false)   // 24 representative ones, only with fling-in recognition; all 432 and the before/after comparison are in --pointing-fling-grid (about 1 minute)
     return failed
 }
 
-/// 冲过头 + 修正的各种组合（甩的距离、用时、冲过头多少、修正几下、每下多快、修正时手往旁边带多少、横 / 斜），
-/// 认 / 不认“甩过来”各跑一遍，数每一档灵敏度上有几种组合亮了。认了以后应该一种都不亮；不认时亮的那几种就是访谈里说的情况
-/// full = false：只跑有代表性的 24 种（冲过头 80/150pt、每下修正 0.16 秒、带侧偏，衰减慢的 2/4 下和衰减快的 4 下；改动前亮得最多的就是这几类），
-/// 给 --pointing-sim 用；全部 432 种在 --pointing-fling-grid
+/// Combinations of overshoot + correction (fling distance, duration, overshoot amount, number of corrections, speed of each, sideways drift during corrections, horizontal / diagonal),
+/// run once with and once without "fling in" recognition, counting how many combinations light at each sensitivity level. With it none should light; the ones lighting without it are the case from the interviews
+/// full = false: only the 24 representative ones (overshoot 80/150pt, 0.16 seconds per correction, with sideways drift, 2/4 slow-decay corrections and 4 fast-decay ones; these kinds lit most before the change),
+/// for --pointing-sim; all 432 are in --pointing-fling-grid
 func flingGrid(verbose: Bool = false, full: Bool = true) -> Int {
     func bell(_ u: Double) -> Double { let v = max(0, min(1, u)); return 10 * pow(v, 3) - 15 * pow(v, 4) + 6 * pow(v, 5) }
     struct V { var name: String; var f: (Double) -> CGPoint; var seconds: Double }
@@ -865,7 +870,7 @@ func flingGrid(verbose: Bool = false, full: Bool = true) -> Int {
                                 for diag in [false, true] where full || (tau == 0.16 && side > 0 && over > 50 && (decay > 0.5 ? n > 1 : n == 4)) {
                                     let ux: Double = diag ? 0.8 : 1, uy: Double = diag ? 0.6 : 0
                                     let start = CGPoint(x: 1800 - ux * L, y: 1100 - uy * L)
-                                    // 修正：+over → -over*decay → +over*decay² …（相对目标，沿甩的方向）；每下同时往旁边带 ±side（跟着一下比一下小）
+                                    // Corrections: +over → -over*decay → +over*decay² ... (relative to the target, along the fling direction); each also drifts sideways ±side (shrinking each time)
                                     var keys: [(t: Double, s: Double, q: Double)] = [(0.3, -L, 0), (0.3 + dur, over, 0)]
                                     var amp = over
                                     for i in 0..<n {
@@ -894,7 +899,7 @@ func flingGrid(verbose: Bool = false, full: Bool = true) -> Int {
             }
         }
     }
-    let levels = [0.5, 1.0]   // 默认、最灵敏（每一档都跑太慢）
+    let levels = [0.5, 1.0]   // Default and most sensitive (running every level is too slow)
     var oldLit = Array(repeating: 0, count: levels.count), newLit = oldLit
     for v in vs {
         for (i, sens) in levels.enumerated() {
@@ -921,13 +926,13 @@ func flingGrid(verbose: Bool = false, full: Bool = true) -> Int {
     return ok ? 0 : 1
 }
 
-/// --pointing-sim 的一部分：画勾、叉、箭头（GestureShape）。返回不对的用例数。
-/// 1. 认形状本身：直接把画的轨迹交给 GestureShape.classify，该认的要认对；各种晃、绕圈、来回扫、甩一下，一个都不能认成形状。
-/// 2. 晃动检测对这些形状亮不亮（只报数：画一个勾、一支箭头通常没有来回，本来就不亮；不为了认形状把检测放宽）；
-///    亮了的，记下的“指向”带不带形状、箭头的位置是不是箭尖
+/// Part of --pointing-sim: drawing check marks, crosses, arrows (GestureShape). Returns the number of failing cases.
+/// 1. Recognizing the shape itself: pass the drawn path straight to GestureShape.classify; the ones it should recognize must come out right; wiggles, circles, back-and-forth sweeps and flings must never be recognized as a shape.
+/// 2. Whether the wiggle detector lights on these shapes (count only: drawing one check mark or one arrow usually has no back-and-forth, so it doesn't light; we don't loosen detection to recognize shapes);
+///    when it lights, whether the recorded "point" carries the shape and whether the arrow's position is its tip
 func pointingShapeSim() -> Int {
     func bell(_ u: Double) -> Double { let v = max(0, min(1, u)); return 10 * pow(v, 3) - 15 * pow(v, 4) + 6 * pow(v, 5) }
-    /// 按顶点一笔一笔画（每笔钟形速度），顶点是相对 origin 的 pt（y 朝下），每笔用时 secs[i]；开头先停 0.3 秒
+    /// Draw stroke by stroke through the vertices (bell-shaped speed per stroke); vertices are pt relative to origin (y down), stroke i takes secs[i]; hold still for 0.3 seconds first
     func stroke(_ origin: CGPoint, _ v: [(Double, Double)], _ secs: [Double], hold: Double = 0.3) -> (f: (Double) -> CGPoint, seconds: Double) {
         var keys: [Double] = [hold]
         for s in secs { keys.append(keys.last! + s) }
@@ -955,7 +960,7 @@ func pointingShapeSim() -> Int {
     add("大勾", [(0, 0), (50, 60), (190, -120)], [0.2, 0.3], .check)
     add("快勾", [(0, 0), (30, 35), (110, -70)], [0.08, 0.12], .check)
     add("连勾三下", [(0, 0), (25, 30), (85, -50), (0, 0), (25, 30), (85, -50), (0, 0), (25, 30), (85, -50)],
-        [0.12, 0.18, 0.2, 0.12, 0.18, 0.2, 0.12, 0.18], nil)   // 来回描了几遍：不认（宁缺毋滥）
+        [0.12, 0.18, 0.2, 0.12, 0.18, 0.2, 0.12, 0.18], nil)   // Traced back and forth several times: not recognized (better none than wrong)
     add("叉", [(0, 0), (80, 80), (80, 0), (0, 80)], [0.22, 0.15, 0.22], .cross)
     add("大叉", [(0, 0), (160, 150), (150, 0), (0, 160)], [0.3, 0.2, 0.3], .cross)
     add("叉（先右上后左上）", [(0, 80), (80, 0), (0, 0), (80, 80)], [0.2, 0.15, 0.2], .cross)
@@ -963,14 +968,14 @@ func pointingShapeSim() -> Int {
     add("箭头 ↘", [(0, 0), (160, 160), (160, 115), (160, 160), (115, 160)], [0.35, 0.12, 0.1, 0.12], .arrow, tip: (160, 160))
     add("箭头 ↑（三角箭头）", [(0, 200), (0, 0), (-30, 35), (30, 35), (0, 0)], [0.35, 0.12, 0.15, 0.12], .arrow, tip: (0, 0))
     add("箭头 ←", [(250, 0), (0, 0), (35, -30), (0, 0), (35, 30)], [0.35, 0.12, 0.1, 0.12], .arrow, tip: (0, 0))
-    // 不是形状的：一个都不能认
+    // Not shapes: none may be recognized
     add("V 字（两笔一样长）", [(0, 0), (60, 80), (120, 0)], [0.2, 0.2], nil)
     add("折线 Z", [(0, 0), (120, 0), (0, 100), (120, 100)], [0.2, 0.25, 0.2], nil)
     add("直线来回", [(0, 0), (200, 0), (0, 0), (200, 0), (0, 0)], [0.2, 0.2, 0.2, 0.2], nil)
     add("三角形", [(0, 0), (120, 0), (60, -100), (0, 0)], [0.2, 0.2, 0.2], nil)
     add("L 形", [(0, 0), (0, 120), (120, 120)], [0.2, 0.2], nil)
-    // 晃着指完甩走（去点菜单栏、别的窗口）：晃的那几下很小、甩的那笔很长，合起来不能像“往下一小笔、往右上一长笔”的勾，
-    // 也不能像“一长笔加箭头”
+    // Wiggling to point, then flinging away (to click the menu bar, another window): the wiggles are tiny and the fling is long; together they mustn't look like a check mark ("a short stroke down, a long stroke up-right"),
+    // nor like "a long stroke plus an arrowhead"
     for (dx, dy) in [(700.0, -450.0), (900.0, 0.0), (-600.0, -400.0), (0.0, -480.0)] {
         shapes.append(Shape(name: String(format: "晃 ±20pt 后甩向 (%.0f,%.0f)", dx, dy), f: { t in
             if t < 1.2 { return CGPoint(x: o.x + 20 * sin(2 * .pi * 3 * t), y: o.y + 12 * sin(2 * .pi * 3 * t)) }
@@ -1005,7 +1010,7 @@ func pointingShapeSim() -> Int {
         var pts: [CGPoint] = []
         var t = 0.0
         while t <= s.seconds { pts.append(s.f(t)); t += 1.0 / 120 }
-        // 直接认：从开始动的地方算起（开头停着的那段去掉）
+        // Classify directly: start where it starts moving (drop the stationary part at the beginning)
         let moving = Array(pts.drop { hypot($0.x - pts[0].x, $0.y - pts[0].y) < 2 })
         let m = GestureShape.classify(moving)
         var problems: [String] = []
@@ -1013,7 +1018,7 @@ func pointingShapeSim() -> Int {
         if let tip = s.tip, let a = m?.anchor, hypot(a.x - tip.x, a.y - tip.y) > 15 {
             problems.append(String(format: "箭尖偏 %.0fpt", hypot(a.x - tip.x, a.y - tip.y)))
         }
-        // 晃动检测：每一档记了几次、带了什么形状（记下的形状不能和画的不一样；没画形状的不能带形状）
+        // Wiggle detection: how many it recorded at each level and with what shape (a recorded shape mustn't differ from the drawn one; no shape drawn means no shape recorded)
         var cols: [String] = []
         for sens in levels {
             let tr = PointingTracker()
@@ -1035,7 +1040,7 @@ func pointingShapeSim() -> Int {
         print((problems.isEmpty ? "  ✓ " : "  ✗ ") + s.name + "  认成 " + (m?.shape.rawValue ?? "—") + "  检测 " + cols.joined(separator: " ")
               + (problems.isEmpty ? "" : "   ← " + problems.joined(separator: "；")))
     }
-    // 写进结果里的那一行：认出形状的写“画了个勾 …”，认不出（或者以后加了别的形状、这个版本不认识）的照旧写“指向”
+    // The line written into the result: a recognized shape writes "Check mark ..."; unrecognized (or a shape added later that this version doesn't know) still writes "point"
     var ev = InputEvent(kind: .point, t: 0, x: 0.5, y: 0.5)
     let el = "按钮「提交」"
     var lines: [(String, String)] = []
@@ -1055,36 +1060,36 @@ func pointingShapeSim() -> Int {
     return failed
 }
 
-/// --pointing-sim 的一部分：截图范围盖住激光笔亮着时走过的整段（PostProcessor.cropRect / litPath / laserPath）。返回不对的用例数。
-/// 产品：“轨迹的点有覆盖到的位置，截图都应该覆盖到，而且还要再往外扩一些”；亮起之前移过来的那段不算
+/// Part of --pointing-sim: the screenshot crop covers the whole path the laser traveled while lit (PostProcessor.cropRect / litPath / laserPath). Returns the number of failing cases.
+/// Product requirement: "wherever the path's points reached, the screenshot should cover, and extend a bit further out"; the movement before it lit doesn't count
 func pointingCropSim() -> Int {
     let W = 1920.0, H = 1080.0
     func n(_ t: Double, _ x: Double, _ y: Double) -> [Double] { [t, x / W, y / H] }
     struct Case { var name: String; var ev: InputEvent; var mustCover: [[Double]]; var mustNot: [[Double]] }
     var cases: [Case] = []
-    // 1. 箭头：从左边移过来（0.5~1.0 秒，亮起之前），亮起后画了一根 400px 的箭杆和箭头。以前按 laserPath 算，箭杆是“开头的直线”被去掉，截图只盖住箭头
+    // 1. Arrow: moved in from the left (0.5-1.0 seconds, before lighting), then after lighting drew a 400px shaft and an arrowhead. Computed from laserPath, the shaft was dropped as the "leading straight line" and the crop only covered the arrowhead
     var path: [[Double]] = []
-    for i in 0...10 { let k = Double(i) / 10; path.append(n(0.5 + 0.5 * k, 200 + 400 * k, 600)) }            // 移过来：200 → 600
-    for i in 1...16 { let k = Double(i) / 16; path.append(n(1.0 + 0.8 * k, 600 + 400 * k, 600 - 100 * k)) }  // 箭杆：600 → 1000
+    for i in 0...10 { let k = Double(i) / 10; path.append(n(0.5 + 0.5 * k, 200 + 400 * k, 600)) }            // Moving in: 200 → 600
+    for i in 1...16 { let k = Double(i) / 16; path.append(n(1.0 + 0.8 * k, 600 + 400 * k, 600 - 100 * k)) }  // Shaft: 600 → 1000
     for (i, q) in [(1000.0, 500.0), (960, 480), (1000, 500), (975, 535), (1000, 500), (1000, 500)].enumerated() {
         path.append(n(1.85 + 0.05 * Double(i), q.0, q.1))
     }
     var arrow = InputEvent(kind: .point, t: 1.0, x: 980 / W, y: 505 / H)
     arrow.endT = 2.1; arrow.path = path
     cases.append(Case(name: "亮起后画箭杆和箭头（没认出形状）", ev: arrow, mustCover: path.filter { $0[0] >= 1.0 }, mustNot: [n(0, 200, 600)]))
-    // 2. 认出是箭头的：位置是箭尖，整个形状都要截进来
-    // （认得出形状的，记下的轨迹就是这个形状：前面要是还有移过来的一段，整段就认不出了）
+    // 2. Recognized as an arrow: the position is the tip, and the whole shape must be in the crop
+    // (for recognizable shapes the recorded path is exactly that shape: with a moving-in segment in front, the whole thing wouldn't be recognized)
     var shaped = arrow
     shaped.shape = "arrow"; shaped.x = 1000 / W; shaped.y = 500 / H; shaped.t = 1.6
     shaped.path = path.filter { $0[0] >= 1.0 }
     cases.append(Case(name: "认出是箭头（亮起前画的箭杆也算）", ev: shaped, mustCover: shaped.path!, mustNot: []))
-    // 3. 晃了 3 秒（超过 laserPath 画的 2.5 秒）：开头那几下也要截进来
+    // 3. Wiggled for 3 seconds (longer than the 2.5 seconds laserPath draws): the first few wiggles must be in the crop too
     var long: [[Double]] = []
     for i in 0...60 { let t = Double(i) * 0.05; long.append(n(t, 900 + 30 * sin(2 * .pi * 2.5 * t) + 60 * t, 500 + 10 * sin(2 * .pi * 1.3 * t))) }
     var wiggle = InputEvent(kind: .point, t: 0, x: 990 / W, y: 500 / H)
     wiggle.endT = 3.0; wiggle.path = long
     cases.append(Case(name: "边晃边挪 3 秒", ev: wiggle, mustCover: long, mustNot: []))
-    // 4. 截图的那一刻之后的点（截图之后才移走的）：不扩到那里
+    // 4. Points after the moment of the screenshot (moved away after it was taken): don't extend to them
     var late = wiggle
     late.endT = 3.0
     late.path = long + (1...6).map { n(3.0 + 0.05 * Double($0), 1080 + 120 * Double($0), 500) }
@@ -1096,7 +1101,7 @@ func pointingCropSim() -> Int {
         let r = PostProcessor.cropRect(for: c.ev, width: Int(W), height: Int(H))
         let pts = c.mustCover.map { CGPoint(x: $0[1] * W, y: $0[2] * H) }
         let xs = pts.map(\.x), ys = pts.map(\.y)
-        let pad = max(60, 0.2 * max(xs.max()! - xs.min()!, ys.max()! - ys.min()!)) - 1   // 取整差 1px
+        let pad = max(60, 0.2 * max(xs.max()! - xs.min()!, ys.max()! - ys.min()!)) - 1   // Off by 1px from rounding
         var problems: [String] = []
         let outside = pts.filter { !r.insetBy(dx: pad, dy: pad).contains($0) }
         if !outside.isEmpty { problems.append(String(format: "%d 个点没盖住（或离边不到 %.0fpx），比如 (%.0f,%.0f)", outside.count, pad, outside[0].x, outside[0].y)) }
@@ -1107,8 +1112,8 @@ func pointingCropSim() -> Int {
         print((problems.isEmpty ? "  ✓ " : "  ✗ ") + c.name + String(format: "  截 (%.0f,%.0f) %.0f×%.0f", r.minX, r.minY, r.width, r.height)
               + (problems.isEmpty ? "" : "   ← " + problems.joined(separator: "；")))
     }
-    // 5. 真跑追踪器画圈（屏幕 1920×1080pt，当成录屏像素）：画圈常常要画大半圈激光笔才亮，亮起之前画的那部分也要截进来、画出来
-    //    （审查：只按亮起之后的截，r300 一圈半横向漏 108px、纵向漏 231px，图上只剩半圈）
+    // 5. Run the real tracker drawing circles (screen 1920×1080pt, treated as screen-video pixels): circles often need most of a turn before the laser lights, and the part drawn before lighting must be in the crop and drawn too
+    //    (review: cropping only after lighting, r300 at one and a half turns missed 108px horizontally and 231px vertically, leaving half a circle in the image)
     for (r, rps) in [(120.0, 1.2), (180.0, 1.0), (250.0, 0.8), (300.0, 0.7)] {
         for turns in [1.0, 1.5] {
             let secs = 0.3 + turns / rps
@@ -1129,7 +1134,7 @@ func pointingCropSim() -> Int {
             ev.endT = g.end
             ev.path = g.path.map { [$0[0], $0[1] / W, $0[2] / H] }
             let c = PostProcessor.cropRect(for: ev, width: Int(W), height: Int(H))
-            // 圈上实际画过的点（到截图那一刻为止）都要盖住
+            // Every point actually drawn on the circle (up to the moment of the screenshot) must be covered
             let drawnTo = min(turns, max(0, g.end - 0.3) * rps) * 2 * .pi
             let pts = stride(from: 0.0, through: drawnTo, by: 0.05).map { CGPoint(x: 960 + r * cos($0), y: 540 + r * sin($0)) }
             let miss = pts.filter { !c.contains($0) }
@@ -1143,7 +1148,7 @@ func pointingCropSim() -> Int {
                   + (problems.isEmpty ? "" : "   ← " + problems.joined(separator: "；")))
         }
     }
-    // 6. 指示在亮起之前就被剪断了（轨迹到亮起前为止）：图上照样要有轨迹（用户看到过激光笔）
+    // 6. The point was cut off before lighting (path ends before lighting): the image must still show the path (the user saw the laser)
     var cut = InputEvent(kind: .point, t: 1.5, x: 0.5, y: 0.5)
     cut.endT = 1.5
     cut.path = (0...20).map { i in let t = 0.4 + 0.05 * Double(i); return n(t, 960 + 30 * sin(2 * .pi * 3 * t), 540) }
@@ -1153,11 +1158,11 @@ func pointingCropSim() -> Int {
     return failed
 }
 
-/// 用户真实轨迹（甩过去被记成指向的那几次）：[(秒, x, y)]，全局坐标 point。拿到以后加在这里；lit 写期望，runEnd 写甩完的时刻
+/// Real user trajectories (the times a fling was recorded as a point): [(seconds, x, y)], global coordinates in points. Add them here once we have them; lit is the expectation, runEnd when the fling ends
 func approachReplayCases() -> [(name: String, keys: [(Double, Double, Double)], lit: Bool, runEnd: Double)] {
     var out: [(name: String, keys: [(Double, Double, Double)], lit: Bool, runEnd: Double)] = []
-    // ndt3（2026-11-26 本机录制，录到的指向事件的轨迹，录屏像素 ÷ 1.27 ≈ point）：横着甩约 500pt，冲过头 45pt、往回拉 22pt 就停了。
-    // 录制时（0.6.1）记成了一次指向；262d2ee 以后够上阈值时手已经停了、激光笔不亮不记；认了“甩过来”以后连阈值都够不上
+    // ndt3 (recorded on this Mac 2026-11-26, the path of the recorded point event, screen-video pixels ÷ 1.27 ≈ points): a horizontal fling of about 500pt, overshooting 45pt, pulling back 22pt and stopping.
+    // At recording time (0.6.1) it was recorded as a point; since 262d2ee the hand has already stopped by the time the threshold is reached, so no laser, no point; with "fling in" recognition it doesn't even reach the threshold
     let ndt3: [(Double, Double, Double)] = [
         (0.138, 424, 572), (0.238, 433, 574), (0.337, 594, 609), (0.438, 732, 617), (0.541, 809, 618), (0.638, 900, 618),
         (0.708, 935, 618), (0.761, 944, 620), (0.825, 956, 628), (0.875, 972, 642), (0.925, 977, 647), (0.977, 980, 650),
@@ -1168,11 +1173,11 @@ func approachReplayCases() -> [(name: String, keys: [(Double, Double, Double)], 
     return out
 }
 
-/// 调试：本机所有录制（~/.sayhere/*/.raw-events.json，只读）按录下的光标轨迹重跑晃动检测，认 / 不认“甩过来”各跑一遍，
-/// 列出录制时记的指向、两种判断各记了几次，以及只在不认“甩过来”时才记的那几次（甩之前走了多远、多快）。
-/// 轨迹和 --pointing-replay 一样：每 0.1 秒的光标位置加上指向、拖拽每 0.05 秒一个点，按 120Hz 线性插值
-/// 访谈用户发来的录制（会话目录，或者放了好几个会话目录的文件夹）也可以这样跑：第二个参数给路径
-///   SayHere --pointing-corpus [灵敏度，默认 0.5] [目录，默认 ~/.sayhere]
+/// Debug: rerun wiggle detection on all recordings on this Mac (~/.sayhere/*/.raw-events.json, read-only) along their recorded cursor paths, once with and once without "fling in" recognition,
+/// listing the points recorded at recording time, how many each verdict recorded, and the ones recorded only without "fling in" recognition (how far and how fast it moved before the fling).
+/// Paths as in --pointing-replay: the cursor position every 0.1 seconds plus a point every 0.05 seconds for points and drags, linearly interpolated at 120 Hz
+/// Recordings sent by interviewed users (a session dir, or a folder holding several) can be run the same way: give the path as the second argument
+///   SayHere --pointing-corpus [sensitivity, default 0.5] [directory, default ~/.sayhere]
 func pointingCorpus(sens: Double, root given: String? = nil) {
     let root = given.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
         ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".sayhere")
@@ -1229,13 +1234,13 @@ func pointingCorpus(sens: Double, root given: String? = nil) {
             return got
         }
         let old = run(false), new = run(true)
-        // 录制时记的指向，轨迹认不认得出形状（都是晃、绕圈，应该一个都认不出）
+        // Whether the paths of the points recorded at recording time are recognized as shapes (all wiggles and circles; none should be)
         for e in points {
             let pts = (e.path ?? []).filter { $0.count >= 3 }.map { pt($0[1], $0[2]) }
             if let m = GestureShape.classify(pts) { shapes.append(String(format: "%@ %.2f 认成了 %@", dir.lastPathComponent, e.t, m.shape.rawValue)) }
         }
         oldTotal += old.count; newTotal += new.count
-        /// 这次指示亮起之前 1.5 秒里最长的一次“甩”（0.5 秒内直线走了多远）
+        /// The longest "fling" in the 1.5 seconds before this point lit (how far it moved in a straight line within 0.5 seconds)
         func runBefore(_ s: Double) -> String {
             var best: CGFloat = 0, bestEnd = 0.0
             let w = keys.filter { $0.t >= s - 1.5 && $0.t <= s + 0.1 }
@@ -1272,7 +1277,7 @@ func pointingCorpus(sens: Double, root given: String? = nil) {
     shapes.forEach { print("  " + $0) }
 }
 
-/// [(秒, x, y)] 按时间线性插值
+/// [(seconds, x, y)] linearly interpolated over time
 func replayKeys(_ k: [(Double, Double, Double)]) -> (Double) -> CGPoint {
     { t in
         guard let i = k.firstIndex(where: { $0.0 >= t }) else { return CGPoint(x: k.last!.1, y: k.last!.2) }
@@ -1282,8 +1287,8 @@ func replayKeys(_ k: [(Double, Double, Double)]) -> (Double) -> CGPoint {
     }
 }
 
-/// 自检：设置 → 鼠标指示的三种记法（PointerMode）里“按住键时才记”的判断——单独按住 0.2 秒才开始、组合键不算、
-/// 和说话键一起按照样算、撞了说话键要提示；按住时才记点击；松手记成的指向（中心、形状、箭尖）。只用编出来的按键，不碰真键盘
+/// Self-check: Settings → the hold-to-record decision among the three ways of recording pointing (PointerMode): holding alone for 0.2 seconds starts it, combos don't count,
+/// pressing it together with the talk key still counts, clashing with the talk key needs a warning; clicks are recorded only while held; the point recorded on release (center, shape, arrow tip). Uses only made-up key events, never the real keyboard
 ///   SayHere --pointer-mode-check
 func pointerModeCheck() -> Bool {
     var failed = 0
@@ -1296,12 +1301,12 @@ func pointerModeCheck() -> Bool {
     let fnFlag = NSEvent.ModifierFlags.function.rawValue
     let opt = NSEvent.ModifierFlags.option.rawValue
     let cmd = NSEvent.ModifierFlags.command.rawValue
-    /// 一串按键：("f", 修饰键位, 时刻) / ("k", 0, 时刻) 普通键 / 每 0.01 秒 tick。返回 (开始, 结束, 作废) 的时刻
+    /// A series of key events: ("f", modifier bits, time) / ("k", 0, time) a regular key / a tick every 0.01 seconds. Returns the (start, end, cancelled) times
     func run(_ key: PointerHoldKey, talk: Shortcut = .fn, _ evs: [(String, UInt, Double)], until: Double = 1.5,
              physical: ((Double) -> UInt)? = nil) -> (starts: [Double], ends: [Double], cancels: [Double]) {
         let h = HoldKeyDetector(key: key, talk: talk)
         var now = 0.0
-        h.physicalFlags = physical.map { f in { f(now) } }   // 平时不核对真键盘（编出来的按键）
+        h.physicalFlags = physical.map { f in { f(now) } }   // Don't check against the real keyboard normally (made-up key events)
         var r: (starts: [Double], ends: [Double], cancels: [Double]) = ([], [], [])
         h.onStart = { r.starts.append($0) }; h.onEnd = { r.ends.append($0) }; h.onCancel = { r.cancels.append($0) }
         var i = 0, t = 0.0
@@ -1417,9 +1422,9 @@ if args.count >= 2, args[1] == "--pointer-mode-check" {
     exit(pointerModeCheck() ? 0 : 1)
 }
 
-/// 自检：多块屏幕（MultiScreen.swift）——别的屏幕的截图尺寸、同名屏幕的名字、截图文件名、
-/// 不同屏幕上的操作不算“附近”、events.jsonl 坐标按那块屏幕换算（screen 字段照旧带着）、结果那一行不写屏幕名（旧版带屏幕名的行照样认）、录完用单独截的那张图裁剪标注、
-/// 录制时不从录屏里给别的屏幕取画面。不真的截屏（不要屏幕录制权限）
+/// Self-check: multiple screens (MultiScreen.swift): other screens' screenshot sizes, names of screens with the same name, screenshot file names,
+/// actions on different screens don't count as "nearby", events.jsonl coordinates converted for that screen (the screen field still included), the result line has no screen name (old lines with a screen name are still recognized), cropping and marking with the separately taken shot after a recording,
+/// no frames taken from the screen video for other screens while recording. Takes no real screenshots (no Screen Recording permission needed)
 ///   SayHere --multi-screen-check
 func multiScreenCheck() -> Bool {
     var failed = 0
@@ -1470,7 +1475,7 @@ func multiScreenCheck() -> Bool {
     let dir = fm.temporaryDirectory.appendingPathComponent("sayhere-multiscreen-check-\(UUID().uuidString)")
     try? fm.createDirectory(at: dir.appendingPathComponent(ScreenShots.folder), withIntermediateDirectories: true)
     defer { try? fm.removeItem(at: dir) }
-    // 一张 1000×800 的“别的屏幕”截图：左上角一块深色，别的白
+    // A 1000×800 "other screen" shot: a dark patch in the top-left corner, white elsewhere
     let ctx = CGContext(data: nil, width: 1000, height: 800, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
                         bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue)!
     ctx.setFillColor(CGColor(gray: 1, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: 1000, height: 800))
@@ -1487,7 +1492,7 @@ func multiScreenCheck() -> Bool {
                                         frames: [0: frame], transcript: TranscriptOutput(language: nil, model: "local", prompt: nil, segments: []), transcriptError: nil)
     check("别的屏幕上的和录屏那块上的写法一样（只差应用名）", (mdMain.components(separatedBy: "\n").first ?? "") == firstLine.replacingOccurrences(of: ", Safari", with: ""),
           mdMain.components(separatedBy: "\n").first ?? "")
-    // 0.7.2 带屏幕名的行（“(00:01, Safari, 屏幕「LG」, 截图：`…/1.jpg`)”）：粘贴、结果卡片、“帮助改进”照样认得，屏幕名留在给人看的说明里，“截图”去掉
+    // 0.7.2 lines with a screen name ("(00:01, Safari, 屏幕「LG」, 截图：`…/1.jpg`)"): paste, the result card and "Help improve Say Here" still recognize them; the screen name stays in the human-readable text, "截图" (screenshot) is dropped
     let shotWord = L.t("act.shot", "").trimmingCharacters(in: .whitespaces)
     for old in ["屏幕「LG」", "screen “LG”"] {
         let screenLine = firstLine.replacingOccurrences(of: ", Safari, ", with: ", Safari, " + old + ", ")
@@ -1496,7 +1501,7 @@ func multiScreenCheck() -> Bool {
               screenLine.contains(old) && parsedLine?.image?.lastPathComponent == "1.jpg" && parsedLine?.text.contains(old) == true
               && parsedLine?.text.contains(shotWord) == false && Contribute.actionKey(screenLine).shot == 1, parsedLine?.text ?? "nil")
     }
-    let asset = AVURLAsset(url: dir.appendingPathComponent("rec.mp4"))   // 不存在：别的屏幕上的不该去视频里取
+    let asset = AVURLAsset(url: dir.appendingPathComponent("rec.mp4"))   // Doesn't exist: points on other screens shouldn't take frames from the video
     let gen = AVAssetImageGenerator(asset: asset)
     let sem = DispatchSemaphore(value: 0)
     nonisolated(unsafe) var got: (PostProcessor.Shot?, PostProcessor.Shot?) = (nil, nil)
@@ -1531,7 +1536,7 @@ func multiScreenCheck() -> Bool {
     let gone = ScreenShots.evict(&many)
     check("备用图最多留最近 \(ScreenShots.maxSpares) 张：最早的那几张删掉", many.count == ScreenShots.maxSpares && gone == ["lit-0", "lit-1", "lit-2", "lit-3", "lit-4"]
           && many.first?.name == "lit-5")
-    // 截失败的备用图（这块“屏幕”不存在，截不到）：指向不再等它，外面补截
+    // Backup shot for a failed capture (this "screen" doesn't exist, can't be captured): the point no longer waits for it; captured separately outside
     let failing = ScreenShots(dir: dir, screens: [])
     failing.captureLit(screen: fake, t: 20)
     let sem3 = DispatchSemaphore(value: 0)
@@ -1557,23 +1562,23 @@ if args.count >= 2, args[1] == "--multi-screen-check" {
     exit(multiScreenCheck() ? 0 : 1)
 }
 
-// 调试：本机所有录制按录下的光标轨迹重跑，认 / 不认“甩过来”对比（只读）
-//   SayHere --pointing-corpus [灵敏度] [目录]
+// Debug: rerun all recordings on this Mac along their recorded cursor paths, comparing with and without "fling in" recognition (read-only)
+//   SayHere --pointing-corpus [sensitivity] [directory]
 if args.count >= 2, args[1] == "--pointing-corpus" {
     pointingCorpus(sens: args.count >= 3 ? Double(args[2]) ?? 0.5 : 0.5, root: args.count >= 4 ? args[3] : nil)
     exit(0)
 }
-// 调试：冲过头修正的各种组合逐个列出哪种亮了（--pointing-sim 里只报数）
+// Debug: list each overshoot-and-correction combination and which ones lit (--pointing-sim only reports counts)
 //   SayHere --pointing-fling-grid
 if args.count >= 2, args[1] == "--pointing-fling-grid" {
     exit(Int32(flingGrid(verbose: true, full: true)))
 }
 
-// 调试：用合成的鼠标轨迹检验晃动检测（滑杆上几个位置各跑一遍）
+// Debug: test wiggle detection with synthetic mouse paths (one run per slider position)
 //   SayHere --pointing-sim
 if args.count >= 2, args[1] == "--pointing-sim" {
     let o = CGPoint(x: 800, y: 500)
-    // 一个用例一条语句：写成一整个数组字面量时，Xcode 16 的编译器推断不出来（报“无法在合理时间内完成类型检查”）
+    // One statement per case: written as one big array literal, the Xcode 16 compiler can't infer it ("unable to type-check this expression in reasonable time")
     var cases: [(String, Double, (Double) -> CGPoint)] = []
     func add(_ name: String, _ seconds: Double, _ f: @escaping (Double) -> CGPoint) { cases.append((name, seconds, f)) }
     add("直线移动 600pt", 0.5, { t in CGPoint(x: o.x + 1200 * t, y: o.y) })
@@ -1595,7 +1600,7 @@ if args.count >= 2, args[1] == "--pointing-sim" {
     add("左右晃 40pt 3Hz", 1.5, { t in CGPoint(x: o.x + 40 * sin(2 * .pi * 3 * t), y: o.y) })
     add("绕圈 r40 1.5圈/秒", 1.5, { t in CGPoint(x: o.x + 40 * cos(2 * .pi * 1.5 * t), y: o.y + 40 * sin(2 * .pi * 1.5 * t)) })
     add("慢慢绕圈 r60 0.8圈/秒", 2.5, { t in CGPoint(x: o.x + 60 * cos(2 * .pi * 0.8 * t), y: o.y + 60 * sin(2 * .pi * 0.8 * t)) })
-    // 实际录到的用力晃法（2026-11-17 22:45 那段）：范围 600×350pt，每 0.1 秒走 200~300pt
+    // A real recorded vigorous wiggle (the 2026-11-17 22:45 one): range 600×350pt, 200-300pt every 0.1 seconds
     add("用力大幅乱晃 600pt", 4, { t in
         let w: Double = 2 * Double.pi
         let dx: Double = 220 * sin(w * 2.6 * t) + 90 * sin(w * 4.1 * t + 1)
@@ -1603,18 +1608,18 @@ if args.count >= 2, args[1] == "--pointing-sim" {
         return CGPoint(x: o.x + CGFloat(dx), y: o.y + CGFloat(dy)) })
     add("快速绕大圈 r200 2圈/秒", 2, { t in CGPoint(x: o.x + 200 * cos(2 * .pi * 2 * t), y: o.y + 200 * sin(2 * .pi * 2 * t)) })
     add("大幅左右来回 500pt 2Hz", 2, { t in CGPoint(x: o.x + 250 * sin(2 * .pi * 2 * t), y: o.y + 20 * sin(2 * .pi * 1.3 * t)) })
-    // 实际录到的（2026-11-17 23:05 那段）：横向大幅来回扫 560pt，每趟约 0.6 秒，两头停一下
+    // A real recorded one (the 2026-11-17 23:05 one): wide horizontal sweeps back and forth over 560pt, about 0.6 seconds per pass, pausing briefly at each end
     add("大幅慢慢来回扫 560pt", 4, { t in CGPoint(x: o.x + 280 * max(-1, min(1, 1.4 * sin(2 * .pi * 0.8 * t))), y: o.y + 5 * sin(2 * .pi * 3 * t)) })
     add("慢慢画大椭圆 360×120", 4, { t in CGPoint(x: o.x + 180 * cos(2 * .pi * 0.75 * t), y: o.y + 60 * sin(2 * .pi * 0.75 * t)) })
     add("晃 1.5 秒后移去顶栏", 2.2, { t in t < 1.5 ? CGPoint(x: o.x + 60 * sin(2 * .pi * 3 * t), y: o.y)
                                      : CGPoint(x: o.x, y: o.y - 700 * min(1, (t - 1.5) / 0.6)) })
     add("晃 1 秒、停 0.5 秒、再晃", 2.6, { t in t > 1 && t < 1.5 ? CGPoint(x: o.x, y: o.y) : CGPoint(x: o.x + 40 * sin(2 * .pi * 3 * t), y: o.y) })
-    /// 按显示宽度补空格（中文占两格；padding(toLength:) 按字数算，还会把长名字截掉）
+    /// Pad with spaces by display width (Chinese takes two columns; padding(toLength:) counts characters and also truncates long names)
     func pad(_ s: String, _ width: Int) -> String {
         let w = s.unicodeScalars.reduce(0) { $0 + ($1.value < 0x1100 ? 1 : 2) }
         return s + String(repeating: " ", count: max(1, width - w))
     }
-    // 滑杆值：0、1/3（旧默认）、0.5（默认）、2/3（旧最大）、5/6、1（最大）
+    // Slider values: 0, 1/3 (old default), 0.5 (default), 2/3 (old maximum), 5/6, 1 (maximum)
     let levels = [0, 1.0 / 3, 0.5, 2.0 / 3, 5.0 / 6, 1.0]
     print(pad("滑杆值", 30), levels.map { String(format: "%-16.2f", $0) }.joined())
     for (name, seconds, f) in cases {
@@ -1636,9 +1641,9 @@ if args.count >= 2, args[1] == "--pointing-sim" {
         print(pad(name, 30) + cols.joined())
     }
 
-    // 指完停在旁边：中心和结束时间要落在画的那段上，不能被停着的那段拖过去
-    // h2s7（2026-11-19）：在 Claude 里圈了一段正文（1.69~2.32 秒），然后光标搁在下面的工具栏上慢慢挪到 3.15 秒；
-    // 以前中心 (1400,864) 落在“标记为章节”按钮上，截图截在按钮的提示框弹出之后。期望：中心 ≈ (1417,837)，结束 ≈ 2.3~2.5 秒
+    // Resting nearby after pointing: the center and end time must fall on the drawn part, not get dragged toward the resting part
+    // h2s7 (2026-11-19): circled a paragraph in Claude (1.69-2.32 seconds), then the cursor rested on the toolbar below, drifting slowly until 3.15 seconds;
+    // the center used to be (1400,864), on the "mark as chapter" button, and the screenshot was taken after the button's tooltip appeared. Expected: center ≈ (1417,837), end ≈ 2.3-2.5 seconds
     let h2s7: [(Double, Double, Double)] = [
         (0.32, 1420, 1021), (0.62, 1398, 1027), (1.52, 1398, 1027), (1.62, 1469, 898),
         (1.69, 1499, 787), (1.74, 1460, 774), (1.8, 1381, 802), (1.85, 1361, 824), (1.92, 1374, 844), (1.97, 1431, 864),
@@ -1654,7 +1659,7 @@ if args.count >= 2, args[1] == "--pointing-sim" {
             return CGPoint(x: a.1 + (b.1 - a.1) * f, y: a.2 + (b.2 - a.2) * f)
         }
     }
-    /// 手搁在鼠标上的抖动：三个 2~11Hz 的正弦叠加，最大约 ±a pt
+    /// Jitter of a hand resting on the mouse: three 2-11 Hz sines summed, at most about ±a pt
     func jitter(_ t: Double, _ a: Double) -> Double {
         let w: Double = 2 * Double.pi
         let s1: Double = 0.5 * sin(w * 2.3 * t)
@@ -1662,14 +1667,14 @@ if args.count >= 2, args[1] == "--pointing-sim" {
         let s3: Double = 0.2 * sin(w * 10.7 * t + 2)
         return a * (s1 + s2 + s3)
     }
-    // 只在下面的检查里跑的用例（不进上面按滑杆值排的表）
+    // Cases run only in the checks below (not in the table above, which is ordered by slider value)
     var extra: [(String, Double, (Double) -> CGPoint)] = []
     func addExtra(_ name: String, _ seconds: Double, _ f: @escaping (Double) -> CGPoint) { extra.append((name, seconds, f)) }
     addExtra("h2s7 圈正文后停在按钮上", 3.15, replay(h2s7))
     addExtra("绕圈 r50 1 秒后下移 50pt 慢慢挪", 2.5, { t in
         t < 1 ? CGPoint(x: o.x + 50 * cos(2 * .pi * 2 * t), y: o.y + 50 * sin(2 * .pi * 2 * t))
               : t < 1.1 ? CGPoint(x: o.x + 50, y: o.y + 500 * (t - 1)) : CGPoint(x: o.x + 50 + 40 * (t - 1.1), y: o.y + 50) })
-    // 圈完手搁着、带着手抖（三个 2~11Hz 的正弦叠加，幅度 2pt）：抖动走的路不短，但来回幅度只有几 pt，不能当成“还在轻轻晃”
+    // Hand resting after the circle, with tremor (three 2-11 Hz sines summed, amplitude 2pt): the tremor covers quite some distance, but back and forth by only a few pt; mustn't count as "still wiggling gently"
     addExtra("h2s7 圈完搁着手抖 2pt", 3.8, { t in
         let p = replay(h2s7)(t)
         return t < 2.32 ? p : CGPoint(x: p.x + CGFloat(jitter(t, 2)), y: p.y + CGFloat(jitter(t + 0.37, 2))) })
@@ -1677,10 +1682,10 @@ if args.count >= 2, args[1] == "--pointing-sim" {
         if t < 1 { return CGPoint(x: o.x + 50 * cos(2 * .pi * 2 * t), y: o.y + 50 * sin(2 * .pi * 2 * t)) }
         let dx: Double = 50 + 50 * (t - 1) + jitter(t, 3)
         return CGPoint(x: o.x + CGFloat(dx), y: o.y + CGFloat(jitter(t + 0.37, 3))) })
-    // 用力晃完改成轻轻晃（约 96pt/s，比“慢下来”的门槛还慢）：还在来回，应该是一整次、一直亮到 3 秒左右
+    // Vigorous wiggle turning into a gentle one (about 96pt/s, slower than the "slowing down" threshold): still going back and forth, so it should be one single point, lit until about 3 seconds
     addExtra("用力晃 1 秒后轻轻晃 12pt", 3, { t in
         t < 1 ? CGPoint(x: o.x + 60 * sin(2 * .pi * 3 * t), y: o.y) : CGPoint(x: o.x + 12 * sin(2 * .pi * 2 * (t - 1)), y: o.y) })
-    // 晃完快速移走：判定“已经移走”之前的那一小段又快又长，按路程加权会把中心拖过去（2026-11-20 审查实测横移时偏 116pt）
+    // Moving away fast after the wiggle: the short stretch before "moved away" is decided is fast and long, and weighting by distance drags the center over (the 2026-11-20 review measured 116pt off on a horizontal move)
     for (amp, hz) in [(15.0, 2.0), (25.0, 2.5), (40.0, 3.0), (60.0, 3.0)] {
         addExtra(String(format: "晃 ±%.0fpt %.1fHz 后横移 1200pt", amp, hz), 2.0, { t in
             t < 1.5 ? CGPoint(x: o.x + amp * sin(2 * .pi * hz * t), y: o.y) : CGPoint(x: o.x + 1200 * min(1, (t - 1.5) / 0.5), y: o.y) })
@@ -1688,8 +1693,8 @@ if args.count >= 2, args[1] == "--pointing-sim" {
             let k: Double = t < 1.5 ? 0 : min(1, (t - 1.5) / 0.3)
             return CGPoint(x: o.x + amp * sin(2 * .pi * hz * min(t, 1.5)) + 210 * k, y: o.y + 210 * k) })
     }
-    // 晃得小、甩得快：甩走是先加速后减速（钟形速度），垂直于晃动方向。往回找“移走的那段”时不能越过折返点吃进晃动
-    // （2026-11-20 第二轮审查实测：结束时间提前到 0.2 秒左右，或者一路吃到开头、整段不剪，中心偏 500pt）
+    // Small wiggle, fast fling: the fling away accelerates then decelerates (bell-shaped speed), perpendicular to the wiggle. Searching back for "the moving-away part" mustn't cross the turning point into the wiggle
+    // (second review round, 2026-11-20, measured: the end time moved up to about 0.2 seconds, or it ate all the way to the start and cut nothing, with the center 500pt off)
     for (amp, hz) in [(8.0, 3.0), (10.0, 2.5), (15.0, 2.0)] {
         addExtra(String(format: "晃 ±%.0fpt %.1fHz 后甩上去 1400pt", amp, hz), 1.7, { t in
             if t < 1.5 { return CGPoint(x: o.x + amp * sin(2 * .pi * hz * t), y: o.y) }
@@ -1699,9 +1704,9 @@ if args.count >= 2, args[1] == "--pointing-sim" {
     }
     addExtra("晃 ±8pt 3.0Hz 后横移 8000pt/s", 1.7, { t in
         t < 1.5 ? CGPoint(x: o.x + 8 * sin(2 * .pi * 3 * t), y: o.y) : CGPoint(x: o.x + 8000 * min(0.15, t - 1.5), y: o.y) })
-    // 第三轮审查（2026-11-20）实测的几种：以前按“直线程度”找移走的那段，这些都会断在半路、整段不剪
+    // Cases measured in the third review round (2026-11-20): finding the moving-away part by "straightness" used to stop halfway on all of these and cut nothing
     func bell(_ u: Double) -> Double { let v = max(0, min(1, u)); return 10 * pow(v, 3) - 15 * pow(v, 4) + 6 * pow(v, 5) }
-    // 斜着往右上甩，撞到屏幕上沿（y = 0）后沿边滑：去点菜单栏右边
+    // Flung up and right at an angle, hitting the top edge of the screen (y = 0) and sliding along it: going to click the right side of the menu bar
     for deg in [45.0, 60.0, 75.0] {
         addExtra(String(format: "晃 ±10pt 后斜甩 %.0f° 撞上沿", deg), 1.8, { t in
             let x0: Double = o.x + 10 * sin(2 * .pi * 2.5 * min(t, 1.5))
@@ -1724,7 +1729,7 @@ if args.count >= 2, args[1] == "--pointing-sim" {
         let a: Double = 2 * .pi * 2 * min(t, 1.5)
         if t < 1.5 { return CGPoint(x: o.x + 30 * cos(a), y: o.y + 30 * sin(a)) }
         return CGPoint(x: o.x + 30, y: o.y + 800 * (t - 1.5)) })
-    // 第四轮审查：还在指的、离中心越来越远的，不能当成移走剪掉
+    // Fourth review round: still pointing while drifting further from the center mustn't be cut off as moving away
     addExtra("两团：晃 1.2 秒、慢移 200pt、再上下晃", 2.4, { t in
         if t < 1.2 { return CGPoint(x: o.x + 15 * sin(2 * .pi * 2.5 * t), y: o.y) }
         if t < 1.8 { return CGPoint(x: o.x + 200 * bell((t - 1.2) / 0.6), y: o.y) }
@@ -1733,28 +1738,28 @@ if args.count >= 2, args[1] == "--pointing-sim" {
         CGPoint(x: o.x + 200 * max(0, t - 1) + 15 * sin(2 * .pi * 2.5 * t), y: o.y) })
     addExtra("晃 1 秒后边上下晃边右挪 200pt", 2.0, { t in
         CGPoint(x: o.x + 200 * max(0, t - 1), y: o.y + 15 * sin(2 * .pi * 2.5 * t)) })
-    // 从静止开始画一大圈：开头那段弧会被当成“移过来”剔掉，结尾那段弧不能再被当成“移走”剔掉
+    // Drawing a big circle from rest: the opening arc gets removed as "moving in", and the closing arc mustn't also be removed as "moving away"
     for loops in [0.75, 1.0, 2.0] {
         addExtra(String(format: "从静止画大圈 r150 %g 圈", loops), 0.5 + loops, { t in
             let a: Double = 2 * Double.pi * max(0, min(loops, t - 0.5))
             return CGPoint(x: o.x + 150 * cos(a), y: o.y + 150 * sin(a)) })
     }
 
-    // 检查（灵敏度 0.5）：记了几次、每次的中心离该指的地方多远、结束时间在不在范围里。
-    // 每个用例跑完后光标停 0.6 秒再结束录制。不对的标 ✗，有 ✗ 时退出码为 1
+    // Checks (sensitivity 0.5): how many were recorded, how far each center is from where it should point, whether the end time is in range.
+    // After each case the cursor rests 0.6 seconds before the recording ends. Failures are marked ✗; with any ✗ the exit code is 1
     struct Expect { var ends: [ClosedRange<Double>]; var center: CGPoint?; var tol: CGFloat }
     var expects: [String: Expect] = [:]
-    /// ends：每次指示的结束时间范围（几个范围 = 应该记几次，空 = 不该记）；center 为 nil 时不查中心
+    /// ends: the end-time range of each point (n ranges = should record n times, empty = should record none); center nil means don't check the center
     func expect(_ name: String, _ ends: [ClosedRange<Double>], center: CGPoint? = CGPoint(x: 800, y: 500), tol: CGFloat = 20) {
         expects[name] = Expect(ends: ends, center: center, tol: tol)
     }
     for n in ["直线移动 600pt", "弧线移动", "移过头再拉回", "手抖 ±3pt", "边读边移", "逐行扫读 300pt/行", "单次划线来回 200pt"] { expect(n, []) }
-    expect("随手大范围乱移", [0.5...4.0], center: nil)   // 本来就不该算指，只是灵敏度 0.5 时会亮；不查中心
-    // 一直晃到最后、然后停住的：结束在停手前后（速度按往前 0.1 秒算，停手后头几帧还算在动，最多晚 0.15 秒）
+    expect("随手大范围乱移", [0.5...4.0], center: nil)   // Shouldn't count as pointing anyway, it just lights at sensitivity 0.5; don't check the center
+    // Wiggling to the end and then stopping: ends around when the hand stops (speed is computed over the previous 0.1 seconds, so the first frames after stopping still count as moving, at most 0.15 seconds late)
     for (name, seconds, _) in cases where expects[name] == nil { expect(name, [(seconds - 0.2)...(seconds + 0.15)]) }
     expect("晃 1.5 秒后移去顶栏", [1.2...1.8], tol: 10)
     expect("晃 1 秒、停 0.5 秒、再晃", [0.95...1.3, 2.4...2.75], tol: 10)
-    expect("h2s7 圈正文后停在按钮上", [2.25...2.5], center: CGPoint(x: 1420, y: 835), tol: 20)   // 圈的那段正文；以前 (1400,864) 在按钮上
+    expect("h2s7 圈正文后停在按钮上", [2.25...2.5], center: CGPoint(x: 1420, y: 835), tol: 20)   // The circled paragraph; it used to be (1400,864), on the button
     expect("h2s7 圈完搁着手抖 2pt", [2.25...2.5], center: CGPoint(x: 1420, y: 835), tol: 20)
     expect("绕圈 r50 1 秒后下移 50pt 慢慢挪", [0.95...1.3])
     expect("绕圈后慢挪 50pt/s 手抖 3pt", [0.95...1.5])
@@ -1762,12 +1767,12 @@ if args.count >= 2, args[1] == "--pointing-sim" {
     for (name, _, _) in extra where name.contains("后横移") || name.contains("后右下") || name.contains("后甩上去") || name.contains("撞上沿")
         || name.contains("带手抖") || name.contains("切线") || name.contains("坐标取整") { expect(name, [1.3...1.6], tol: 10) }
     expect("短促晃 0.3 秒后上甩 3000pt/s", [0.2...0.4], tol: 20)
-    expect("两团：晃 1.2 秒、慢移 200pt、再上下晃", [2.2...2.55], center: nil)   // 不查中心（两团之间），只查没被剪掉
+    expect("两团：晃 1.2 秒、慢移 200pt、再上下晃", [2.2...2.55], center: nil)   // Don't check the center (between the two clusters), only that nothing was cut off
     expect("晃 1 秒后边左右晃边右挪 200pt", [1.8...2.15], center: nil)
-    // 横着挪、上下小幅晃，和“边读边移”是一类（本来就不算指）：追踪器自己 1.3 秒左右判结束，挪的那段剪不剪都行
+    // Moving sideways with small up-and-down wiggles is the same kind as "边读边移" (moving while reading; not pointing anyway): the tracker decides the end itself at about 1.3 seconds, and cutting the moving part or not is both fine
     expect("晃 1 秒后边上下晃边右挪 200pt", [0.95...1.35], center: nil)
-    expect("从静止画大圈 r150 0.75 圈", [1.2...1.4], tol: 100)   // 没画满的圈：开头那段被剔掉，偏 96pt（main 也差不多）；结尾那段弧不能再被当成移走
-    expect("从静止画大圈 r150 1 圈", [1.4...1.6], tol: 45)   // 只画一圈时开头那段被剔掉，偏 40pt 左右（main 55pt）
+    expect("从静止画大圈 r150 0.75 圈", [1.2...1.4], tol: 100)   // An incomplete circle: the opening part is removed, 96pt off (main is about the same); the closing arc mustn't also be treated as moving away
+    expect("从静止画大圈 r150 1 圈", [1.4...1.6], tol: 45)   // With just one circle, the opening part is removed, about 40pt off (main 55pt)
     expect("从静止画大圈 r150 2 圈", [2.4...2.6], tol: 15)
 
     print("\n检查（灵敏度 0.5）：每次指示的 开始-结束 秒、中心")
@@ -1782,7 +1787,7 @@ if args.count >= 2, args[1] == "--pointing-sim" {
             tr.step(f(min(t, seconds)), t: t)
             t += 1.0 / 120
         }
-        tr.reset(final: true)   // 录制结束
+        tr.reset(final: true)   // Recording ends
         var problems: [String] = []
         if let x = expects[name] {
             if got.count != x.ends.count { problems.append("应记 \(x.ends.count) 次") }
@@ -1800,9 +1805,9 @@ if args.count >= 2, args[1] == "--pointing-sim" {
         let shown = got.isEmpty ? "（没有）" : got.map { String(format: "%.2f-%.2f (%.0f,%.0f)", $0.s, $0.e, $0.c.x, $0.c.y) }.joined(separator: "  ")
         print((problems.isEmpty ? "  ✓ " : "  ✗ ") + pad(name, 40) + shown + (problems.isEmpty ? "" : "   ← " + problems.joined(separator: "；")))
     }
-    // 手搁在鼠标上不动、只有手抖：光标停住不再记（只有晃动、点击、划选、滚动才截图），晃动检测就是几乎不动的鼠标能截图的唯一一条路，
-    // 滑杆每一档（含最高）都不该算指。抖动 = 三个 2~11Hz 的正弦叠加，再加每帧 ±幅度一半的随机抖（固定种子，每次一样）。
-    // 3pt 以内来回走不到 10pt，反转全被滞回（Pointing.countReversals 的 10pt）滤掉，这几行守的就是这个滞回；真正的余量看下面那张表
+    // Hand resting still on the mouse, only tremor: a resting cursor is no longer recorded (only wiggles, clicks, selections and scrolls get screenshots), so wiggle detection is the only way an almost-still mouse
+    // gets a screenshot; no slider level (the highest included) should count it as pointing. Tremor = three 2-11 Hz sines summed, plus random jitter of ±half the amplitude per frame (fixed seed, same every time).
+    // Within 3pt, back and forth never reaches 10pt and every reversal is filtered out by the hysteresis (the 10pt in Pointing.countReversals); these lines guard that hysteresis. The real margin is in the table below
     print("\n检查（每一档灵敏度）：手搁着不动、只有手抖 6 秒，不该算指")
     var seed: UInt64 = 0x5DEECE66D
     func noise() -> Double {   // -1…1
@@ -1828,13 +1833,13 @@ if args.count >= 2, args[1] == "--pointing-sim" {
         }
         print("  " + pad(String(format: "手抖 %.1fpt", amp), 28) + cols.joined())
     }
-    // 余量（只报数，不算对错）：比上面大一点的手抖、手搁着慢慢挪、小幅来回拨，每一档灵敏度各跑 6 秒，记了几次、最高亮到多少。
-    // 光标停住不再记之后，这是几乎不动的鼠标能截图的唯一一条路，要知道从哪一档、多大的动作起会算成指
-    seed = 0x2545F4914F6CDD1D   // 这张表自己的随机数，不跟着上面的用例变
+    // Margin (count only, not pass/fail): slightly bigger tremor than above, a resting hand drifting slowly, small back-and-forth nudges; 6 seconds at each sensitivity level, how many recorded and the highest intensity reached.
+    // Now that a resting cursor isn't recorded, this is the only way an almost-still mouse gets a screenshot; we need to know from which level and how big a movement it counts as pointing
+    seed = 0x2545F4914F6CDD1D   // This table's own random numbers, independent of the cases above
     print("\n余量（只报数）：每一档灵敏度 记了几次 / 最高亮度（— = 没记）")
     print(pad("", 30) + levels.map { String(format: "%-16.2f", $0) }.joined())
     var margin: [(String, (Double) -> CGPoint)] = []
-    // 手抖：上面那种（2~11Hz 正弦叠加 + 每帧随机抖一半幅度；随机那部分 120 次/秒，比真手抖跳得狠，偏保守）、只有正弦、只有每帧随机
+    // Tremor: the kind above (2-11 Hz sines summed + random jitter of half the amplitude per frame; the random part at 120 per second jumps harder than a real tremor, so it's on the safe side), sines only, per-frame random only
     for amp in [4.0, 5.0, 6.0] {
         margin.append((String(format: "手抖 %.0fpt（正弦+随机）", amp), { t in
             CGPoint(x: o.x + CGFloat(jitter(t, amp) + noise() * amp / 2), y: o.y + CGFloat(jitter(t + 0.37, amp) + noise() * amp / 2)) }))
@@ -1872,22 +1877,22 @@ if args.count >= 2, args[1] == "--pointing-sim" {
         }
         print(pad(name, 30) + cols.joined())
     }
-    // 截图和激光笔对上（要确保用户看到的激光笔跟实际截取的东西是一致的，这样用户明确知道什么时候会被截图）。
-    // 每帧 step 之后读 laserOn（录制时提示层就按它画），记下激光笔亮着的每一段，再看记下的指示：
-    // - 每次指示从激光笔亮起的那一刻开始（同一段亮光里接着又开始了一次的，从它自己亮起的那一刻），结束（截图的那一刻）时还亮着；
-    // - 每一段亮过的都记了（亮起时正在进行的那次指示）；录制结束时还没亮够 minShownAtEnd 的除外
+    // Screenshots match the laser (make sure the laser the user sees matches what is actually captured, so users know exactly when a screenshot is taken).
+    // After each frame's step, read laserOn (the hint layer draws by it while recording), record every stretch where the laser is lit, then look at the recorded points:
+    // - each point starts at the moment the laser lit (if another one starts within the same lit stretch, at the moment it lit itself) and is still lit when it ends (the moment of the screenshot);
+    // - every lit stretch was recorded (the point in progress when it lit), except those that hadn't been lit for minShownAtEnd when the recording ended
     struct LaserRun {
         var gestures: [(s: Double, e: Double, at: Double, c: CGPoint)] = []
-        var lit: [ClosedRange<Double>] = []      // 激光笔亮着的帧：第一帧…最后一帧
-        var showing: [ClosedRange<Double>] = []  // 只按 isShowing（不算亮起后至少亮 minShown）：以前激光笔亮着的样子
-        var unshown: [(s: Double, e: Double, at: Double)] = []   // 够上阈值、激光笔却没亮的：这次动作的开始、结束，够上阈值的时刻
+        var lit: [ClosedRange<Double>] = []      // Frames with the laser lit: first frame...last frame
+        var showing: [ClosedRange<Double>] = []  // By isShowing only (not counting the minimum minShown after lighting): how the laser used to be lit
+        var unshown: [(s: Double, e: Double, at: Double)] = []   // Reached the threshold but the laser never lit: this movement's start, end, and when it reached the threshold
         var onset: Double?
         var last = 0.0
-        var cuts: [Double] = []   // 激光笔马上熄掉的时刻（按下鼠标、录制结束）
-        var ends: [Double] = []   // 指示自己结束的时刻（停手、移走……；不是按下鼠标、滚动、录制结束）
+        var cuts: [Double] = []   // When the laser went out immediately (mouse pressed, recording ended)
+        var ends: [Double] = []   // When the point ended on its own (hand stopped, moved away...; not a mouse press, scroll or recording end)
     }
     let frame = 1.0 / 120
-    /// presses：这些时刻按下了鼠标（和录制时一样：指示就此结束，激光笔马上熄掉）；scrolls：这些时刻滚动了一下（指示结束，激光笔接着亮完）
+    /// presses: the mouse was pressed at these times (as while recording: the point ends there and the laser goes out immediately); scrolls: a scroll at these times (the point ends, the laser stays lit to the end)
     func laserRun(_ f: (Double) -> CGPoint, until: Double, sens: Double = 0.5, presses: [Double] = [], scrolls: [Double] = []) -> LaserRun {
         let tr = PointingTracker()
         tr.sensitivity = sens
@@ -1915,12 +1920,12 @@ if args.count >= 2, args[1] == "--pointing-sim" {
             r.last = t
             t += frame
         }
-        tr.reset(final: true)   // 录制结束
+        tr.reset(final: true)   // Recording ends
         r.cuts.append(t)
         return r
     }
     func laserMismatch(_ r: LaserRun) -> String? {
-        /// 落在第几段亮光里（每段从第一帧亮起、一直亮到最后一帧的下一帧之前）
+        /// Which lit stretch it falls in (each stretch lit from its first frame until just before the frame after its last)
         func seg(_ x: Double) -> Int? { r.lit.firstIndex { $0.lowerBound - 1e-9 <= x && x < $0.upperBound + frame } }
         var started = Set<Int>()
         for g in r.gestures {
@@ -1932,7 +1937,7 @@ if args.count >= 2, args[1] == "--pointing-sim" {
             if g.e < g.s || seg(g.e) == nil { return String(format: "截图的那一刻 %.2f 激光笔没亮着", g.e) }
         }
         for l in r.lit where !r.gestures.contains(where: { $0.s <= l.lowerBound + 1e-9 && l.lowerBound <= $0.at + 1e-9 }) {
-            // 激光笔马上熄掉（按下鼠标、录制结束）时还没亮够 minShownAtEnd 的不记
+            // When the laser goes out immediately (mouse pressed, recording ended) before it was lit for minShownAtEnd, it's not recorded
             let cut = r.cuts.contains { $0 > l.upperBound - 1e-9 && $0 <= l.upperBound + frame + 1e-9 }
             if cut, l.upperBound - l.lowerBound < PointingTracker.minShownAtEnd { continue }
             return String(format: "激光笔亮了 %.2f-%.2f，没记", l.lowerBound, l.upperBound)
@@ -1940,8 +1945,8 @@ if args.count >= 2, args[1] == "--pointing-sim" {
         return nil
     }
 
-    // 大幅慢扫、两头真停住 0.3~0.4 秒（审查：判定开始时“手没在动”就清空重来，会不会把这种扫的历史扔掉、再也亮不起来）。
-    // 2026-11-26 和改动前对比过：每一档记的次数一样（灵敏度 0.5 及以下本来就不亮）
+    // Wide slow sweeps that really stop at each end for 0.3-0.4 seconds (review: does clearing and starting over when "the hand isn't moving" at the start throw away the history of such sweeps so it never lights).
+    // Compared with before the change on 2026-11-26: the same counts at every level (at sensitivity 0.5 and below it didn't light anyway)
     var sweeps: [(String, Double, (Double) -> CGPoint)] = []
     for (span, pass, dwell) in [(400.0, 0.7, 0.3), (400.0, 0.6, 0.4), (500.0, 0.8, 0.3), (300.0, 0.7, 0.3), (400.0, 1.0, 0.3)] {
         sweeps.append((String(format: "慢扫 %.0fpt 每趟 %.1f 秒 两头停 %.1f 秒", span, pass, dwell), 6.0, { t in
@@ -1954,8 +1959,8 @@ if args.count >= 2, args[1] == "--pointing-sim" {
         }))
     }
 
-    // 改成“激光笔亮过才记”之前（262d2ee 的上一个提交）每个用例每一档记了几次：灵敏度 0 / 1/3 / 0.5 / 2/3 / 5/6 / 1。
-    // 之后不能比这多（激光笔那次改动只会少记：一帧都没亮、手已经停了才够上的不记）；判定规则有意改了再更新这张表
+    // How many each case recorded at each level before "record only after the laser lit" (the commit before 262d2ee): sensitivity 0 / 1/3 / 0.5 / 2/3 / 5/6 / 1.
+    // It mustn't record more than this afterwards (the laser change can only record fewer: not lit for a single frame, or reaching the threshold after the hand stopped, isn't recorded); update this table when the rules change on purpose
     let baseline: [String: String] = [
         "直线移动 600pt": "000000",
         "弧线移动": "000000",
@@ -2028,7 +2033,7 @@ if args.count >= 2, args[1] == "--pointing-sim" {
             } else {
                 gained.append(name + "：表里没有")
             }
-            // 以前（只按 isShowing 画）激光笔亮了多久：亮起后至少亮 minShown 之前，有多短的
+            // How long the laser used to be lit (drawn by isShowing only): how short they were, before the minimum minShown after lighting
             for g in r.gestures { if let l = r.showing.first(where: { $0.contains(g.s) }) { shortLit.append(l.upperBound - l.lowerBound) } }
             if let bad = laserMismatch(r) {
                 invariantBad += 1
@@ -2063,27 +2068,27 @@ if args.count >= 2, args[1] == "--pointing-sim" {
     func litText(_ r: LaserRun) -> String {
         r.lit.isEmpty ? "激光笔一帧都没亮" : "激光笔亮 " + r.lit.map { String(format: "%.2f-%.2f", $0.lowerBound, $0.upperBound) }.joined(separator: "、")
     }
-    // (a) 越过了阈值、激光笔没亮：ndt3（2026-11-26，0.6.1）在 Chrome 里快速移过来、轻轻晃了一下就停住（范围 56×41pt）。
-    // 移过来的那段 1.9 秒左右滑出 1.2 秒的窗口，剩下的轻轻一晃显得“集中在一处”，强度这才够；可这时手已经停了 0.1 秒多，
-    // 同一帧就判定停手、结束，激光笔一帧都没画，以前照样记成“指向 00:01-00:02”（0.71-1.79，从开始动算起）、截了图。
-    // 轨迹是录制里留下的：0.71 秒前是每 0.1 秒一个的光标位置，之后是这次指向每 0.05 秒一个点（像素 = pt，1920×1080 的外接屏）
+    // (a) Crossed the threshold but the laser didn't light: ndt3 (2026-11-26, 0.6.1) moved quickly into Chrome, wiggled gently once and stopped (range 56×41pt).
+    // The moving-in part slides out of the 1.2-second window around 1.9 seconds, and the remaining gentle wiggle looks "concentrated in one place", so only then is the intensity enough; but by then the hand had stopped for over 0.1 seconds,
+    // so the same frame decided it stopped and ended it, the laser wasn't drawn for a single frame, and it was still recorded as "point 00:01-00:02" (0.71-1.79, counted from the start of movement) with a screenshot.
+    // The path is what the recording kept: before 0.71 seconds the cursor position every 0.1 seconds, after that this point's samples every 0.05 seconds (pixels = pt, a 1920×1080 external display)
     let ndt3: [(Double, Double, Double)] = [
         (0.00, 538, 727), (0.14, 538, 727), (0.24, 550, 729), (0.34, 754, 773), (0.44, 930, 784), (0.54, 1027, 785), (0.64, 1143, 785),
         (0.71, 1188, 785), (0.76, 1199, 788), (0.82, 1213, 797), (0.88, 1234, 815), (0.93, 1241, 822), (0.98, 1244, 826), (1.04, 1244, 826),
         (1.10, 1241, 823), (1.16, 1223, 814), (1.21, 1218, 811), (1.28, 1216, 808), (1.34, 1216, 807), (1.39, 1216, 807), (1.46, 1216, 807),
         (1.52, 1216, 806), (1.58, 1216, 804), (1.63, 1213, 800), (1.69, 1209, 794), (1.76, 1208, 792),
     ]
-    for sens in [0.5236, 0.5] {   // 用户当时的灵敏度、默认值
-        // 这里查的是“够上阈值时手已经停了，不亮不记”：按不认“甩过来”的判断跑（认了的话甩完拉回那一下根本够不上阈值，
-        // 见 pointingApproachSim 里的 ndt3）
+    for sens in [0.5236, 0.5] {   // The user's sensitivity at the time, and the default
+        // This checks "the hand had already stopped when the threshold was reached: no light, not recorded", run without "fling in" recognition (with it, the pull-back after the fling doesn't reach the threshold at all,
+        // see ndt3 in pointingApproachSim)
         PointingTracker.approachGuard = false
         defer { PointingTracker.approachGuard = true }
         let r = laserRun(replay(ndt3), until: 9.4, sens: sens)
         verdict(String(format: "ndt3 移过来轻轻晃一下（灵敏度 %.2f）", sens), r.gestures.isEmpty && r.lit.isEmpty && !r.unshown.isEmpty,
                 "录制时记了 0.71-1.79；" + unshownText(r) + "现在" + gestureText(r) + "，" + litText(r))
     }
-    // (a) 合成的：左右晃 25pt 2.5Hz，在激光笔快要亮起时停手（强度平滑过，够上阈值比轨迹晚一点）。
-    // 停手后才够上的，不亮、不记；还在晃时够上的，亮、记。停手时刻每 0.02 秒试一次
+    // (a) Synthetic: wiggling left and right 25pt at 2.5 Hz, stopping just as the laser is about to light (the intensity is smoothed, so it reaches the threshold a bit later than the path).
+    // Reached after stopping: no light, not recorded; reached while still wiggling: lit, recorded. Tries a stop time every 0.02 seconds
     var stoppedBeforeLit = 0
     for k in 0...10 {
         let stop = 0.4 + 0.02 * Double(k)
@@ -2093,13 +2098,13 @@ if args.count >= 2, args[1] == "--pointing-sim" {
         verdict(String(format: "左右晃 25pt 晃到 %.2f 秒停手", stop), ok, unshownText(r) + gestureText(r) + "，" + litText(r))
     }
     verdict("  其中停手后才够上阈值的（激光笔没亮、没记）", stoppedBeforeLit > 0, "\(stoppedBeforeLit) 次")
-    // (b) 亮了：记一次，开始 = 亮起的那一刻，截图的那一刻还亮着
+    // (b) Lit: recorded once, start = the moment it lit, still lit at the moment of the screenshot
     let wag: (Double) -> CGPoint = { t in CGPoint(x: o.x + 25 * sin(2 * .pi * 2.5 * min(t, 1.5)), y: o.y) }
     let full = laserRun(wag, until: 2.1)
     let firstLit = full.lit.first?.lowerBound ?? -1
     verdict("左右晃 25pt 1.5 秒", full.gestures.count == 1 && full.gestures[0].s == firstLit && laserMismatch(full) == nil,
             gestureText(full) + "，" + litText(full))
-    // 刚亮起就按下了鼠标：激光笔马上熄掉，只闪了一下的不记；亮够了的照记，截图的那一刻还亮着
+    // Mouse pressed right after it lit: the laser goes out immediately; a mere flash isn't recorded, one lit long enough still is, and it's still lit at the moment of the screenshot
     let onset = full.onset ?? 0.5
     func stopAt(_ k: Double) -> (Double) -> CGPoint { { t in wag(min(t, k)) } }
     let clicked = laserRun(stopAt(onset + 0.05), until: onset + 1.5, presses: [onset + 0.05])
@@ -2108,16 +2113,16 @@ if args.count >= 2, args[1] == "--pointing-sim" {
     let clicked2 = laserRun(stopAt(onset + 0.3), until: onset + 1.5, presses: [onset + 0.3])
     let clicked2Lit = clicked2.lit.first.map { $0.upperBound - $0.lowerBound } ?? 0
     verdict("亮起 0.3 秒后按下鼠标", clicked2.gestures.count == 1 && clicked2Lit < 0.35 && laserMismatch(clicked2) == nil, gestureText(clicked2) + "，" + litText(clicked2))
-    // 刚亮起就滚动了一下（指示就此结束）：激光笔接着亮够 minShown，照记
+    // A scroll right after it lit (the point ends there): the laser stays lit for minShown, still recorded
     let scrolled = laserRun(stopAt(onset + 0.05), until: onset + 1.5, scrolls: [onset + 0.05])
     let litFor = scrolled.lit.first.map { $0.upperBound - $0.lowerBound } ?? 0
     verdict("亮起 0.05 秒就滚动了一下", scrolled.gestures.count == 1 && litFor >= PointingTracker.minShown - frame && laserMismatch(scrolled) == nil,
             gestureText(scrolled) + "，" + litText(scrolled))
-    // 录制结束：激光笔亮了不到 minShownAtEnd 就停止录制的不记，亮够了的记
+    // Recording ends: if recording stops before the laser was lit for minShownAtEnd, it isn't recorded; lit long enough, it is
     let early = laserRun(wag, until: onset + 0.05)
     verdict(String(format: "亮起 0.05 秒就停止录制"), early.gestures.isEmpty && laserMismatch(early) == nil, gestureText(early) + "，" + litText(early))
-    // 指示自己结束（手停了）时激光笔才亮了几帧，紧接着按下鼠标 / 停止录制：激光笔马上熄掉，亮了不到 minShownAtEnd，不记。
-    // 晃到不同时刻停手，找出“自己结束时激光笔亮了不到 minShownAtEnd”的几次，在结束后的下一帧按下鼠标
+    // The point ends on its own (the hand stopped) when the laser has been lit only a few frames, and right after that the mouse is pressed / recording stops: the laser goes out immediately, lit for less than minShownAtEnd, not recorded.
+    // Stop the wiggle at different times, find the ones where "the laser was lit for less than minShownAtEnd when it ended on its own", and press the mouse on the frame after the end
     var shortFinish = 0
     for k in 0...20 {
         let stop = 0.4 + 0.01 * Double(k)
@@ -2137,12 +2142,12 @@ if args.count >= 2, args[1] == "--pointing-sim" {
     verdict(String(format: "亮起 0.3 秒后停止录制"), late.gestures.count == 1 && late.gestures[0].s == late.lit.first?.lowerBound && laserMismatch(late) == nil,
             gestureText(late) + "，" + litText(late))
 
-    // 用户（2026-11-26）：激光笔不要太敏感（亮了就会截图）。长距离快速移动、慢慢划一道长弧线、鼠标搁着不动，
-    // 默认灵敏度及以下一帧都不该亮、不记。前五条是录制里记下的真实轨迹（每 0.1 秒一个光标位置，录制时只记这么密；pt）：
-    // fd5x 从右上角斜穿到左下角约 1500pt（0.9 秒，这台 Mac 的内建屏 1496×967pt，14 个点）；rxv2 斜着移约 550pt、越来越慢（同一块内建屏，8 个点）；
-    // hbbx 从左下往上甩约 1060pt（0.3 秒）、asqr 先慢慢往下挪再一下甩下去约 700pt（14 个点）：这两段录在另一台 Mac 的内建屏上（1920×1240，按录屏像素当 pt）；
-    // xbps 斜着移约 900pt（0.5 秒）：录在外接屏上（1920×1080，y 到了 1009，超出内建屏的 967）。hbbx 只有 6 个点、xbps 7 个，偏稀，所以另有合成的。
-    // 这几段在录制里本来也没亮（--pointing-replay 核对过）
+    // The laser shouldn't be too sensitive (lighting means a screenshot). Long fast moves, slowly drawing a long arc, a mouse resting still:
+    // at the default sensitivity and below, not a single frame should light and nothing is recorded. The first five are real paths from recordings (cursor position every 0.1 seconds, as dense as recordings get; pt):
+    // fd5x crosses diagonally from top right to bottom left, about 1500pt (0.9 seconds, this Mac's built-in display 1496×967pt, 14 points); rxv2 moves diagonally about 550pt, slowing down (same built-in display, 8 points);
+    // hbbx flings up from the bottom left about 1060pt (0.3 seconds), asqr first drifts slowly down then flings down about 700pt (14 points): these two were recorded on another Mac's built-in display (1920×1240, screen-video pixels taken as pt);
+    // xbps moves diagonally about 900pt (0.5 seconds): recorded on an external display (1920×1080, y reaches 1009, beyond the built-in display's 967). hbbx has only 6 points and xbps 7, rather sparse, so there are synthetic ones too.
+    // None of these lit in the recordings either (checked with --pointing-replay)
     print("\n检查（默认灵敏度及以下）：长距离快移、长弧线、鼠标不动，激光笔一帧都不亮、不记")
     let fd5x: [(Double, Double, Double)] = [
         (0.00, 1443, 129), (0.10, 1256, 288), (0.20, 989, 521), (0.30, 749, 650), (0.40, 579, 717), (0.50, 406, 747), (0.60, 299, 781),
@@ -2181,7 +2186,7 @@ if args.count >= 2, args[1] == "--pointing-sim" {
         return CGPoint(x: 200 + 1200 * k, y: 900 - 500 * sin(.pi * k)) }))
     calm.append(("鼠标不动 8 秒", 8, { _ in o }))
     calm.append(("鼠标不动 8 秒、中间被碰了一下 6pt", 8, { t in t > 3 && t < 3.1 ? CGPoint(x: o.x + 6, y: o.y + 3) : o }))
-    // 手搁在鼠标上、一直有手抖（2~11Hz 正弦叠加，8 秒）：上面“手抖”那张表只看记没记，这里连激光笔一帧都不许亮
+    // A hand resting on the mouse with constant tremor (2-11 Hz sines summed, 8 seconds): the "tremor" table above only checks whether it recorded; here the laser mustn't light for even one frame
     for amp in [1.0, 2.0, 3.0] {
         calm.append((String(format: "手搁着、手抖 %.0fpt 8 秒", amp), 8, { t in
             CGPoint(x: o.x + CGFloat(jitter(t, amp)), y: o.y + CGFloat(jitter(t + 0.37, amp))) }))
@@ -2203,10 +2208,10 @@ if args.count >= 2, args[1] == "--pointing-sim" {
     exit(failed == 0 ? 0 : 1)
 }
 
-// 调试：用一段录制里记下的光标位置重跑晃动检测，看激光笔哪段亮、记了哪几次指向、哪次越过了阈值却没亮（不记）。
-// 轨迹是录制时每 0.1 秒记一次的光标位置，加上记下的指向、拖拽每 0.05 秒一个点，按 120Hz 线性插值：和录制时每帧的位置不完全一样，
-// 阈值附近的结果可能差一点。点击、拖拽、滚动的那段时间和录制时一样清空轨迹（按下鼠标时激光笔马上熄掉）。灵敏度默认用现在设置里的值
-//   SayHere --pointing-replay <会话目录> [灵敏度]
+// Debug: rerun wiggle detection along the cursor positions saved in a recording, to see which stretches the laser lit, which points were recorded, and which crossed the threshold without lighting (not recorded).
+// The path is the cursor position saved every 0.1 seconds while recording, plus a point every 0.05 seconds for recorded points and drags, linearly interpolated at 120 Hz: not exactly the per-frame positions
+// while recording, so results near the threshold may differ slightly. During clicks, drags and scrolls the path is cleared as while recording (a mouse press puts the laser out immediately). Sensitivity defaults to the current setting
+//   SayHere --pointing-replay <session dir> [sensitivity]
 if args.count >= 3, args[1] == "--pointing-replay" {
     let dir = URL(fileURLWithPath: (args[2] as NSString).expandingTildeInPath)
     guard let events = try? JSONDecoder().decode([InputEvent].self, from: Data(contentsOf: dir.appendingPathComponent(".raw-events.json"))) else {
@@ -2214,15 +2219,15 @@ if args.count >= 3, args[1] == "--pointing-replay" {
     }
     let meta = (try? JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent(".meta.json")))) as? [String: Any] ?? [:]
     let diag = (try? JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent(".diag.json")))) as? [String: Any] ?? [:]
-    // 坐标是按录屏宽高归一化的；检测按屏幕 point 算。录屏最长边限 1920 像素，不一定等于 point：按显示器名字找这台 Mac 上的屏幕
+    // Coordinates are normalized to the screen video's width and height; detection works in screen points. The screen video's longest side is capped at 1920 pixels, not necessarily equal to points: find the screen on this Mac by display name
     let name = meta["displayName"] as? String
     let video = CGSize(width: meta["videoWidth"] as? Double ?? 1920, height: meta["videoHeight"] as? Double ?? 1080)
     let screen = NSScreen.screens.first { $0.localizedName == name }?.frame.size
     let size = screen ?? video
     print("屏幕 \(name ?? "?")：\(Int(size.width))×\(Int(size.height))pt" + (screen == nil ? "（这台 Mac 上没找到这块屏，按录屏像素当 point 算）" : ""))
     var keys: [(t: Double, p: CGPoint)] = []
-    // press：按下了鼠标（激光笔马上熄掉）；滚动不是。滚动事件只有以前的版本录的里有：现在不录滚动，但录制时滚一下照样结束指示，
-    // 重跑新的录制时这里不知道那次滚动（可能把那次指示接着算下去）
+    // press: the mouse was pressed (the laser goes out immediately); a scroll isn't. Only recordings from older versions have scroll events: scrolls aren't recorded now, but a scroll while recording still ends the point,
+    // and when rerunning a newer recording this doesn't know about that scroll (it may keep counting that point on)
     var resets: [(range: ClosedRange<Double>, press: Bool)] = []
     func pt(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: x * size.width, y: y * size.height) }
     for e in events {
@@ -2269,10 +2274,10 @@ if args.count >= 3, args[1] == "--pointing-replay" {
     exit(0)
 }
 
-// 调试：把一段录音按实时节奏（或加速）喂给云端实时转写：测停止后多久拿到结果、实际上传了多少秒（只传说话的部分），打印分句和时间戳
-//   SayHere --cloud-stream <音视频文件> [倍速，默认 1]
-// 调试：整段重推（实时连接出问题后的备用办法），打印耗时和结果
-//   SayHere --replay <音视频文件>
+// Debug: feed a recording to cloud real-time transcription at real-time pace (or faster): measure how long after stopping the result arrives and how many seconds were actually uploaded (speech only); prints the sentences and timestamps
+//   SayHere --cloud-stream <audio/video file> [speed, default 1]
+// Debug: resend the whole thing (the fallback when the real-time connection fails); prints the time taken and the result
+//   SayHere --replay <audio/video file>
 if args.count >= 3, args[1] == "--replay" {
     let sem = DispatchSemaphore(value: 0)
     Task {
@@ -2288,10 +2293,10 @@ if args.count >= 3, args[1] == "--replay" {
     exit(0)
 }
 
-//   评测用的选项：--json <输出文件> 把结果写成 JSON；--provider soniox|elevenlabs 只用这一家；--soniox '<json>' 合并进 Soniox 的会话配置（context、
-//   language_hints、enable_endpoint_detection …；值为 null 删掉默认项）；--screen-text <文件> 当作按下快捷键时读到的屏幕文字
-//   （和 App 一样切词放进 context.terms，转完做拼音兜底，JSON 里多 screenTerms / backstopSwaps / backstopSegments）
-//   词表：默认是空的（调试命令都不读调试版自己的词表，见 useScratchVocabulary）；要把调试版的词表当提示发给识别，加 --use-vocabulary
+//   Options for evals: --json <output file> writes the result as JSON; --provider soniox|elevenlabs uses only that one; --soniox '<json>' is merged into Soniox's session config (context,
+//   language_hints, enable_endpoint_detection ...; a null value removes the default); --screen-text <file> is used as the screen text read when the shortcut was pressed
+//   (split into terms and put into context.terms as the app does, with the pinyin backstop after transcription; the JSON gains screenTerms / backstopSwaps / backstopSegments)
+//   Vocabulary: empty by default (debug commands never read the debug build's own vocabulary, see useScratchVocabulary); to send the debug build's vocabulary to recognition as hints, add --use-vocabulary
 if args.count >= 3, args[1] == "--cloud-stream" {
     FileHandle.standardError.write(Data((useDebugVocabulary ? "词表：调试版自己的（\(Vocabulary.termsForRecognition.count) 个词，--use-vocabulary）\n"
                                          : "词表：空（调试命令默认不带；要带调试版的词表加 --use-vocabulary）\n").utf8))
@@ -2305,7 +2310,7 @@ if args.count >= 3, args[1] == "--cloud-stream" {
         CloudTranscriber.debugSonioxConfig = obj
     }
     CloudTranscriber.keepDebugTokens = args.contains("--tokens")
-    // --provider soniox|elevenlabs：只用这一家（elevenlabs 要环境变量 ELEVENLABS_API_KEY）
+    // --provider soniox|elevenlabs: use only that one (elevenlabs needs the ELEVENLABS_API_KEY environment variable)
     if let i = args.firstIndex(of: "--provider"), i + 1 < args.count {
         guard let p = CloudTranscriber.Provider(rawValue: args[i + 1]) else { print("--provider 只能是 soniox 或 elevenlabs"); exit(1) }
         CloudTranscriber.debugProvider = p
@@ -2318,7 +2323,7 @@ if args.count >= 3, args[1] == "--cloud-stream" {
             var pcm = samples.map { Int16(max(-1, min(1, $0)) * 32_767) }
             let data = Data(bytes: &pcm, count: pcm.count * 2)
             let c = CloudTranscriber(t0: 0)
-            // --screen-text <文件>：当作按下快捷键时读到的屏幕文字，和 App 一样切词放进开流的配置，转完再做拼音兜底
+            // --screen-text <file>: used as the screen text read when the shortcut was pressed; split into terms and put into the stream config as the app does, then the pinyin backstop after transcription
             var screenRead: ScreenContext.Read?
             if let i = args.firstIndex(of: "--screen-text"), i + 1 < args.count {
                 let text = (try? String(contentsOfFile: args[i + 1], encoding: .utf8)) ?? ""
@@ -2358,11 +2363,11 @@ if args.count >= 3, args[1] == "--cloud-stream" {
                     "language": out?.language ?? NSNull(), "model": out?.model ?? NSNull(),
                     "segments": (out?.segments ?? []).map { seg -> [String: Any] in
                         var d: [String: Any] = ["text": seg.text, "start": seg.start, "end": seg.end]
-                        if let u = seg.unsure { d["unsure"] = u }   // 识别器没把握的字的位置（拼音兜底只换这些地方）
+                        if let u = seg.unsure { d["unsure"] = u }   // Positions of characters the recognizer wasn't sure about (the pinyin backstop only swaps these)
                         return d
                     }]
                 obj.merge(backstop) { a, _ in a }
-                if args.contains("--tokens") { obj["tokens"] = c.finalTokens }   // Soniox 定下来的 token 原样（看停顿处的标点、<end> 用）
+                if args.contains("--tokens") { obj["tokens"] = c.finalTokens }   // Soniox's final tokens as is (to look at punctuation at pauses, <end>)
                 try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]).write(to: URL(fileURLWithPath: jsonOut))
             }
         } catch { print("失败:", error.localizedDescription) }
@@ -2371,8 +2376,8 @@ if args.count >= 3, args[1] == "--cloud-stream" {
     exit(0)
 }
 
-// 调试：本地边录边转——按实时速度把音频喂给 LocalStreamTranscriber，测停止后多久出结果（模型先加载好，不计时）
-//   SayHere --local-stream <音视频文件> [倍速，默认 1] [--json <输出文件>]
+// Debug: local transcription while recording: feed audio to LocalStreamTranscriber at real-time speed and measure how long after stopping the result arrives (the model is loaded first, not timed)
+//   SayHere --local-stream <audio/video file> [speed, default 1] [--json <output file>]
 if args.count >= 3, args[1] == "--local-stream" {
     let url = URL(fileURLWithPath: args[2])
     let speed = args.count >= 4 ? Double(args[3]) ?? 1 : 1
@@ -2411,8 +2416,8 @@ if args.count >= 3, args[1] == "--local-stream" {
     exit(0)
 }
 
-// 评测用：打印一次录制送去整理的内容（JSON）：每句的时间、原始转写、整理后的文字，以及屏幕词表（和 App 拼的一样）
-//   SayHere --polish-input <会话目录>
+// For evals: print what one recording sends to cleanup (JSON): each sentence's time, the raw transcript, the cleaned-up text, and the screen vocabulary (built as the app does)
+//   SayHere --polish-input <session dir>
 if args.count >= 3, args[1] == "--polish-input" {
     let dir = URL(fileURLWithPath: args[2])
     guard let data = try? Data(contentsOf: dir.appendingPathComponent("transcript.json")),
@@ -2423,7 +2428,7 @@ if args.count >= 3, args[1] == "--polish-input" {
     let parts = TranscriptPolisher.screenParts(events: events, ocrTexts: ocr, transcript: tr.segments.map { $0.raw ?? $0.text })
     let obj: [String: Any] = [
         "language": tr.language ?? NSNull(), "model": tr.model ?? NSNull(), "polishModel": tr.polishModel ?? NSNull(),
-        // 和 App 一样只留有关的截图文字；screenFull 是不筛的（以前的做法），评测比较用
+        // Like the app, keep only the relevant screenshot text; screenFull is unfiltered (the old approach), for eval comparisons
         "screen": parts.text, "screenFull": TranscriptPolisher.capped(parts.structLines + parts.ocrLines, limit: 2500),
         "segments": tr.segments.map { ["start": $0.start, "end": $0.end, "raw": $0.raw ?? $0.text, "text": $0.text] }]
     let out = try! JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys, .withoutEscapingSlashes])
@@ -2431,19 +2436,19 @@ if args.count >= 3, args[1] == "--polish-input" {
     exit(0)
 }
 
-// 调试：整理时发的屏幕文字只留和说的话有关的截图文字行（ScreenFilter）。先跑一组内置的例子（不联网、不读录音）；
-// 给了参考结果（评测脚本写的 JSON）就再对着评测集里的真录音逐行比对：
-// 按 App 的拼法重新拼出结构化的行和截图文字的行、筛完留下的行、最后发出去的文字，都要和参考实现一模一样
-//   SayHere --screen-filter-check [参考结果.json]
-// 调试：等几秒（切到要看的 App、点进输入框）后读一次按下快捷键时会读的屏幕文字，打印从哪读的、读了多久、切出的词（只在本机打印）
-//   SayHere --screen-read [等几秒，默认 3] [--pid <进程号>：读这个 App，不管它在不在最前面（量时间用，后台 App 的焦点不一定对）]
+// Debug: the screen text sent with cleanup keeps only the screenshot-text lines related to what was said (ScreenFilter). First runs a set of built-in examples (no network, no recordings read);
+// given reference results (JSON written by the eval script), also compares line by line against the real recordings in the eval set:
+// the structured lines and screenshot-text lines rebuilt the app's way, the lines kept after filtering, and the final text sent must all match the reference implementation exactly
+//   SayHere --screen-filter-check [reference.json]
+// Debug: wait a few seconds (switch to the app to look at, click into the input field), then read the screen text that pressing the shortcut would read; prints where it read from, how long it took and the terms extracted (printed locally only)
+//   SayHere --screen-read [seconds to wait, default 3] [--pid <pid>: read this app whether or not it's frontmost (for timing; a background app's focus may be off)]
 if args.count >= 2, args[1] == "--screen-read" {
     let delay = args.count >= 3 ? Double(args[2]) ?? 3 : 3
     Thread.sleep(forTimeInterval: delay)
     let pidArg = args.firstIndex(of: "--pid").flatMap { $0 + 1 < args.count ? pid_t(args[$0 + 1]) : nil }
     let front = pidArg.flatMap { NSRunningApplication(processIdentifier: $0) } ?? NSWorkspace.shared.frontmostApplication
-    // --survey：把这个 App 主窗口的辅助功能树按读屏的问法（ScreenContext.node）走一遍（最多 3,000 个、3 秒），数有几个没问清（failed）、
-    // 几个不全（partial）、各是什么错。--enable：网页树原来关着的先打开（和录制时一样），分别在 0、0.5、1、2 秒时走，量完关回去
+    // --survey: walk this app's main-window accessibility tree the way the screen read asks (ScreenContext.node) (at most 3,000 elements, 3 seconds), counting how many weren't answered (failed),
+    // how many were incomplete (partial), and with which errors. --enable: turn the web tree on first if it was off (as while recording), walk it at 0, 0.5, 1 and 2 seconds, and turn it back off afterwards
     if args.contains("--survey"), let pid = front?.processIdentifier {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.1)
@@ -2478,14 +2483,14 @@ if args.count >= 2, args[1] == "--screen-read" {
                          codes.isEmpty ? "无" : codes.map { "\($0.key)×\($0.value)" }.joined(separator: " "),
                          protectedCodes.isEmpty ? "值" : protectedCodes.map { "\($0.key)×\($0.value)" }.joined(separator: " ")))
         }
-        // exit 不走 defer：在这里关回去
+        // exit skips defer: turn it back off here
         if turnedOn { AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanFalse) }
         var after: AnyObject?
         AXUIElementCopyAttributeValue(app, "AXManualAccessibility" as CFString, &after)
         print("开过网页树：\(turnedOn)；现在 AXManualAccessibility = \(after.map { "\($0)" } ?? "nil")")
         exit(0)
     }
-    // --times N：同一个进程里连读 N 次（第一次要加载系统的文字识别模型，App 里录过一次之后就是后面的速度）
+    // --times N: read N times in a row in the same process (the first loads the system's text-recognition model; after one recording in the app, it runs at the later speed)
     let times = args.firstIndex(of: "--times").flatMap { $0 + 1 < args.count ? Int(args[$0 + 1]) : nil } ?? 1
     for _ in 1..<max(1, times) { print("  预读", ScreenContext.read(front: front, started: CACurrentMediaTime()).readMs, "ms") }
     let r = ScreenContext.read(front: front, started: CACurrentMediaTime())
@@ -2495,7 +2500,7 @@ if args.count >= 2, args[1] == "--screen-read" {
     exit(0)
 }
 
-// 自检：按下快捷键时读屏 → 切词、合进开流配置、等待的退路，停止后的拼音兜底（不联网、不读屏、不碰词表）
+// Self-check: screen read when the shortcut is pressed → term extraction, merging into the stream config, the fallback when waiting, the pinyin backstop after stopping (no network, no screen read, doesn't touch the vocabulary)
 if args.count >= 2, args[1] == "--screen-context-check" {
     var failed = 0, total = 0
     func check(_ ok: Bool, _ name: String, _ detail: @autoclosure () -> String = "") {
@@ -2505,7 +2510,7 @@ if args.count >= 2, args[1] == "--screen-context-check" {
     }
     func terms(_ s: String...) -> [String] { ScreenContext.terms(from: s) }
 
-    // 切词：仿照五个真实错例写的、用户正在回复的那条消息切出来要有对的词
+    // Term extraction: a message the user is replying to, written after five real error cases, must yield the right words
     var t = terms("你先发邮件问一下也可以")
     check(t.contains("问一下") && t.contains("邮件"), "cb47：问|一下 拼回“问一下”（不然会听成“炖一下”）", "\(t)")
     t = terms("转写改用本机，结果先存一份草稿")
@@ -2519,31 +2524,31 @@ if args.count >= 2, args[1] == "--screen-context-check" {
     check(!t.contains("了是否") && !t.contains("在临时") && t.contains("临时"), "虚字打头的单字不和后面的词拼", "\(t)")
     t = terms("试着划选这句话里的几个字就行")
     check(t.contains("划选") && !t.contains("里的") && !t.contains("个字") && !t.contains("试着"), "整句拆成单字时，带虚字的两个字不拼", "\(t)")
-    // 日文、去重、出现多的在前
+    // Japanese, deduplication, most frequent first
     t = terms("明日の会議資料を確認してください", "会議は午後です")
     check(t.first == "会議" && t.contains("資料"), "日文按日文分词；出现两次的“会議”排第一", "\(t)")
     t = terms("Supabase supabase SUPABASE Postgres")
     check(t == ["Supabase", "Postgres"], "不分大小写去重，留第一次的写法", "\(t)")
-    // 密钥、编号、长数字、网址、邮箱、路径都不要
+    // No keys, IDs, long numbers, URLs, emails or paths
     t = terms("token sk-proj-a8F3kd92LmQ7x 验证码 482913 订单 PROJ-12345 电话 13800138000 https://example.com/a?b=1 me@example.com ~/Documents/plan.md 密码 P4ssw0rd 2026 年")
     let leaked = ["a8F3kd92LmQ7x", "482913", "12345", "13800138000", "example", "me@example.com", "Documents", "P4ssw0rd", "2026"]
         .filter { bad in t.contains { $0.contains(bad) } }
     check(leaked.isEmpty && t.contains("验证码"), "像密钥、编号、长数字、网址、邮箱、路径的都不放", "漏了 \(leaked)，\(t)")
-    // 不带数字的密钥、密码：整串在分词之前去掉（分词会在 / + - _ 处切开，碎片单看都不像）
+    // Keys and passwords without digits: the whole string is removed before word splitting (splitting cuts at / + - _, and the pieces alone don't look like one)
     t = terms("恢复码 abcd-efgh-ijkl-mnop 密钥 sk-proj-AbCdEfGhIjKlMnOpQrSt 密码 kXpQrTzWmB 令牌 dGhpcyBpcyBzZWNyZXQ= 还有 Gh_AbcdEfghIjklMnopQrst")
     let fragments = ["abcd", "efgh", "ijkl", "mnop", "AbCdEfGhIjKlMnOpQrSt", "kXpQrTzWmB", "dGhpcyBpcyBzZWNyZXQ", "proj", "AbcdEfghIjklMnopQrst"]
         .filter { bad in t.contains { $0.lowercased().contains(bad.lowercased()) } }
     check(fragments.isEmpty && t.contains("恢复") && t.contains("密钥"), "不带数字的密钥、恢复码、大小写乱跳的密码：整串连碎片都不放", "漏了 \(fragments)，\(t)")
     t = terms("GitHub iPhone OpenAI macOS YouTube McDonald ScreenContext")
     check(["GitHub", "iPhone", "OpenAI", "YouTube", "McDonald", "ScreenContext"].allSatisfy(t.contains), "驼峰写的产品名照留", "\(t)")
-    // 长度：汉字 2–6 个，拉丁 ≤30
+    // Length: 2-6 Chinese characters, Latin ≤30
     t = terms("中华人民共和国国务院 \(String(repeating: "x", count: 31)) ab")
     check(!t.contains("中华人民共和国国务院") && !t.contains(where: { $0.count > 30 }) && t.contains("ab"), "太长的不放", "\(t)")
-    // 上限
+    // Cap
     t = ScreenContext.terms(from: [(0..<300).map { "Word\(String(UnicodeScalar(65 + $0 % 26)!))\(String(UnicodeScalar(97 + $0 / 26 % 26)!))x" }.joined(separator: " ")])
     check(t.count == 100, "最多 100 个", "\(t.count)")
 
-    // 合进开流的配置：没有屏幕词时和以前一模一样；词表在前、屏幕词在后、不分大小写去重
+    // Merged into the stream config: with no screen terms, exactly as before; vocabulary first, screen terms after, deduplicated case-insensitively
     func ctxTerms(_ c: [String: Any]) -> [String]? { (c["context"] as? [String: Any])?["terms"] as? [String] }
     var c = CloudTranscriber.sonioxConfig(model: "stt-rt-v6", vocabulary: [], screen: [])
     check(c["context"] == nil && c.count == 5, "没词表、没屏幕词：没有 context（和以前一样）", "\(c)")
@@ -2556,7 +2561,7 @@ if args.count >= 2, args[1] == "--screen-context-check" {
     let capped = ScreenContext.merged(vocabulary: longVocab, screen: ["内测"])
     check(capped.count == longVocab.count, "词表已经很长：屏幕词不加，免得超过 Soniox 的 context 上限", "\(capped.count)")
 
-    // 等待的退路：读得慢就不等（到点返回 nil，配置照旧发），读得快就用
+    // The fallback when waiting: if the read is slow, don't wait (returns nil when time's up and the config is sent as is); if it's fast, use it
     let slow = ScreenContextRead(keyDown: CACurrentMediaTime()) { Thread.sleep(forTimeInterval: 1.2); return ScreenContext.Read(source: "ax", terms: ["慢"]) }
     var t0 = CACurrentMediaTime()
     let late = slow.wait(until: slow.keyDown + 0.3)
@@ -2569,7 +2574,7 @@ if args.count >= 2, args[1] == "--screen-context-check" {
     let got = fast.wait(until: fast.keyDown + ScreenContext.configDeadline)
     waited = CACurrentMediaTime() - t0
     check(got?.terms == ["快"] && waited < 0.4, "读得快：读完就用", "\(String(describing: got))")
-    // 开流的配置走的那条等待（CloudTranscriber.awaitScreen）：没有读屏当场回调 nil；读得慢到点回调 nil；读得快回调结果
+    // The wait the stream config goes through (CloudTranscriber.awaitScreen): no screen read calls back nil at once; a slow read calls back nil when time's up; a fast read calls back with the result
     func awaited(_ ctx: ScreenContextRead?) -> (ScreenContext.Read?, Double) {
         let sem = DispatchSemaphore(value: 0), box = NSLock()
         var r: ScreenContext.Read?
@@ -2585,11 +2590,11 @@ if args.count >= 2, args[1] == "--screen-context-check" {
           "开流：读得慢，等到按下后 0.7 秒就发（不带屏幕词）", "\(secs) \(String(describing: aw))")
     (aw, secs) = awaited(ScreenContextRead(keyDown: CACurrentMediaTime()) { Thread.sleep(forTimeInterval: 0.1); return ScreenContext.Read(source: "ax", terms: ["快"]) })
     check(aw?.terms == ["快"] && secs < 0.5, "开流：读完就发（带屏幕词）", "\(secs)")
-    // 读不到 → 和以前一样：source none 时不放词
+    // Nothing read → same as before: with source none, no terms are added
     let none = ScreenContext.Read.none("search")
     check(none.pieces.isEmpty && none.terms.isEmpty, "读不到（搜索框等）：没有词、没有文字给兜底")
 
-    // 不读的地方
+    // Places not read
     check(ScreenContext.isSearchField(role: "AXTextField", subrole: "AXSearchField", labels: []), "子角色是搜索框")
     check(ScreenContext.isSearchField(role: "AXTextField", subrole: nil, labels: ["搜索 (⌘K)"]), "占位字写着“搜索”")
     check(!ScreenContext.isSearchField(role: "AXTextArea", subrole: nil, labels: ["Message #general", "Reply…"]), "聊天输入框不算搜索框")
@@ -2602,19 +2607,19 @@ if args.count >= 2, args[1] == "--screen-context-check" {
           && !ScreenContext.isRemoteScreen("com.tencent.xinWeChat"), "虚拟机、远程桌面不截图")
     check(ScreenContext.looksLikeSignIn("微信登录") && ScreenContext.looksLikeSignIn("Sign in to Slack") && !ScreenContext.looksLikeSignIn("Weixin"),
           "像登录窗口的标题不截图")
-    // 什么时候截图：有输入框位置、往上走完一遍、没看到密码框或别的输入框、标题不像登录页
+    // When to take a screenshot: the input field's position is known, the walk up completed, no password field or other input field seen, the title doesn't look like a sign-in page
     check(ScreenContext.ocrAllowed(inputKnown: true, walkComplete: true, sawSecure: false, signInTitle: false), "都满足：可以截图")
     check(!ScreenContext.ocrAllowed(inputKnown: true, walkComplete: true, sawSecure: true, signInTitle: false), "看到密码框 / 别的输入框：不截")
     check(!ScreenContext.ocrAllowed(inputKnown: true, walkComplete: false, sawSecure: false, signInTitle: false), "没走完（超时、节点太多）：不截")
     check(!ScreenContext.ocrAllowed(inputKnown: false, walkComplete: true, sawSecure: false, signInTitle: false), "不知道输入框在哪：不截")
     check(!ScreenContext.ocrAllowed(inputKnown: true, walkComplete: true, sawSecure: false, signInTitle: true), "登录页：不截")
-    // 没有焦点元素时：只对名单里的（微信）截，Chromium / Electron 永远不截
+    // With no focused element: only apps on the list (WeChat) get a screenshot; Chromium / Electron never do
     check(ScreenContext.noFocusOCRAllowed(bundleID: "com.tencent.xinWeChat", chromium: false), "微信：没有焦点也猜聊天那一栏截")
     check(!ScreenContext.noFocusOCRAllowed(bundleID: "com.tencent.xinWeChat", chromium: true), "Chromium 内核的不截（网页版密码库、远程桌面）")
     check(!ScreenContext.noFocusOCRAllowed(bundleID: "com.google.Chrome", chromium: true)
           && !ScreenContext.noFocusOCRAllowed(bundleID: "com.example.unknown", chromium: false), "别的 App 没有焦点：不截")
 
-    // 截哪一块
+    // Which region to capture
     let win = CGRect(x: 0, y: 0, width: 1200, height: 900)
     var reg = ScreenContext.ocrRegion(input: CGRect(x: 400, y: 800, width: 600, height: 40), window: win)
     check(reg == CGRect(x: 360, y: 200, width: 680, height: 600), "聊天：输入框上方那一栏，往上 600pt", "\(String(describing: reg))")
@@ -2627,8 +2632,8 @@ if args.count >= 2, args[1] == "--screen-context-check" {
           && !ScreenContext.isAbove(CGRect(x: 0, y: 700, width: 200, height: 20), input: CGRect(x: 400, y: 800, width: 600, height: 40), window: win),
           "上方那一栏：同一栏的算，侧栏的不算")
 
-    // 拼音兜底（只换识别器没把握的字：unsure）
-    // unsure：识别器没把握的那几个字（在 text 里第一次出现的位置）；测“不换”的规则时就标在要测的那个词上，确认挡住它的是规则不是置信度
+    // Pinyin backstop (only swaps characters the recognizer wasn't sure about: unsure)
+    // unsure: the characters the recognizer wasn't sure about (the position of their first occurrence in text); when testing a "don't swap" rule, mark the word under test, to confirm it's the rule that blocks it, not the confidence
     func positions(_ text: String, _ part: String) -> [Int] {
         guard let r = text.range(of: part) else { return [] }
         let from = text.distance(from: text.startIndex, to: r.lowerBound)
@@ -2659,14 +2664,14 @@ if args.count >= 2, args[1] == "--screen-context-check" {
     check(f == "他说是硕士吗", "说是 不会变成“硕士”", f)
     f = fixed("鍵をください", unsure: "鍵", "密钥")
     check(f == "鍵をください", "日文不做拼音兜底", f)
-    // 繁体、日文的屏幕字
+    // Traditional Chinese and Japanese on screen
     f = fixed("把资料和设计发我", unsure: "资料", "請把資料和設計發給我")
     check(f == "把资料和设计发我", "屏幕是繁体、转写是简体的同一个词：不换成繁体", f)
     check(ScreenContext.backstopWords(from: ["請把資料發給我"]).contains("资料"), "繁体屏幕词折成简体")
     check(ScreenContext.backstopWords(from: ["明日の会議資料を確認してください"]).isEmpty, "带假名的屏幕行（日文）不进兜底")
     f = fixed("請把資料發給我", unsure: "資料", "资料")
     check(f == "請把資料發給我", "转写是繁体：整句不做", f)
-    // 多音字、常用词组
+    // Polyphonic characters, common phrases
     f = fixed("我们回到中心", unsure: "中心", "重新开始")
     check(f == "我们回到中心", "多音字（重新 按单字读音和 中心 一样）：不换", f)
     f = fixed("这个很重要", unsure: "重要", "中药")
@@ -2677,7 +2682,7 @@ if args.count >= 2, args[1] == "--screen-context-check" {
     check(f == "迷路了，给过你迷药", "没把握的字要在被换的那个词里（“迷路”的迷没把握，不换后面的“迷药”）", f)
     check(PinyinBackstop.fix("迷路了，给过你迷药", unsure: [7], index: PinyinBackstop.index(["密钥"])).0 == "迷路了，给过你密钥",
           "按位置：只换含没把握的那个字的词")
-    // 本来就是简体的屏幕词照原样换进去（显著 不变成 显着）
+    // Screen words that are already Simplified are swapped in as is (显著 doesn't become 显着)
     check(ScreenContext.backstopWords(from: ["效果显著"]).contains("显著") && PinyinBackstop.spelling("資料") == "资料" && PinyinBackstop.spelling("显著") == "显著",
           "屏幕词的写法：繁体折成简体，简体照原样", "\(ScreenContext.backstopWords(from: ["效果显著"]))")
     var tr = TranscriptOutput(language: "zh", model: "test", prompt: nil,
@@ -2688,7 +2693,7 @@ if args.count >= 2, args[1] == "--screen-context-check" {
     check(out.segments[0].raw == "给过你迷药" && out.segments[1].raw == nil, "换过字的句子记着识别原文（raw），没换的不动", "\(out.segments.map(\.raw))")
     tr.segments = []
     check(PinyinBackstop.apply(tr, screenWords: []).0.segments.isEmpty, "没有屏幕文字：不动")
-    // Soniox 的 token → 句子里“没把握的字”的位置（字段名、阈值变了的话兜底会悄悄不做，这里要能看出来）
+    // Soniox tokens → positions of the "unsure characters" in the sentence (if the field names or the threshold change, the backstop silently stops working; this must catch that)
     func tok(_ t: String, _ c: Double?, _ ms: Double) -> [String: Any] {
         var d: [String: Any] = ["text": t, "start_ms": ms, "end_ms": ms + 100, "is_final": true]
         if let c { d["confidence"] = c }
@@ -2707,18 +2712,18 @@ if args.count >= 2, args[1] == "--screen-context-check" {
           "英文 token 拼进词、两句分开：位置各按自己那一句算", "\(segs.map { ($0.text, $0.unsure as Any) })")
     segs = CloudTranscriber.segmentsForCheck([tok("给", nil, 0), tok("过", nil, 100), tok("迷", nil, 200), tok("药", nil, 300)])
     check(segs.first?.unsure == nil, "token 没有置信度：不标（兜底不做）", "\(segs.map { $0.unsure as Any })")
-    // 旧的 transcript.json：unsure 是别的格式也照样读得出来
+    // Old transcript.json: unsure in a different format still reads fine
     let oldJSON = #"{"start":0,"end":1,"text":"给过你迷药","unsure":"迷"}"#
     let decoded = try? JSONDecoder().decode(SpeechSegment.self, from: Data(oldJSON.utf8))
     check(decoded?.text == "给过你迷药" && decoded?.unsure == nil, "旧格式的 unsure 读不出来就当没有，整句照样读出来")
     let roundTrip = try? JSONDecoder().decode(SpeechSegment.self, from: JSONEncoder().encode(SpeechSegment(start: 0, end: 1, text: "迷药", raw: "x", unsure: [0])))
     check(roundTrip?.unsure == [0] && roundTrip?.raw == "x", "unsure、raw 存了能读回来")
-    // 繁转简：简体里用“著”的词不动，繁体的助词“著”照样转
+    // Traditional to Simplified: words that use "著" in Simplified Chinese stay, and the Traditional particle "著" is still converted
     check(Transcriber.simplified("效果显著") == "效果显著" && Transcriber.simplified("他是著名作家") == "他是著名作家",
           "繁转简：显著、著名 不变成 显着、着名", Transcriber.simplified("效果显著"))
     check(Transcriber.simplified("我看著他說話") == "我看着他说话" && Transcriber.simplified("效果顯著") == "效果显著",
           "繁转简：看著 → 看着，顯著 → 显著", Transcriber.simplified("我看著他說話") + " " + Transcriber.simplified("效果顯著"))
-    // “著”：组成词的留着，常带“着”的动词后面、跨词的转成“着”（繁体、简体句子一样）
+    // "著": kept when it's part of a word; converted to "着" after verbs that usually take "着" and across word boundaries (same in Traditional and Simplified sentences)
     func zhuCheck(_ pairs: [(String, String)], _ name: String) {
         let got = pairs.map { Transcriber.simplified($0.0) }
         let bad = zip(pairs, got).filter { $0.0.1 != $0.1 }.map { "\($0.0.0)→\($0.1)（应为 \($0.0.1)）" }
@@ -2745,18 +2750,18 @@ if args.count >= 2, args[1] == "--screen-context-check" {
     zhuCheck([("睡著了", "睡着了"), ("看著他", "看着他"), ("我一直看著", "我一直看着"), ("著急死了", "着急死了"), ("重新著手", "重新着手"),
               ("著陆", "着陆"), ("配合著音乐", "配合着音乐"), ("莫名著急", "莫名着急")],
              "只有“著”是繁体的短句（本机 Whisper 常给）：不成词的“著”转成“着”")
-    // 已知的取舍：只有“著”是繁体、前面是动作动词又正好接成 著名 / 著作 的，分不出是不是助词，留着“著”
+    // Known trade-off: when only "著" is Traditional and an action verb in front happens to form 著名 / 著作 with it, we can't tell whether it's the particle, so "著" stays
     zhuCheck([("我拿著名片", "我拿著名片"), ("她穿著名牌", "她穿著名牌"), ("我看著作业", "我看著作业"), ("写著名字", "写著名字")],
              "已知的取舍：我拿著名片、她穿著名牌、我看著作业 留着“著”")
     check(PinyinBackstop.fold("著手") == "着手" && PinyinBackstop.fold("显著") == "显著", "兜底折字和转写用同一套：著手 → 着手，显著 不变")
     zhuCheck([("《呐喊》鲁迅著", "《呐喊》鲁迅著"), ("鲁迅 著", "鲁迅 著"), ("《吶喊》魯迅著", "《呐喊》鲁迅著"), ("魯迅 著", "鲁迅 著"),
               ("效果顯著，大家都看著", "效果显著，大家都看着")],
              "署名“鲁迅著”留着（繁体、简体），繁体句末的“看著”照样转")
-    // 简体句子里有“显著”：照样当简体，没把握的字照样兜底
+    // A Simplified sentence containing "显著": still treated as Simplified, and the unsure characters still get the backstop
     f = fixed("这个迷药效果显著", unsure: "迷", "加 Groq 密钥")
     check(f == "这个密钥效果显著", "句子里有“显著”（折繁转简后不变）：照样换", f)
 
-    // .screen-context.json 存取
+    // Saving and loading .screen-context.json
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sayhere-screen-check-\(UUID().uuidString)")
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let saved = ScreenContext.Read(source: "ax", title: "和小王的对话", selected: "选中的一段话", caret: "光标前后的字",
@@ -2787,7 +2792,7 @@ if args.count >= 2, args[1] == "--screen-filter-check" {
         e.window = window; e.element = element; e.selectedText = selected
         return e
     }
-    // 拉丁字母的词
+    // Latin-script words
     var k = kept(["GLM-4 model card", "GLM pricing", "Settings"], "我们看一下 GLM 的结果")
     check(k == ["GLM-4 model card"], "一样的词只留第一行（够看出写法），无关的行去掉", "\(k)")
     k = kept(["Wispr Flow", "Open Wispr", "Wispr settings", "Quit Wispr", "Help"], "用 Whisper 做对比")
@@ -2800,7 +2805,7 @@ if args.count >= 2, args[1] == "--screen-filter-check" {
     check(k == ["the and for", "abc"], "三个字的词也比（只要一样）", "\(k)")
     k = kept(["Aiden", "Aidan"], "问一下 Adam")
     check(k.isEmpty, "四个字母的词不按拼写相近算（Adam / Aidan 都不留）", "\(k)")
-    // 汉字
+    // Chinese characters
     k = kept(["顶栏设置", "顶栏图标", "菜单"], "顶栏的按钮点不动")
     check(k == ["顶栏设置"], "两个字一样：只留第一行", "\(k)")
     k = kept(["顶栏设置", "顶栏图标", "顶栏颜色", "顶栏大小"], "顶蓝的按钮点不动")
@@ -2809,7 +2814,7 @@ if args.count >= 2, args[1] == "--screen-filter-check" {
     check(k == ["剪贴板历史"], "三个字头尾读音一样（剪切版 / 剪贴板）算相近", "\(k)")
     k = kept(["我们的产品", "可以试试"], "我们觉得可以")
     check(k.isEmpty, "常用词（我们、可以）、带虚字的两个字不算", "\(k)")
-    // 两字近音（2026-11-25，评测的 6 个用例，句子改写过）：一行截图文字、没有结构化的行
+    // Two-character near-homophones (2026-11-25, 6 eval cases, sentences reworded): one line of screenshot text, no structured lines
     for (said, line, keep, why) in [
         ("要是本期的模型还没下载完怎么办？", "转写改用本机，结果先存一份草稿", true, "本期 / 本机：第一个字一样，第二个字韵母一样（i）"),
         ("失败的话会退回到本金的方案吗？", "转写改用本机，结果先存一份草稿", true, "本金 / 本机：声母一样（j）"),
@@ -2825,7 +2830,7 @@ if args.count >= 2, args[1] == "--screen-filter-check" {
           && !ScreenFilter.shareSound("zhi", "zu") && ScreenFilter.shareSound("yi", "ya") && !ScreenFilter.shareSound("", "ji"),
           "声母 / 韵母：qi-ji 韵母一样，jin-ji 声母一样，zhi-zu 都不一样（zh 先认，不当成 z），y 算声母")
 
-    // 拼起来
+    // Put together
     let events = [event(window: "Slack — 产品群"), event(element: "按钮「发送」", selected: "选中的那句话")]
     let ocr = ["Slack — 产品群\n顶栏设置\n完全无关的一行字", "另一张截图上的字"]
     let parts = TranscriptPolisher.screenParts(events: events, ocrTexts: ocr, transcript: ["顶栏的按钮点不动"])
@@ -2850,13 +2855,13 @@ if args.count >= 2, args[1] == "--screen-filter-check" {
           ".screen-filter.json：数目、留下的行和命中的词、去掉的行", "\(record ?? [:])")
     try? FileManager.default.removeItem(at: dir)
 
-    // 说的话里有假名、韩文：一个字一个词，到不了 3 个字，筛完会几乎不剩——先不筛，和以前一样
+    // Speech with kana or Hangul: one character per word never reaches 3 characters, so filtering would leave almost nothing; don't filter for now, same as before
     let ja = ScreenFilter.filter(["カーソル エディタ", "メニュー"], transcript: "カーソル")
     check(ja.unfiltered == "kana_hangul" && ja.keptLines == ["カーソル エディタ", "メニュー"], "说的是日文（カーソル）：不筛，截图文字全留",
           "\(ja.unfiltered ?? "筛了") \(ja.keptLines)")
     let ko = ScreenFilter.filter(["커서 편집기"], transcript: "커서 열어 줘")
     check(ko.unfiltered == "kana_hangul" && ko.keptLines == ["커서 편집기"], "说的是韩文：不筛", "\(ko.unfiltered ?? "筛了")")
-    // 拉丁字母的各种语言：比较时不看重音（识别常把 Müller 写成 Muller、İstanbul 写成 Istanbul）
+    // Latin-script languages: compare ignoring accents (recognition often writes Müller as Muller, İstanbul as Istanbul)
     for (said, line, keep, why) in [
         ("frag Herrn Muller", "Café Müller GmbH", true, "德语 ü：Müller / Muller"),
         ("dile al senor martinez", "Señor Martínez llamó", true, "西班牙语 ñ、í"),
@@ -2872,7 +2877,7 @@ if args.count >= 2, args[1] == "--screen-filter-check" {
     }
     check(ScreenFilter.foldAccents("Straße İstanbul Kırmızı Nguyễn Łódź Øre Đà") == "Strasse Istanbul Kirmizi Nguyen lodz ore da",
           "foldAccents：ß → ss、İ → I、ı → i、ễ → e、Ł → l、Ø → o、Đ → d（换掉的几个都给小写，后面本来就转小写）", ScreenFilter.foldAccents("Straße İstanbul Kırmızı Nguyễn Łódź Øre Đà"))
-    // 说的话里有中文、拉丁字母以外的文字：先不筛（规则没在这些语言上测过；泰文这类词间不空格的会整句变成一个词）
+    // Speech in scripts other than Chinese and Latin: don't filter for now (the rules weren't tested on these languages; Thai and other languages without spaces between words would turn a whole sentence into one word)
     for (said, script) in [("Открой настройки", "cyrillic"), ("Άνοιξε τις ρυθμίσεις", "greek"), ("افتح الإعدادات", "arabic"),
                            ("פתח את ההגדרות", "hebrew"), ("सेटिंग्स खोलो", "devanagari"), ("เปิดการตั้งค่า", "thai"),
                            ("打开设置，然后 нажми кнопку", "cyrillic")] {
@@ -2885,7 +2890,7 @@ if args.count >= 2, args[1] == "--screen-filter-check" {
         check(r.unfiltered == nil, "说的是中文 / 拉丁字母（\(said)）：照常筛", "\(r.unfiltered ?? "筛了")")
     }
 
-    // 时间：特别长的转写配上特别多的截图文字，最多花 budget 秒，超了就不筛（全留）
+    // Time: a very long transcript with a lot of screenshot text takes at most budget seconds; past that, don't filter (keep everything)
     var seed: UInt64 = 42
     func word() -> String {
         seed = seed &* 6364136223846793005 &+ 1442695040888963407
@@ -2902,7 +2907,7 @@ if args.count >= 2, args[1] == "--screen-filter-check" {
               "\(lineCount) 行截图文字 × \(wordCount) 个不同的词：\(Int(ms)) 毫秒，\(r.unfiltered == nil ? "筛完了（留 \(r.kept.count) 行）" : "超时，不筛")",
               "\(Int(ms)) 毫秒 \(r.unfiltered ?? "筛了")")
     }
-    // 汉字的最坏情况：几千行常用字乱排的截图文字，配上很长的中文转写（每对没对上的两个字都要走一遍两字近音）
+    // Worst case for Chinese characters: thousands of lines of screenshot text of shuffled common characters, with a long Chinese transcript (every unmatched pair of characters goes through the two-character near-homophone check)
     let hanPool = Array("的一是在不了有和人这中大为上个国我以要他时来用们生到作地于出就分对成会可主发年动同工也能下过子说产种面而方后多定行学法所民得经十三之进着等部度家电力里如水化高自二理起小物现实加量都两体制机当使点从业本去把性好应开它合还因由其些然前外天政四日那社义事平形相全表间样与关各重新线内数正心反你明看原又么利比或但质气第向道命此变条只没结解问意建月公无系军很情者最立代想已通并提直题党程展五果料象员革位入常文总次品式活设及管特件长求老头基资边流路级少图山统接知较将组见计别她手角期根论运农指几九区强放决西被干做必战先回则任取据处府研需")
     var hanSeed: UInt64 = 7
     func hanText(_ n: Int) -> String {
@@ -2930,7 +2935,7 @@ if args.count >= 2, args[1] == "--screen-filter-check" {
     check(!FileManager.default.fileExists(atPath: recDir.appendingPathComponent(".screen-filter.json").path), "这次没有截图文字：旧的 .screen-filter.json 删掉")
     try? FileManager.default.removeItem(at: recDir)
 
-    // 对着参考实现：评测集里的真录音逐行比（比的是规则，不限时间）
+    // Against the reference implementation: compare line by line on the real recordings in the eval set (this compares the rules, no time limit)
     let refPath = args.count >= 3 ? args[2] : "eval/runs/screen-filter-ref.json"
     if let data = try? Data(contentsOf: URL(fileURLWithPath: refPath)), let cases = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
         var lines = 0, keptLines = 0, fullChars = 0, sentChars = 0, slowest = 0.0
@@ -2962,10 +2967,10 @@ if args.count >= 2, args[1] == "--screen-filter-check" {
     exit(failed == 0 ? 0 : 1)
 }
 
-// 评测用：用 App 的机械检查判整理结果。输入文件是 [{"raw": 原文, "new": 整理结果, "note"?: 带了“我的要求”时有,
-// "next"?: 下一句的原文}]，
-// 打印 [{"ok": 能不能用, "why": 不能用的原因}]
-//   SayHere --polish-check <JSON 文件>
+// For evals: judge cleanup results with the app's mechanical checks. The input file is [{"raw": original, "new": cleaned-up result, "note"?: present when "Your own rule" was given,
+// "next"?: the next sentence's original}],
+// prints [{"ok": usable or not, "why": why it's not usable}]
+//   SayHere --polish-check <JSON file>
 if args.count >= 3, args[1] == "--polish-check" {
     guard let data = try? Data(contentsOf: URL(fileURLWithPath: args[2])),
           let pairs = try? JSONSerialization.jsonObject(with: data) as? [[String: String]] else { print("读不到", args[2]); exit(1) }
@@ -2980,11 +2985,11 @@ if args.count >= 3, args[1] == "--polish-check" {
     exit(0)
 }
 
-// 调试：对已有录制重新整理文字（读 transcript.json 里的原始转写），打印前后对比和耗时
-//   SayHere --polish <会话目录> [模型]
-// 调试：比较几个模型的速度（每个跑 N 次，打印每次耗时和中位数）
-//   SayHere --polish-bench <会话目录> <次数> <模型1> [模型2 …]
-// 默认走后台；设了环境变量 OPENROUTER_API_KEY 就直接调 OpenRouter（比较模型速度用）
+// Debug: redo the cleanup of an existing recording (from the raw transcript in transcript.json); prints a before/after comparison and the time taken
+//   SayHere --polish <session dir> [model]
+// Debug: compare the speed of several models (each run N times; prints every run's time and the median)
+//   SayHere --polish-bench <session dir> <runs> <model1> [model2 ...]
+// Goes through the backend by default; with the OPENROUTER_API_KEY environment variable set, calls OpenRouter directly (for comparing model speeds)
 if args.count >= 3, args[1] == "--polish" || args[1] == "--polish-bench" {
     let dir = URL(fileURLWithPath: args[2])
     guard let data = try? Data(contentsOf: dir.appendingPathComponent("transcript.json")),
@@ -3010,7 +3015,7 @@ if args.count >= 3, args[1] == "--polish" || args[1] == "--polish-bench" {
                 }
             } catch { print("失败:", error.localizedDescription) }
         } else {
-            // 模型名后可加 @latency / @throughput / @price 指定选服务商的方式
+            // A model name may be followed by @latency / @throughput / @price to choose how the provider is picked
             let n = Int(args[3]) ?? 3
             for spec in args.dropFirst(4) {
                 let parts = spec.split(separator: "@", maxSplits: 1).map(String.init)
@@ -3018,7 +3023,7 @@ if args.count >= 3, args[1] == "--polish" || args[1] == "--polish-bench" {
                 var times: [Double] = [], fails = 0, providers: [String] = []
                 for _ in 0..<n {
                     do {
-                        // “auto”：App 实际用的方式（主模型 + 1.2 秒后对冲备用模型）
+                        // "auto": what the app actually uses (main model + hedging with a backup model after 1.2 seconds)
                         let r = model == "auto" ? try await TranscriptPolisher.polishHedged(sentences, screen: screen)
                             : try await TranscriptPolisher.polish(sentences, screen: screen, model: model, sort: sort)
                         times.append(r.seconds)
@@ -3039,14 +3044,14 @@ if args.count >= 3, args[1] == "--polish" || args[1] == "--polish-bench" {
     exit(0)
 }
 
-/// 截图用的假账户（不联网）：环境变量 SAYHERE_PREVIEW_PLAN = signedout / trial / trialnew / trialdays / nearend / endedwords / endedtime /
+/// Fake account for screenshots (no network): environment variable SAYHERE_PREVIEW_PLAN = signedout / trial / trialnew / trialdays / nearend / endedwords / endedtime /
 ///   free / pro / canceled / referral / failed / update
 @MainActor func loadPreviewPlan() {
     guard let preset = ProcessInfo.processInfo.environment["SAYHERE_PREVIEW_PLAN"] else { return }
     Account.previewing = true
     let user = Account.User(id: "u_preview", email: "alex@example.com", name: "Alex Chen", avatarURL: nil, provider: "google")
     let day = 86_400.0, now = Date()
-    // referral：邀请成功 2 人、账户里还有 $15 抵扣（得了 $30，用掉一半）
+    // referral: 2 successful invites, $15 credit left on the account (earned $30, half used)
     let ref = preset == "referral"
         ? Account.Plan.Referral(code: "k7Qm2xPa", link: "https://say.here/r/k7Qm2xPa", friends: 2, creditCents: 3000, creditLeftCents: 1500)
         : Account.Plan.Referral(code: "k7Qm2xPa", link: "https://say.here/r/k7Qm2xPa")
@@ -3068,26 +3073,26 @@ if args.count >= 3, args[1] == "--polish" || args[1] == "--polish-bench" {
     case "nearend": Account.shared.debugLoad(user: user, plan: plan("trial", trial: 9.5, used: 4200))
     case "endedwords": Account.shared.debugLoad(user: user, plan: plan("free", trial: 5.5, used: 5000, ended: "words"))
     case "endedtime": Account.shared.debugLoad(user: user, plan: plan("free", trial: -1, used: 3120, ended: "time"))
-    case "trialdays": Account.shared.debugLoad(user: user, plan: plan("trial", trial: 9.5))   // 老后台：没有字数
-    case "edu", "educator":   // 学生 / 教师认证过（试用中）
+    case "trialdays": Account.shared.debugLoad(user: user, plan: plan("trial", trial: 9.5))   // Old backend: no word count
+    case "edu", "educator":   // Student / teacher verified (in trial)
         var p = plan("trial", trial: 9.5, used: 1800)
         p.discount = preset == "edu" ? "student" : "educator"
         p.edu = Account.Plan.Edu(email: "alex@example.edu", until: now.addingTimeInterval(300 * day))
         Account.shared.debugLoad(user: user, plan: p)
-    case "edupro", "edupriceended":   // 已订阅的学生价：10 天后到期 / 已经结束
+    case "edupro", "edupriceended":   // Subscribed at the student price: expires in 10 days / already ended
         var p = plan("pro", pro: 165, renews: true, interval: "year")
         p.discount = "student"
         p.edu = Account.Plan.Edu(email: "alex@example.edu", until: now.addingTimeInterval(165 * day),
                                  priceUntil: now.addingTimeInterval((preset == "edupro" ? 10 : -5) * day))
         Account.shared.debugLoad(user: user, plan: p)
-    case "eduexpired":   // 认证过期了（试用也结束了）
+    case "eduexpired":   // Verification expired (the trial ended too)
         var p = plan("free", trial: -1, used: 3120, ended: "time")
         p.edu = Account.Plan.Edu(email: "alex@example.edu", until: now.addingTimeInterval(-3 * day))
         Account.shared.debugLoad(user: user, plan: p)
     default: Account.shared.debugLoad(user: user, plan: plan("trial", trial: 9.5, used: 1800))
     }
-    // SAYHERE_PREVIEW_CONTRIB=on / off：“帮助改进”那个开关一开始开着（默认开的地区）还是关着。
-    // 用一份单独的设置画（不碰这台 Mac 上记着的选择），每次先清空
+    // SAYHERE_PREVIEW_CONTRIB=on / off: whether the "Help improve Say Here" switch starts on (regions where it's on by default) or off.
+    // Drawn with separate settings (doesn't touch the choice saved on this Mac), cleared first every time
     if let c = ProcessInfo.processInfo.environment["SAYHERE_PREVIEW_CONTRIB"] {
         let suite = "sayhere-preview-contribute"
         UserDefaults().removePersistentDomain(forName: suite)
@@ -3099,15 +3104,15 @@ if args.count >= 3, args[1] == "--polish" || args[1] == "--polish-bench" {
             Contribute.serverDefaultChanged(c == "on" ? "on" : "ask")
         }
     }
-    // 套餐模拟页的截图：SAYHERE_PREVIEW_SIM=trialLastWord 等（Account.Simulation）
+    // Screenshots of the plan simulator page: SAYHERE_PREVIEW_SIM=trialLastWord etc. (Account.Simulation)
     if let sim = ProcessInfo.processInfo.environment["SAYHERE_PREVIEW_SIM"].flatMap(Account.Simulation.init(rawValue:)) {
         Account.shared.showWindows = false
         Account.shared.simulate(sim)
     }
 }
 
-// 调试：把“改用本机转写”的提示卡片（用完字数 / 到了 14 天 / 几天后的提醒）和免费版时的结果卡片画成图片
-//   SAYHERE_PREVIEW_PLAN=endedwords SayHere --downgrade-preview <输出目录> [dark] -featureAccount YES
+// Debug: render the "switching to on-device transcription" notice cards (words used up / 14 days reached / the reminder a few days before) and the result card on the free plan as images
+//   SAYHERE_PREVIEW_PLAN=endedwords SayHere --downgrade-preview <output dir> [dark] -featureAccount YES
 if args.count >= 3, args[1] == "--downgrade-preview" {
     MainActor.assumeIsolated {
         let out = URL(fileURLWithPath: args[2])
@@ -3127,7 +3132,7 @@ if args.count >= 3, args[1] == "--downgrade-preview" {
         save(DowngradeCard(kind: .reminder, plan: p, upgrade: {}, dismiss: {}), "notice-reminder")
         save(DowngradeCard(kind: .recordingLimit(limit: 180, pro: 3600, upsell: true), plan: p, upgrade: {}, dismiss: {}), "notice-limit")
         save(DowngradeCard(kind: .recordingLimit(limit: 180, pro: 3600, upsell: false), plan: p, upgrade: {}, dismiss: {}), "notice-limit-plain")
-        // 结果卡片：一句话 + 免费版那一行
+        // Result card: one sentence + the free-plan line
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sayhere-preview-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let draft = ResultDraft(session: L.code.hasPrefix("zh") ? "这个保存按钮点了没反应，帮我看一下。\n" : "This save button doesn't do anything when I click it. Can you take a look?\n", dir: dir)
@@ -3138,14 +3143,15 @@ if args.count >= 3, args[1] == "--downgrade-preview" {
     exit(0)
 }
 
-// 调试：把设置向导的每一步画成图片（系统控件如开关、下拉菜单在离线渲染里可能显示不出来）
-//   SayHere --onboarding-preview <输出目录> [dark] [--window] [--steps learn,tryIt] [--pressed]
-//   --window：放进屏幕外的窗口里画（不到前台、看不见），系统文本视图这类 AppKit 控件也画得出来（离线渲染画成黄色禁止符号）；
-//   --steps：只画这几步；--pressed：“试一次”的示例网页画成刚按下鼠标的样子（出“不用按住鼠标”的提示），动画停在晃动的中间；
-//   --learn-task point|click|select|done：“边说边指”画成练到哪一样（--learn-pressed：画成按住鼠标晃了的提示）；
-//   粘贴演示画成上一样刚认出来（select：点了“提交”，--learn-click-blank 点在空白处；done：划选了 --learn-selected <字>，--learn-click-count 2|3：双击、三击选中）。
-//   --service-down：登录这一步画成登录服务连不上的样子。登录好了的样子：SAYHERE_PREVIEW_PLAN=trialnew（免费版：free），
-//   底下“帮助改进”那一行一开始开着还是关着：SAYHERE_PREVIEW_CONTRIB=on / off（见 loadPreviewPlan）
+// Debug: render each step of the setup assistant as an image (system controls such as switches and pop-up menus may not show in offscreen rendering)
+//   SayHere --onboarding-preview <output dir> [dark] [--window] [--steps learn,tryIt] [--pressed]
+//   --window: draw inside an offscreen window (not brought to front, invisible), so AppKit controls like system text views render too (offscreen rendering draws them as a yellow no-entry sign);
+//   --steps: draw only these steps; --pressed: draw the "Try it once" sample page as if the mouse was just pressed (showing the "Don't hold the mouse button" hint), with the animation paused mid-wiggle;
+//   --learn-task point|select|done: draw "Talk & point" at that exercise (--learn-pressed: draw the hint for wiggling with the mouse held down;
+//   --learn-drag-hint: the "drag to select" hint shown after a double-click selection);
+//   the paste demo shows the previous exercise as just recognized (select: wiggled once; done: selected --learn-selected <text>).
+//   --service-down: draw the sign-in step as when the sign-in service can't be reached. Signed in: SAYHERE_PREVIEW_PLAN=trialnew (free plan: free);
+//   whether the "Help improve Say Here" row at the bottom starts on or off: SAYHERE_PREVIEW_CONTRIB=on / off (see loadPreviewPlan)
 if args.count >= 3, args[1] == "--onboarding-preview" {
     let out = URL(fileURLWithPath: args[2])
     try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
@@ -3153,11 +3159,11 @@ if args.count >= 3, args[1] == "--onboarding-preview" {
     let only = args.firstIndex(of: "--steps").flatMap { i in i + 1 < args.count ? Set(args[i + 1].split(separator: ",").map(String.init)) : nil }
     MainActor.assumeIsolated {
         OnboardingPreview.pressed = args.contains("--pressed")
-        if args.contains("--service-down") { Account.shared.debugServiceDown(true) }   // 登录这一步：登录服务连不上时的样子
+        if args.contains("--service-down") { Account.shared.debugServiceDown(true) }   // Sign-in step: how it looks when the sign-in service can't be reached
         OnboardingPreview.frozenTime = 0.5
     }
     let steps = OnboardingModel.Step.allCases.filter { only?.contains("\($0)") ?? true }
-    // 登录这一步底下“帮助改进”那一行的“了解详情”（弹出框截图画不出来）：单独画一张 improve-details.png
+    // "Learn more" on the "Help improve Say Here" row below the sign-in step (the popover can't be captured in a screenshot): drawn separately as improve-details.png
     if only?.contains("signIn") ?? true {
         MainActor.assumeIsolated {
             if dark { NSApplication.shared.appearance = NSAppearance(named: .darkAqua) }
@@ -3173,28 +3179,26 @@ if args.count >= 3, args[1] == "--onboarding-preview" {
         m.step = step
         m.mic = step.rawValue > OnboardingModel.Step.microphone.rawValue; m.level = 0.6; m.micName = "MacBook Pro Microphone"
         m.screenAsked = true; m.holdDone = true; m.ax = true; m.fnHint = nil
-        m.promptElsewhere = args.contains("--elsewhere")   // 画出“系统弹窗可能在另一块屏幕上”的提示
-        // “边说边指”练到哪一样：--learn-task point / click / select / done
+        m.promptElsewhere = args.contains("--elsewhere")   // Draw the "the system prompt may be on another screen" hint
+        // Which exercise "Talk & point" is at: --learn-task point / select / done
         if let i = args.firstIndex(of: "--learn-task"), i + 1 < args.count,
            let t = OnboardingModel.LearnTask.allCases.first(where: { "\($0)" == args[i + 1] }) {
             m.learnTask = t
-            // 粘贴演示跟着最近认出的那一样：练到点一下时最近认出的是晃一晃，练到划选时是点了“提交”，做完了是划选
-            // （选中的字：--learn-selected，默认是做完了那一句“三样都试过了”中间一段；--learn-click-count 2 / 3：画成双击、三击选中）
+            // The paste demo follows the most recently recognized exercise: while practicing selection, the latest recognized is the wiggle; when done, it's the selection
+            // (the selected text: --learn-selected, by default the middle part of the done line "You've tried both")
             let line = L.t("onb.learn.allDone")
             let words = line.split(separator: " ")
-            let mid = words.count >= 4 ? words[1...min(3, words.count - 2)].joined(separator: " ")
+            let mid = words.count >= 3 ? words[1...min(3, words.count - 2)].joined(separator: " ")
                 : String(line.dropFirst(line.count / 3).prefix(max(2, line.count / 3)))
             let selected = args.firstIndex(of: "--learn-selected").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } ?? mid
             switch t {
-            case .point, .click: m.learnSeen = .point
-            case .select: m.learnSeen = .click(button: !args.contains("--learn-click-blank"))   // --learn-click-blank：点在空白处
-            case .done:
-                let n = args.firstIndex(of: "--learn-click-count").flatMap { $0 + 1 < args.count ? Int(args[$0 + 1]) : nil } ?? 1
-                m.learnSeen = n >= 2 ? .clickSelect(count: min(n, 3), text: selected) : .select(selected)
+            case .point, .select: m.learnSeen = .point
+            case .done: m.learnSeen = .select(selected)
             }
         }
-        if args.contains("--learn-pressed") { m.learnPressedHint = true }   // 画成按住鼠标晃了的提示
-        // 粘贴演示选哪个 Tab：--demo-tab ai / chat / doc
+        if args.contains("--learn-pressed") { m.learnPressedHint = true }   // Draw the hint for wiggling with the mouse held down
+        if args.contains("--learn-drag-hint") { m.learnDragHint = true }   // Draw it as selected by double-click, with the hint to press and drag
+        // Which tab the paste demo shows: --demo-tab ai / chat / doc
         if let i = args.firstIndex(of: "--demo-tab"), i + 1 < args.count {
             OnboardingPreview.demoTab = ["ai": .ai, "chat": .chat, "doc": .doc][args[i + 1]]
         }
@@ -3253,8 +3257,8 @@ if args.count >= 3, args[1] == "--onboarding-preview" {
     exit(0)
 }
 
-// 自检：“边说边指”一次只练一样（晃一晃 → 点一下 → 划选文字）：不是当前这一样的不算；认出来先打勾，停一下（learnBeat）换下一样；
-// 三样都做过了是 done。只看模型，不开窗口（约 3 秒）。全对退出码 0
+// Self-check: "Talk & point" practices one thing at a time (wiggle → select text; clicks are neither recorded nor practiced): what isn't the current exercise doesn't count; once recognized it gets
+// a check mark, pauses briefly (learnBeat), then moves to the next; both done is done. Checks only the model, opens no window (about 3 seconds). Exit code 0 when all pass
 //   SayHere --learn-task-check
 if args.count >= 2, args[1] == "--learn-task-check" {
     MainActor.assumeIsolated {
@@ -3266,7 +3270,7 @@ if args.count >= 2, args[1] == "--learn-task-check" {
         let m = OnboardingModel()
         let beat = OnboardingModel.learnBeat + 0.25
         check(m.learnTask == .point && !m.learnJustDone, "一开始：晃一晃")
-        // 试验区数按住拖了多远、转了几次向（在试验区里按下的才算）：拖够了报一次（wiggle false），来回晃够了再报一次（wiggle true）
+        // The try area counts how far a press-and-drag went and how many times it changed direction (only presses inside the try area count): reports once when dragged far enough (wiggle false), again when wiggled enough (wiggle true)
         let tryModel = PointerTryModel()
         var reports: [Bool] = []
         tryModel.onPressedDrag = { wiggle, _ in reports.append(wiggle) }
@@ -3287,32 +3291,39 @@ if args.count >= 2, args[1] == "--learn-task-check" {
         wait(0.1)
         check(reports == [false, true], "同一次按住：不再报")
         tryModel.pressedDownInsideForTesting()
-        for _ in 0..<12 { tryModel.pressedDrag(dx: 2, dy: 1); tryModel.pressedDrag(dx: -2, dy: -1) }   // 手抖：每次反向不到 6pt
+        for _ in 0..<12 { tryModel.pressedDrag(dx: 2, dy: 1); tryModel.pressedDrag(dx: -2, dy: -1) }   // Tremor: each reversal under 6pt
         tryModel.pressedDrag(dx: 130, dy: 0)
         wait(0.1)
         check(reports == [false, true, false] && tryModel.reversals == 0, "新的一次按住、拖动里的手抖不算转向：只报拖够了")
-        // 设置向导：三样里按住鼠标晃了要不要提示（OnboardingModel.learnPressedDrag）
+        // Setup assistant: whether to show a hint when the mouse is held down and wiggled in either exercise (OnboardingModel.learnPressedDrag)
+        check(OnboardingModel.LearnTask.allCases == [.point, .select, .done], "只练晃一晃、划选文字（没有点一下）")
         m.learnPressedDrag(wiggle: false, selected: false)
         check(m.learnPressedHint && m.learnTask == .point && !m.learnJustDone, "晃一晃：按住拖够了就提示“不用按住鼠标”，不算晃过")
-        m.learnDid(.click); m.learnDid(.select)
-        check(m.learnTask == .point && !m.learnJustDone, "先点、先划选（不是当前这一样）：不算")
+        m.learnDid(.select)
+        check(m.learnTask == .point && !m.learnJustDone, "先划选（不是当前这一样）：不算")
+        m.learnClickSelected()
+        check(!m.learnDragHint, "晃一晃那一样：双击选中不提示（那时练习区里没有字）")
+        // How a selection in the practice line counts (as in recording: whether the press dragged, not the click count)
+        typealias G = OnboardingModel.SelectGesture
+        let gestures: [(String, NSEvent.EventType?, Int, CGFloat, G)] = [
+            ("拖着划选、松开", .leftMouseUp, 1, 40, .drag),
+            ("双击后不松手接着拖（连击数 2）", .leftMouseUp, 2, 40, .drag),
+            ("双击选词、松开", .leftMouseUp, 2, 0, .clickSelect),
+            ("三击选行、松开（手抖 3pt）", .leftMouseUp, 3, 3, .clickSelect),
+            ("双击按下那一刻", .leftMouseDown, 2, 0, .other),
+            ("单击 / ⇧ 点击", .leftMouseUp, 1, 2, .other),
+            ("键盘选", .keyDown, 0, 0, .other),
+            ("没有事件（代码改的）", nil, 0, 0, .other),
+        ]
+        for (what, type, count, moved, want) in gestures {
+            let got = OnboardingModel.selectGesture(type, clickCount: count, moved: moved)
+            check(got == want, "选中怎么算：\(what) → \(want)（得到 \(got)）")
+        }
         m.learnPointRecognized()
         check(m.learnTask == .point && m.learnJustDone && !m.learnPressedHint, "松开晃对了：先打勾，提示收起")
         m.learnPointRecognized()
         wait(beat)
-        check(m.learnTask == .click && !m.learnJustDone, "停一下：换到点一下（停的时候又晃了也只换一次）")
-        m.learnDid(.select)
-        m.learnPressedDrag(wiggle: false, selected: false)
-        check(m.learnTask == .click && !m.learnPressedHint, "点一下：划选不算；按住一直拖（不是来回晃）不提示")
-        m.learnPressedDrag(wiggle: true, selected: false)
-        check(m.learnPressedHint && m.learnTask == .click && !m.learnJustDone, "点一下：按住来回晃了：提示，不算点过")
-        m.learnPointRecognized()
-        check(!m.learnPressedHint && m.learnTask == .click && !m.learnJustDone, "点一下：松开晃了一下（认出在指）：提示收起，还在点一下")
-        m.learnPressedDrag(wiggle: true, selected: false)
-        m.learnDid(.click)
-        check(!m.learnPressedHint && m.learnJustDone, "点对了：提示收起、打勾")
-        wait(beat)
-        check(m.learnTask == .select, "点了：换到划选文字")
+        check(m.learnTask == .select && !m.learnJustDone, "停一下：换到划选文字（停的时候又晃了也只换一次）")
         m.learnPressedDrag(wiggle: false, selected: true)
         m.learnPressedDrag(wiggle: true, selected: true)
         check(!m.learnPressedHint, "划选文字：按住拖着划选出了文字（哪怕来回拖）：是对的，不提示")
@@ -3320,12 +3331,21 @@ if args.count >= 2, args[1] == "--learn-task-check" {
         check(!m.learnPressedHint, "划选文字：按住一直拖、没选出文字（不是来回晃）：不提示")
         m.learnPressedDrag(wiggle: true, selected: false)
         check(m.learnPressedHint && m.learnTask == .select && !m.learnJustDone, "划选文字：按住来回晃、没选出文字：提示，不算划选过")
+        m.learnClickSelected()
+        check(m.learnDragHint && !m.learnPressedHint && m.learnTask == .select && !m.learnJustDone, "划选文字：双击选中了：提示要按住拖动（换掉“不用按住”），不打勾")
+        m.learnPressedDrag(wiggle: true, selected: false)
+        check(m.learnPressedHint && !m.learnDragHint, "划选文字：接着按住来回晃了：换成“不用按住鼠标”，一次只一个提示")
+        m.learnClickSelected()
         m.learnTextSelected()
         wait(beat)
-        check(m.learnTask == .done && !m.learnJustDone && !m.learnPressedHint, "划选了：三样都做过了，提示收起")
+        check(m.learnTask == .done && !m.learnJustDone && !m.learnPressedHint && !m.learnDragHint, "划选了：两样都做过了，提示收起")
+        m.learnClickSelected()
+        check(m.learnDragHint && m.learnTask == .done, "做完以后：双击选中了：也提示要按住拖动")
+        m.learnPointRecognized()
+        check(!m.learnDragHint, "做完以后：晃了一下：提示收起")
         m.learnDid(.select); m.learnPointRecognized(); m.learnTextSelected()
         check(m.learnTask == .done && !m.learnJustDone && !m.learnPressedHint, "做完以后再晃、再划选：还是做完了，不提示")
-        // 做完以后练习区照样能玩：规则和划选文字那一样
+        // After finishing, the practice area still works: same rules as the select-text exercise
         m.learnPressedDrag(wiggle: false, selected: false)
         check(!m.learnPressedHint, "做完以后：按住一直拖（不是来回晃）：不提示")
         m.learnPressedDrag(wiggle: true, selected: true)
@@ -3337,57 +3357,25 @@ if args.count >= 2, args[1] == "--learn-task-check" {
         m.learnPressedDrag(wiggle: true, selected: false)
         m.learnTextSelected()
         check(!m.learnPressedHint && m.learnTask == .done && !m.learnJustDone, "做完以后：划选出了文字：提示收起，还是做完了")
-        // 粘贴演示跟着最近认出的那一样（learnSeen）
+        // The paste demo follows the most recently recognized exercise (learnSeen)
         m.learnPointRecognized()
         check(m.learnSeen == .point, "演示：晃了一下 → 指着")
-        m.learnClicked(button: false)
-        check(m.learnSeen == .click(button: false), "演示：点在空白处 → 点击（不带按钮名）")
-        wait(0.6)
-        m.learnClicked(button: true); m.learnClicked(button: false)
-        check(m.learnSeen == .click(button: true), "演示：点在“提交”上，按钮先报、练习区后报 → 还是点了按钮")
-        wait(0.6)
-        m.learnClicked(button: false); m.learnClicked(button: true)
-        check(m.learnSeen == .click(button: true), "演示：练习区先报、按钮后报 → 点了按钮")
         m.learnTextSelected(" 几个字 ")
         check(m.learnSeen == .select("几个字"), "演示：划选 → 带上选中的字")
         m.learnTextSelected("")
         check(m.learnSeen == .select("几个字"), "演示：没带字的划选不改")
-        // 双击选词：第一下按下松开是一下点击；第二下按下时文字框就选中了词（文字框报连击数 2），松开后练习区再报一下连击数 2 的点击
-        wait(OnboardingModel.learnClickSelectWindow + 0.1)
-        m.learnClicked(button: false, count: 1)
-        m.learnTextSelected("这句话", clickCount: 2)
-        check(m.learnSeen == .clickSelect(count: 2, text: "这句话"), "演示：双击选词（文字框报了连击数）→ 双击选中")
-        m.learnClicked(button: false, count: 2)
-        check(m.learnSeen == .clickSelect(count: 2, text: "这句话"), "演示：双击选词，松开后练习区报的点击 → 还是双击选中，不改成点击")
-        // 文字框那边没拿到连击数（当成划选）：练习区报来连击数 2 的点击时改成双击选中
-        wait(OnboardingModel.learnClickSelectWindow + 0.1)
-        m.learnTextSelected("几个字")
-        m.learnClicked(button: false, count: 2)
-        check(m.learnSeen == .clickSelect(count: 2, text: "几个字"), "演示：选出字后马上报来连击数 2 的点击 → 双击选中")
-        // 三击选行
-        wait(OnboardingModel.learnClickSelectWindow + 0.1)
-        m.learnTextSelected("三样都试过了", clickCount: 3)
-        m.learnClicked(button: false, count: 3)
-        check(m.learnSeen == .clickSelect(count: 3, text: "三样都试过了"), "演示：三击选行 → 三击选中")
-        // 拖着划选以后马上点了一下（连击数 1）：不覆盖划选
-        wait(OnboardingModel.learnClickSelectWindow + 0.1)
-        m.learnTextSelected("几个字")
-        m.learnClicked(button: false, count: 1)
-        check(m.learnSeen == .select("几个字"), "演示：划选后紧接着的单击不覆盖划选")
-        // 过了一会儿再点：是另一下点击
-        wait(OnboardingModel.learnClickSelectWindow + 0.1)
-        m.learnClicked(button: false, count: 1)
-        check(m.learnSeen == .click(button: false), "演示：划选过了一会儿再点 → 点击")
+        m.learnPointRecognized()
+        check(m.learnSeen == .point, "演示：划选以后又晃了一下 → 指着")
         for (k, v) in keep { if let v { UserDefaults.standard.set(v, forKey: k) } else { UserDefaults.standard.removeObject(forKey: k) } }
         print(failed == 0 ? "全部通过" : "有失败")
         exit(failed == 0 ? 0 : 1)
     }
 }
 
-// 自检：“帮助改进”那一行挂在真的界面上时，什么时候记告知（引导登录那一步的 ImproveRow、设置 → 数据与隐私 的那一行；账户页只有链接）。
-// 界面放进屏幕外的窗口里画（不到前台、看不见）：窗口真的不在屏幕上，正好测“露出来之前不记”；“露出来”用 Contribute.onScreenOverride
-// 假装（只当这个测试窗口露出来了：换下来的旧界面已经不在窗口里，不算），再发一次窗口遮挡变化的通知（和真的露出来时一样）。
-// 用单独的一份设置，不碰本机记着的选择；不联网。全对退出码 0
+// Self-check: when the "Help improve Say Here" row, attached to the real UI, records that the user was informed (ImproveRow on the sign-in step of the setup assistant, the row in Settings → Data and Privacy; the Account page only has a link).
+// The UI is drawn in an offscreen window (not brought to front, invisible): the window really isn't on screen, which is just right for testing "not recorded before it's visible"; "visible" is faked with Contribute.onScreenOverride
+// (only this test window counts as visible: old views that were swapped out are no longer in the window and don't count), then the window occlusion change notification is posted once more (as when it really becomes visible).
+// Uses separate settings, doesn't touch the choice saved on this Mac; no network. Exit code 0 when all pass
 //   SayHere --contrib-row-check
 if args.count >= 2, args[1] == "--contrib-row-check" {
     let app = NSApplication.shared
@@ -3396,9 +3384,9 @@ if args.count >= 2, args[1] == "--contrib-row-check" {
         var failed = 0
         func check(_ ok: Bool, _ what: String) { print(ok ? "✓" : "✗", what); if !ok { failed += 1 } }
         func wait(_ s: Double) { RunLoop.main.run(until: Date().addingTimeInterval(s)) }
-        Account.previewing = true   // 不向后台核对
-        // 设置只在内存里（MemoryDefaults：不建偏好域、不在 ~/Library/Preferences 留文件），队列文件名带 pid 和 UUID：
-        // 几个会话同时跑整套自检时不互相改，也不碰真实设置（向导走到哪一步也记在这一份里）
+        Account.previewing = true   // Don't check with the backend
+        // Settings live only in memory (MemoryDefaults: no defaults domain, no file left in ~/Library/Preferences), and the queue file name includes the pid and a UUID:
+        // several sessions running the full self-check suite at once don't change each other's state or touch the real settings (which setup step it's on is kept in this copy too)
         let queueFile = FileManager.default.temporaryDirectory
             .appendingPathComponent("sayhere-row-check-queue-\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString).json")
         let d = MemoryDefaults()
@@ -3406,7 +3394,7 @@ if args.count >= 2, args[1] == "--contrib-row-check" {
         Contribute.useForTesting(settings: d, queueFile: queueFile)
         Contribute.featureOverride = true
         Contribute.regionOverride = "US"
-        _ = Account.shared   // 初始化时会记一次“更新前登录着的账号”：先让它跑掉，下面重新记
+        _ = Account.shared   // Initializing records "the account signed in before the update" once: let that run first, then record again below
         d.removeObject(forKey: "contributeExistingChecked")
         Contribute.markExistingAccount("u_old")
         let win = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 1000, height: 800), styleMask: [.borderless],
@@ -3415,7 +3403,7 @@ if args.count >= 2, args[1] == "--contrib-row-check" {
             win.setContentSize(NSSize(width: 1000, height: height))
             win.contentView = NSHostingView(rootView: v); win.orderFrontRegardless(); wait(1.2)
         }
-        /// 把窗口里最长的那个滚动区滚到最下面（“数据与隐私”那一页的“隐私”在最下面）
+        /// Scroll the window's tallest scroll area to the bottom ("Privacy" on the "Data and Privacy" page is at the bottom)
         @MainActor func scrollToBottom() {
             func all(_ v: NSView) -> [NSScrollView] { (v as? NSScrollView).map { [$0] } ?? [] + v.subviews.flatMap(all) }
             guard let root = win.contentView,
@@ -3437,7 +3425,7 @@ if args.count >= 2, args[1] == "--contrib-row-check" {
             Contribute.accountChanged(to: id)
             Contribute.serverDefaultChanged(serverDefault)
         }
-        // 0. 还没排版的一行（高度 0）：不知道在哪，不算看到；排好了（有了大小、在窗口里）才算
+        // 0. A row not laid out yet (height 0): its position is unknown, so it doesn't count as seen; only once laid out (has a size, is in the window) does it count
         do {
             Contribute.onScreenOverride = { $0 === win }
             let probe = NSView(frame: .zero)
@@ -3451,7 +3439,7 @@ if args.count >= 2, args[1] == "--contrib-row-check" {
             Contribute.onScreenOverride = nil
             win.contentView = nil
         }
-        // 1. 引导登录那一步（新用户、只为登录打开的都是这一步）
+        // 1. The sign-in step of the setup assistant (new users and opening just to sign in both land on this step)
         signIn("u_new")
         check(!Contribute.enabled && Contribute.needsNotice, "更新后才登录的账号：没看到那一行之前不传")
         let m = OnboardingModel()
@@ -3460,13 +3448,13 @@ if args.count >= 2, args[1] == "--contrib-row-check" {
         check(Contribute.notice == nil && !Contribute.enabled, "引导登录那一步：窗口不在屏幕上（在后面、被挡住）：不记、不传")
         reveal()
         check(Contribute.notice?.kind == "row" && Contribute.enabled, "窗口露出来：记下告知（row），开始按默认开传")
-        // 2. 设置 → 账户 里登录（向导没开着，登录完打开的是账户页）：还要告知的账号，“帮助改进”那一行就放在账户页上，露出来就记（account）
+        // 2. Signing in from Settings → Account (setup assistant not open, the Account page opens after sign-in): for accounts that still need to be informed, the "Help improve Say Here" row sits on the Account page and is recorded once visible (account)
         signIn("u_account")
         host(AccountPage(nav: MainNav()))
         check(Contribute.notice == nil && !Contribute.enabled, "账户页：窗口不在屏幕上：不记、不传")
         reveal()
         check(Contribute.notice?.kind == "account" && Contribute.enabled, "账户页：还要告知的账号，那一行露出来就记下告知（account），开始传")
-        //    “数据与隐私”那一页上那一行露出来也算（settings）；“隐私”在那一页最下面，要滚到看得见才算
+        //    The row on the "Data and Privacy" page becoming visible counts too (settings); "Privacy" is at the bottom of that page and only counts once scrolled into view
         signIn("u_privacy")
         host(PrivacyPage(), height: 560)
         check(Contribute.notice == nil && !Contribute.enabled, "数据与隐私：窗口不在屏幕上：不记、不传")
@@ -3474,7 +3462,7 @@ if args.count >= 2, args[1] == "--contrib-row-check" {
         check(Contribute.notice == nil && !Contribute.enabled, "数据与隐私：窗口露出来了，但那一行在下面没滚到：不记、不传")
         scrollToBottom()
         check(Contribute.notice?.kind == "settings" && Contribute.enabled, "数据与隐私：滚到那一行露出来，记下告知（settings），开始按默认开传")
-        //    窗口拉高、那一行从下面露出来（没有滚动）：也要重新看一次，记下
+        //    Window made taller so the row appears from below (no scrolling): must check again and record it
         signIn("u_resize")
         host(PrivacyPage(), height: 560)
         reveal()
@@ -3482,7 +3470,7 @@ if args.count >= 2, args[1] == "--contrib-row-check" {
         win.setContentSize(NSSize(width: 1000, height: 1600))
         wait(0.8)
         check(Contribute.notice?.kind == "settings" && Contribute.enabled, "把窗口拉高、那一行露出来：记下告知（settings）")
-        // 3. 更新前就登录着的老用户：不用告知就按默认开传；账户页上不出那一行（不记）；在数据与隐私那一页看到了也记一笔
+        // 3. Existing users signed in before the update: uploads on by default without being informed; the row doesn't appear on the Account page (not recorded); seeing it on the Data and Privacy page is still noted
         signIn("u_old")
         check(Contribute.notice == nil && Contribute.enabled, "老用户：不用告知，直接按默认开传")
         host(AccountPage(nav: MainNav()))
@@ -3493,7 +3481,7 @@ if args.count >= 2, args[1] == "--contrib-row-check" {
         reveal()
         scrollToBottom()
         check(Contribute.notice?.kind == "settings" && Contribute.enabled, "老用户在数据与隐私那一页看到了：记一笔告知，照样传")
-        // 4. 不是默认开的地方：那一行关着，露出来也不记、不传
+        // 4. Where it isn't on by default: the row is off; becoming visible records nothing and uploads nothing
         signIn("u_ask", serverDefault: "ask")
         host(OnboardingView(model: m))
         reveal()
@@ -3511,9 +3499,9 @@ if args.count >= 2, args[1] == "--contrib-row-check" {
     app.run()
 }
 
-// 自检：胶囊上的提示什么时候收起（不显示窗口，只看胶囊的状态；真的跑着计时，约 40 秒）。“已取消录制 · 恢复”走录完取消时的同一个入口
-// （CancelledRecording.showNotice）：只留 6 秒、鼠标停在上面多留（最多再 10 秒）、开始新的一段就收起、录完不再弹出来；
-// 点“恢复”时排着的下一条不丢；普通提示被录制顶掉后照旧排回去、录完再显示。全对退出码 0
+// Self-check: when hints on the pill go away (shows no window, only looks at the pill's state; really runs the timers, about 40 seconds). "Recording cancelled · Restore" goes through the same entry point as cancelling after a recording
+// (CancelledRecording.showNotice): stays only 6 seconds, longer while the mouse hovers over it (at most 10 more seconds), goes away when a new recording starts, doesn't pop up again after it;
+// clicking "Restore" doesn't lose the next queued notice; a regular notice pushed out by a recording goes back in the queue and shows after the recording. Exit code 0 when all pass
 //   SayHere --pill-notice-check
 if args.count >= 2, args[1] == "--pill-notice-check" {
     MainActor.assumeIsolated {
@@ -3527,22 +3515,22 @@ if args.count >= 2, args[1] == "--pill-notice-check" {
         }
         check(CancelledRecording.noticeSeconds <= 8 && CancelledRecording.noticeSeconds < CancelledRecording.window,
               "取消录制的提示只留几秒（\(Int(CancelledRecording.noticeSeconds)) 秒），菜单里还能恢复 \(Int(CancelledRecording.window)) 秒")
-        // 1) 没人碰：6 秒后自己收起
+        // 1) Nobody touches it: goes away by itself after 6 seconds
         CancelledRecording.showNotice(tag: 990_001) {}
         check(pill.isShowing(tag: 990_001), "取消录制后：胶囊上显示“已取消录制 · 恢复”")
         wait(3)
         check(pill.isShowing(tag: 990_001), "3 秒时还在（\(showing())）")
         wait(3.6)
         check(!pill.hasNotice(tag: 990_001) && pill.model.phase == .idle, "6.6 秒时已经收起（\(showing())）")
-        // 2) 鼠标停在上面：过了 6 秒也先不收；移开后 1.5 秒内收起
+        // 2) Mouse hovering over it: doesn't go away after 6 seconds yet; goes away within 1.5 seconds after the mouse leaves
         CancelledRecording.showNotice(tag: 990_002) {}
         pill.model.hovering = true
         wait(7.5)
         check(pill.isShowing(tag: 990_002), "鼠标停在上面：7.5 秒时还在（\(showing())）")
         pill.model.hovering = false
-        wait(2.5)   // 移开后最多再等 1.5 秒才看一次（endNotice），留点余量，机器忙时不误报
+        wait(2.5)   // After the mouse leaves it waits up to 1.5 seconds before checking (endNotice); leave some slack so a busy machine doesn't cause a false failure
         check(!pill.hasNotice(tag: 990_002), "鼠标移开：2.5 秒内收起（\(showing())）")
-        // 3) 鼠标一直停着：最多再多留 10 秒（一共 16 秒）
+        // 3) Mouse hovering the whole time: stays at most 10 seconds longer (16 seconds in all)
         CancelledRecording.showNotice(tag: 990_003) {}
         pill.model.hovering = true
         wait(15)
@@ -3550,7 +3538,7 @@ if args.count >= 2, args[1] == "--pill-notice-check" {
         wait(1.8)
         check(!pill.hasNotice(tag: 990_003), "鼠标一直停着：16.8 秒时也收起了，不会一直挂着（\(showing())）")
         pill.model.hovering = false
-        // 4) 开始新的一段：收起、不排回队列，录完也不弹出来；普通提示照旧排回去
+        // 4) A new recording starts: goes away, isn't requeued, doesn't pop up after the recording; regular notices still go back in the queue
         CancelledRecording.showNotice(tag: 990_004) {}
         pill.set(.starting)
         check(!pill.hasNotice(tag: 990_004), "开始新的一段：取消的提示收起，也不排回队列")
@@ -3564,7 +3552,7 @@ if args.count >= 2, args[1] == "--pill-notice-check" {
         pill.set(.idle)
         check(pill.isShowing(tag: 990_010), "录完：普通提示接着显示")
         pill.cancelNotice(tag: 990_010)
-        // 取消的提示排在普通提示后面时开始录制：也拿掉（作废跟着这条提示走，不按编号记：之后同一个编号的普通提示照旧排回去）
+        // Recording starts while the cancel notice is queued behind a regular one: also removed (the cancellation goes with this notice, not by tag: a later regular notice with the same tag is still requeued)
         pill.notice("普通提示", tag: 990_011, action: "", seconds: 6) {}
         CancelledRecording.showNotice(tag: 990_012) {}
         pill.set(.starting)
@@ -3574,7 +3562,7 @@ if args.count >= 2, args[1] == "--pill-notice-check" {
         pill.set(.starting)
         check(pill.hasNotice(tag: 990_012), "用过的编号再来一条普通提示：开始录制时照旧排回去")
         pill.dismissNotices()
-        // 5) 点“恢复”（恢复里先收起这条提示自己，见 AppDelegate.restoreCancelled）：排着的下一条不丢，“正在恢复…”说完再显示
+        // 5) Clicking "Restore" (restoring first dismisses this notice itself, see AppDelegate.restoreCancelled): the next queued notice isn't lost and shows after "Restoring…"
         CancelledRecording.showNotice(tag: 990_020) { pill.cancelNotice(tag: 990_020) }
         pill.notice("排在后面的提示", tag: 990_021, action: "", seconds: 6) {}
         check(pill.isShowing(tag: 990_020) && pill.hasNotice(tag: 990_021), "取消的提示显示着、另一条排在后面")
@@ -3589,15 +3577,15 @@ if args.count >= 2, args[1] == "--pill-notice-check" {
     }
 }
 
-// 调试：把底部胶囊的各个状态和结果卡片画成一张图（结果卡片用某次录制的内容）
-//   SayHere --pill-preview <输出.png> [会话目录]
+// Debug: render the bottom pill's states and the result card as one image (the result card uses the content of a recording)
+//   SayHere --pill-preview <output.png> [session dir]
 if args.count >= 3, args[1] == "--pill-preview" {
     MainActor.assumeIsolated {
         func pill(_ phase: PillModel.Phase, hover: Bool = false, dock: PillDock = .bottom, remaining: Int? = nil,
                   action: String = L.t("learn.undo"), prominent: Bool = false) -> some View {
             let m = PillModel()
             m.phase = phase; m.hovering = hover; m.hint = L.t("pill.hint.fn", Shortcuts.talk.display); m.elapsed = 73
-            m.remaining = remaining   // 快到单次上限时的倒计时
+            m.remaining = remaining   // The countdown when nearing the per-recording limit
             m.levels = (0..<15).map { i in 0.25 + 0.6 * abs(sin(Double(i) * 0.9)) }
             m.dock = dock
             m.noticeAction = action
@@ -3612,13 +3600,13 @@ if args.count >= 3, args[1] == "--pill-preview" {
             VStack(spacing: 0) {
                 pill(.idle); pill(.idle, hover: true); pill(.starting); pill(.recording, hover: true); pill(.recording, remaining: 28)
                 pill(.processing(L.t("progress.firstLoadModel"))); pill(.done(L.t("status.pasted")))
-                pill(.notice(L.t("learn.added", "GLM")))   // 改对了一个词：加进词表，带“撤销”
-                pill(.notice(L.t("learn.ask", "GLM")), action: L.t("learn.add"), prominent: true)   // 撤销过的词又改对了：问（白底的“加入”）
-                pill(.notice(L.t("cancel.notice")), action: L.t("cancel.restore"))   // 取消了录制：几秒内可以恢复
-                pill(.notice(L.t("account.signInLater")), action: L.t("account.signIn"))   // 没登录、登录服务暂时连不上：点“登录”打开登录页
+                pill(.notice(L.t("learn.added", "GLM")))   // Corrected a word: added to the vocabulary, with "Undo"
+                pill(.notice(L.t("learn.ask", "GLM")), action: L.t("learn.add"), prominent: true)   // A word that was undone got corrected again: ask (the white "Add")
+                pill(.notice(L.t("cancel.notice")), action: L.t("cancel.restore"))   // Recording cancelled: can be restored within a few seconds
+                pill(.notice(L.t("account.signInLater")), action: L.t("account.signIn"))   // Not signed in, sign-in service temporarily unreachable: clicking "Sign In" opens the sign-in page
             }
             ResultEditor(draft: draft, interactive: false, onClose: {})
-            // 停在右边时的样子：平时、悬停、录制中、处理中
+            // Docked on the right: idle, hover, recording, processing
             HStack(spacing: 0) {
                 pill(.idle, dock: .right); pill(.idle, hover: true, dock: .right)
                 pill(.recording, hover: true, dock: .right); pill(.processing(L.t("progress.polish")), dock: .right)
@@ -3639,31 +3627,31 @@ if args.count >= 3, args[1] == "--pill-preview" {
     exit(0)
 }
 
-/// 学词的调试命令用一次性的临时词表（VocabularyStore.temporary），绝不碰 App 真正的词表：测到一半被杀掉、崩了，用户的词也不会丢。
-/// “从修改里学词”的开关还在 App 的设置里：这里先记下、换回默认（开着），返回的函数测完把它恢复原样
+/// Word-learning debug commands use a throwaway temporary vocabulary (VocabularyStore.temporary) and never touch the app's real one: if a test is killed halfway or crashes, the user's words aren't lost.
+/// The "Learn from my corrections" switch still lives in the app's settings: note it here and reset it to the default (on); the returned function restores it after testing
 func useTestVocabulary() -> () -> Void {
-    // 开关也换成只在内存里的设置：不碰 App 自己的设置，两个会话同时跑自测也不互相改到，也不在偏好文件夹里留东西
+    // The switch also moves to in-memory settings: doesn't touch the app's own settings, two sessions running self-tests at the same time don't change each other's, and nothing is left in the Preferences folder
     let d = MemoryDefaults()
     let (oldSettings, oldStore) = (Vocabulary.settings, Vocabulary.store)
     Vocabulary.useSettingsForTesting(d)
     Vocabulary.useStoreForTesting(.temporary())
-    // 自测从不真的问后台模型：要测那条路的用例自己打开、换上桩子（CorrectionLearner.learnWordsCall）
+    // Self-tests never really ask the backend model: cases that test that path turn it on themselves and swap in a stub (CorrectionLearner.learnWordsCall)
     CorrectionLearner.modelAvailableOverride = false
     CorrectionLearner.modelBackoffUntil = .distantPast
     CorrectionLearner.learnWordsCall = nil
-    CorrectionLearner.recordsOverride = false   // 跟“帮助改进”开没开无关：要测那条路的用例自己打开
+    CorrectionLearner.recordsOverride = false   // Independent of whether "Help improve Say Here" is on: cases that test that path turn it on themselves
     let mine = Vocabulary.store
     return {
-        // 换回之前的（调试命令开头换上的一次性词表），这次的临时词表和偏好域删掉
+        // Switch back to the previous one (the throwaway vocabulary swapped in at the start of debug commands); delete this run's temporary vocabulary and defaults domain
         Vocabulary.useSettingsForTesting(oldSettings)
         Vocabulary.useStoreForTesting(oldStore)
         mine.removeScratch()
     }
 }
 
-// 调试：从修改里学词的规则（CorrectionRules）——打印会学到哪些词，不改词表
-//   SayHere --learn-check <原来的话> <改成的话>     看这一对
-//   SayHere --learn-check                           跑一组内置的例子，逐个对照预期
+// Debug: the rules for learning words from edits (CorrectionRules): prints which words would be learned, doesn't change the vocabulary
+//   SayHere --learn-check <original text> <edited text>     look at this pair
+//   SayHere --learn-check                                   run a set of built-in examples, each checked against its expectation
 if args.count >= 2, args[1] == "--learn-check" {
     func run(_ a: String, _ b: String) -> (learn: [String], pending: [String]) {
         let o = CorrectionRules.corrections(baseline: a, final: b, speech: a.components(separatedBy: "\n"))
@@ -3672,48 +3660,48 @@ if args.count >= 2, args[1] == "--learn-check" {
     if args.count >= 4 {
         let r = run(args[2], args[3])
         print("学:", r.learn, " 再见到一次才学:", r.pending)
-        // 能问模型时：拿不准的词（同一次改最多 maxLearnedPerEdit 个，先算上直接学的）和会发给模型的那几处；“只认模型”的词模型说学才学
+        // When the model can be asked: the uncertain words (at most maxLearnedPerEdit per edit, counting the directly learned ones first) and the spots that would be sent to the model; "model only" words are learned only if the model says so
         let o = CorrectionRules.corrections(baseline: args[2], final: args[3], speech: args[2].components(separatedBy: "\n"))
-        // （英文名字换成另一种常见拼法的不问模型，只按同一对第二次才学：见 Outcome.noModel）
+        // (an English name changed to another common spelling doesn't ask the model and is learned only when the same pair comes a second time: see Outcome.noModel)
         let uncertain = o.pending.map(\.to).filter { !o.noModel.contains($0) }.prefix(max(0, CorrectionRules.maxLearnedPerEdit - o.learn.count))
         let pairs = CorrectionRules.modelPairs(baseline: args[2], final: args[3], speech: args[2].components(separatedBy: "\n"), terms: Set(uncertain))
         print("问模型的词:", Array(uncertain), " 只认模型:", o.modelOnly.sorted())
         print("发给模型:", pairs.map { "\($0.from) → \($0.to)" })
         exit(0)
     }
-    // (原来的, 改成的, 应该学到的词, 应该先记着的词)。结果和这台 Mac 的拼写词典、系统语言有关
+    // (original, edited, words that should be learned, words that should be noted first). Results depend on this Mac's spelling dictionary and system language
     let cases: [(String, String, [String], [String])] = [
-        // 真实录音里的两句
+        // Two sentences from a real recording
         ("去看一下 JRM 的存档，看看 JRM 还有没有在替用户做决定", "去看一下 GLM 的存档，看看 GLM 还有没有在替用户做决定", ["GLM"], []),
         ("看一下 AWS 的工单，然后再看一下 JRM 的账单", "看一下 AWS 的工单，然后再看一下 GLM 的账单", ["GLM"], []),
         ("让 JLM 再跑一遍", "让 GLM 再跑一遍", ["GLM"], []),
         ("让 glm 再跑一遍", "让 GLM 再跑一遍", ["GLM"], []),
-        // 改词的时候顺手在旁边加了个字
+        // A character added next to the word while correcting it
         ("去看一下 JRM 存档", "去看一下 GLM 的存档", ["GLM"], []),
-        // 拼写检查不认识的词、中间有大写的词、几个词拼成一个
+        // Words the spell checker doesn't know, words with capitals inside, several words joined into one
         ("我们用 Whisper Flow 来做对比", "我们用 Wispr Flow 来做对比", ["Wispr"], []),
         ("数据库用的是 post gress", "数据库用的是 PostgreSQL", ["PostgreSQL"], []),
         ("把代码推到 github 上", "把代码推到 GitHub 上", ["GitHub"], []),
         ("I asked cloud code to fix it", "I asked Claude Code to fix it", ["Claude Code"], []),
         ("部署到 versel 上面", "部署到 Vercel 上面", ["Vercel"], []),
         ("用 k 8 s 部署", "用 k8s 部署", ["k8s"], []),
-        // 中文句子里首字母大写、又不是常用英文词的（Claude、Sirven、Typeless）：算专有名词
+        // In a Chinese sentence, a capitalized word that isn't a common English word (Claude, Sirven, Typeless): counts as a proper noun
         ("cloud 帮我看一下这个问题", "Claude 帮我看一下这个问题", ["Claude"], []),
         ("好的。cloud 帮我看一下", "好的。Claude 帮我看一下", ["Claude"], []),
         ("让 claude 看一下", "让 Claude 看一下", ["Claude"], []),
-        // 中文：人名（只改一个字也学整个名字）当场学；一次换了两个字、系统分词不认得的（可能是专有名词，也可能是相邻两个词的碎片）先记着
+        // Chinese: person names (even when only one character changes, the whole name is learned) are learned right away; two characters swapped at once that the system's word segmentation doesn't know (maybe a proper noun, maybe fragments of two adjacent words) are noted first
         ("把这个发给张伟看一下", "把这个发给章伟看一下", ["章伟"], []),
         ("把这个发给张伟看一下", "把这个发给章玮看一下", ["章玮"], []),
         ("去看一下质朴的存档", "去看一下智谱的存档", [], ["质 朴→智谱"]),
         ("发到非输上", "发到飞书上", [], ["非 输→飞书"]),
         ("你再趣勘一下", "你再去看一下", [], ["趣 勘→去看"]),
-        ("打开优道词典查一下", "打开有道词典查一下", [], []),   // “有道”是系统分词认得的词
-        // 字母差得多、念起来像（真实的一次：Typeless 被认成 Tablets）
+        ("打开优道词典查一下", "打开有道词典查一下", [], []),   // "有道" is a word the system's segmentation knows
+        // Letters quite different but sounding alike (a real one: Typeless recognized as Tablets)
         ("我来看一下它有没有把词表的 UI 做出来，仿照 Tablets。", "我来看一下它有没有把词表的 UI 做出来，仿照 Typeless。", ["Typeless"], []),
         ("让 Shorvane 看一下这个问题", "让 Sirven 看一下这个问题", ["Sirven"], []),
         ("pls 帮我看一下", "PLEASE 帮我看一下", [], ["pls→PLEASE"]),
         ("周六去 Boston 出差", "周六去 Austin 出差", [], ["Boston→Austin"]),
-        // 改主意换了个专有名词、读音差得远：先记着，再见到一次才学
+        // Changing one's mind to a different proper noun that sounds quite different: noted first, learned when seen again
         ("今天先看 Claude 的结果", "今天先看 Codex 的结果", [], ["Claude→Codex"]),
         ("看一下 AWS 的工单", "看一下 GCP 的工单", [], ["AWS→GCP"]),
         ("导出成 PDF 发我", "导出成 PNG 发我", [], ["PDF→PNG"]),
@@ -3722,16 +3710,16 @@ if args.count >= 2, args[1] == "--learn-check" {
         ("这个很重要", "这个 VERY 重要", [], ["很→VERY"]),
         ("用 k eight s 部署", "用 k8s 部署", [], ["k eight s→k8s"]),
         ("部署到 versel 上面", "部署到 vercel 上面", [], ["versel→vercel"]),
-        // 带数字的型号，数没变、字母认错了：学；缩写开头少认了一个字母：学
+        // A model name with digits, the number unchanged and the letters misrecognized: learn; an abbreviation missing its first letter: learn
         ("用 JRM-4 跑一遍", "用 GLM-4 跑一遍", ["GLM-4"], []),
         ("用 GBT-4 跑一遍", "用 GPT-4 跑一遍", ["GPT-4"], []),
         ("换成 Kwen3 试试", "换成 Qwen3 试试", ["Qwen3"], []),
         ("我现在在手里面这个 LM", "我现在在手里面这个 GLM", ["GLM"], []),
-        // 只改了空格 / 大小写、拼出来的是拼写检查不认识的名字：学；中文句子中间把普通词改成大写：先记着
+        // Only spaces / case changed and the result is a name the spell checker doesn't know: learn; a regular word changed to uppercase in the middle of a Chinese sentence: noted first
         ("用 fig ma 画一下", "用 Figma 画一下", ["Figma"], []),
         ("部署到 super base 上", "部署到 Supabase 上", ["Supabase"], []),
         ("用 cursor 改一下", "用 Cursor 改一下", [], ["cursor→Cursor"]),
-        // 复查时发现会错学的四类：现在要么不学，要么先记着
+        // Four kinds found in review that would be learned wrongly: now either not learned or noted first
         ("会议改到 10am", "会议改到 10pm", [], []),
         ("文件有 20MB", "文件有 20GB", [], []),
         ("超时设成 100ms", "超时设成 100s", [], []),
@@ -3751,59 +3739,59 @@ if args.count >= 2, args[1] == "--learn-check" {
         ("用 Boat 号回复他", "用 Bot 号回复他", [], ["Boat→Bot"]),
         ("换成 USB-A 的线", "换成 USB-C 的线", [], []),
         ("Their going home now", "Theyre going home now", [], ["Their→Theyre"]),
-        // 读音相近、不完全一样的中文（识别器把没听过的名字认成读音相近的字，还多出 / 吞掉一个音节）：
-        // 像一个新词的拿不准，问模型 / 同一对第二次才学；名字也不当场学；普通词、跨词的碎片、两头是虚字的不学
+        // Similar-sounding but not identical Chinese (the recognizer turned a name it had never heard into similar-sounding characters, plus an extra / swallowed syllable):
+        // what looks like a new word is uncertain, asked of the model / learned on the same pair's second time; names aren't learned right away either; regular words, cross-word fragments and ones with function words at both ends aren't learned
         ("这目前怎么今天没来呀？", "铮沐剑一怎么今天没来呀？", [], ["这 目 前→铮沐剑一"]),
-        ("我昨天碰到牛见过了", "我昨天碰到刘建国了", [], ["牛 见 过→刘建国"]),   // 系统认成人名：也只是拿不准（上一版当场学）
-        ("我们现在已闻市场比日语市场小好多", "我们现在英文市场比日语市场小好多", [], []),   // 上一版当场学了“英文市场”（被认成地名）
-        ("我们有已根方案", "我们有一个方案", [], []),         // 普通词（上一版：拿不准）
-        ("我部吃道他来不来", "我不知道他来不来", [], []),     // 切开了“知道”（上一版：拿不准）
-        ("我觉得认真最重要", "我觉得人生最重要", [], []),     // ren zhen ≈ ren sheng，但“人生”是普通词
-        ("然后它改一改吧，跟其他同学学习一下", "让他改一改吧，跟其他同学学习一下", [], []),   // 真实的一次：只少了一个音节、别的一样
-        ("他说一钱水过这个", "他以前说过这个", [], []),       // shui / shuo 不像；“以”是虚字
-        ("你刚译家这个文章", "你看一下这个文章", [], []),     // 普通的字加普通的词（看|一下；上一版：拿不准）
-        ("我们没以跟模板都要改", "我们每一个模板都要改", [], []),   // 每|一个（上一版：拿不准）
-        ("你让 AI 写个草稿，现往之后给我看", "你让 AI 写个草稿，写完之后给我看", [], []),   // 末尾是补语（上一版：拿不准）
+        ("我昨天碰到牛见过了", "我昨天碰到刘建国了", [], ["牛 见 过→刘建国"]),   // The system takes it for a person name: still only uncertain (the previous version learned it right away)
+        ("我们现在已闻市场比日语市场小好多", "我们现在英文市场比日语市场小好多", [], []),   // The previous version learned "英文市场" right away (taken for a place name)
+        ("我们有已根方案", "我们有一个方案", [], []),         // A regular word (previous version: uncertain)
+        ("我部吃道他来不来", "我不知道他来不来", [], []),     // Splits "知道" (previous version: uncertain)
+        ("我觉得认真最重要", "我觉得人生最重要", [], []),     // ren zhen ≈ ren sheng, but "人生" is a regular word
+        ("然后它改一改吧，跟其他同学学习一下", "让他改一改吧，跟其他同学学习一下", [], []),   // A real one: just one syllable missing, the rest the same
+        ("他说一钱水过这个", "他以前说过这个", [], []),       // shui / shuo aren't alike; "以" is a function word
+        ("你刚译家这个文章", "你看一下这个文章", [], []),     // A regular character plus a regular word (看|一下; previous version: uncertain)
+        ("我们没以跟模板都要改", "我们每一个模板都要改", [], []),   // 每|一个 (previous version: uncertain)
+        ("你让 AI 写个草稿，现往之后给我看", "你让 AI 写个草稿，写完之后给我看", [], []),   // Ends in a complement (previous version: uncertain)
         ("还是博主主动伴套我们了呀", "还是博主主动帮到我们了呀", [], []),
-        ("我昨天碰到牛之城了", "我昨天碰到刘志成了", [], ["牛 之 城→刘志成"]),   // 以“成”结尾的名字照样拿不准（成 不算补语）
-        // 英文的变化、口语缩读：不是新词（以前中文句子里首字母大写的会被当成“证据不够”先记着、问模型，
-        // 拼写检查不认识的缩读也会被问模型，首字母大写的缩读还会当场学）
+        ("我昨天碰到牛之城了", "我昨天碰到刘志成了", [], ["牛 之 城→刘志成"]),   // Names ending in "成" are still uncertain (成 doesn't count as a complement)
+        // English inflections, spoken contractions: not new words (a capitalized one in a Chinese sentence used to be noted as "not enough evidence" and asked of the model,
+        // contractions the spell checker didn't know were asked of the model too, and capitalized contractions were learned right away)
         ("Ran 得很快", "Run 得很快", [], []),
         ("Children 先走", "Child 先走", [], []),
         ("Stopped 了再说", "Stop 了再说", [], []),
         ("Running 状态不对", "Run 状态不对", [], []),
         ("Use 场景不多", "Using 场景不多", [], []),
-        ("let me 看一下", "Lemme 看一下", [], []),   // 以前当场学了 Lemme
-        ("got to 走了", "Gotta 走了", [], []),       // 以前当场学了 Gotta
+        ("let me 看一下", "Lemme 看一下", [], []),   // Used to learn Lemme right away
+        ("got to 走了", "Gotta 走了", [], []),       // Used to learn Gotta right away
         ("going to 去吧", "Gonna 去吧", [], []),
         ("want to 去吧", "Wanna 去吧", [], []),
         ("I have to go", "I hafta go", [], []),
-        // 特意写成专有名词样子的（全大写、句子中间首字母大写）不按不规则变化、口语缩读看：和以前一样
-        ("Turn on the lead light", "Turn on the LED light", [], []),   // 普通词改成常见缩写：不学也不问（以前记着、问模型）
+        // Deliberately written as a proper noun (all caps, capitalized mid-sentence): not checked as irregular inflections or spoken contractions; same as before
+        ("Turn on the lead light", "Turn on the LED light", [], []),   // A regular word changed to a common abbreviation: neither learned nor asked (used to be noted and asked of the model)
         ("I think the feed will cut rates", "I think the Fed will cut rates", ["Fed"], []),
         ("我昨天和 Run 聊了", "我昨天和 Ran 聊了", [], ["Run→Ran"]),
         ("这个 cause 不错", "这个 COS 不错", [], ["cause→COS"]),
         ("他 Ran 很快", "他 Run 很快", [], ["Ran→Run"]),
-        // 词尾的所有格 's 不算词的一部分（以前记着 JRM's→GLM's）
+        // A trailing possessive 's isn't part of the word (used to note JRM's→GLM's)
         ("Ask JRM's team", "Ask GLM's team", ["GLM"], []),
         ("看一下 JRM’s 存档", "看一下 GLM’s 存档", ["GLM"], []),
-        // 只加了 / 删了 's、或者 's 换掉了旁边的“的”：没改词，不学（上一版当场学了 CEO、Claude、iPhone，Apple、Monday 要问模型）
+        // Only adding / removing 's, or 's replacing a neighboring "的": the word didn't change, not learned (the previous version learned CEO, Claude, iPhone right away and asked the model about Apple, Monday)
         ("use the CEO plan", "use the CEO's plan", [], []),
         ("use the CEO's plan", "use the CEO plan", [], []),
         ("用 Claude's 模型", "用 Claude 模型", [], []),
         ("我喜欢 Apple 产品", "我喜欢 Apple's 产品", [], []),
         ("我们 Monday 开会", "我们 Monday's 开会", [], []),
         ("Ask the GLM team", "Ask the GLM's team", [], []),
-        // 普通词改成常见的缩写或它的复数（评测集）：不学也不问（以前 CEO、LEDs 当场学了）
-        ("Ask the ceo", "Ask the CEO", ["CEO"], []),   // 只改大小写：照旧学（用户在教识别器把缩写写成大写）
+        // A regular word changed to a common abbreviation or its plural (eval set): neither learned nor asked (CEO, LEDs used to be learned right away)
+        ("Ask the ceo", "Ask the CEO", ["CEO"], []),   // Only the case changed: still learned (the user is teaching the recognizer to write the abbreviation in capitals)
         ("用 Sso 登录", "用 SSO 登录", ["SSO"], []),
         ("看一下 okr", "看一下 OKR", ["OKR"], []),
-        ("用 Cpu 跑", "用 GPU 跑", [], ["Cpu→GPU"]),   // 原来的是小写写的缩写，不算普通词：照旧先记着
-        ("she leads", "she LEDs", [], []),            // 英文普通词改成别的字母拼的常见缩写：不学也不问
+        ("用 Cpu 跑", "用 GPU 跑", [], ["Cpu→GPU"]),   // The original is an abbreviation written in lowercase, not a regular word: still noted first
+        ("she leads", "she LEDs", [], []),            // An English regular word changed to a common abbreviation spelled with other letters: neither learned nor asked
         ("Leads are bright", "LEDs are bright", [], []),
         ("用 Lead 灯", "用 LED 灯", [], []),
-        // 英文名字换成另一种常见拼法（评测集）：两种都是词典里的名字，改一次说明不了这个人用哪种：不当场学、不问模型，
-        // 同一对第二次出现才学；句子哪个位置都一样（以前要系统认出是人名，换个位置就认不出来）
+        // An English name changed to another common spelling (eval set): both are dictionary names, and one edit doesn't tell which one this person uses: not learned right away, the model isn't asked,
+        // learned when the same pair comes a second time; the same anywhere in the sentence (it used to need the system to recognize a person name, which failed in other positions)
         ("Steven said it's fine", "Stephen said it's fine", [], ["Steven→Stephen"]),
         ("Ask Sara", "Ask Sarah", [], ["Sara→Sarah"]),
         ("Ask Sara now", "Ask Sarah now", [], ["Sara→Sarah"]),
@@ -3812,15 +3800,15 @@ if args.count >= 2, args[1] == "--learn-check" {
         ("Aiden is here", "Aidan is here", [], ["Aiden→Aidan"]),
         ("Ask Ann", "Ask Anne", [], ["Ann→Anne"]),
         ("Sophie said hi", "Sofie said hi", [], ["Sophie→Sofie"]),
-        ("Thanks John, talk soon", "Thanks Jon, talk soon", ["Jon"], []),   // john 小写也是个词：不走这条，和以前一样（系统认出是人名，当场学）
+        ("Thanks John, talk soon", "Thanks Jon, talk soon", ["Jon"], []),   // Lowercase "john" is also a word: doesn't go this way, same as before (the system recognizes a person name and learns it right away)
         ("Please forward this to Katherine in finance.", "Please forward this to Kathryn in finance.", [], ["Katherine→Kathryn"]),
-        // 原来的是普通词（Cloud、Mark）：是把名字听成了普通词，不走这条，和以前一样
+        // The original is a regular word (Cloud, Mark): the name was heard as a regular word, doesn't go this way, same as before
         ("Ask Cloud to review it", "Ask Claude to review it", ["Claude"], []),
         ("Sofia said hi", "Sophia said hi", [], ["Sofia→Sophia"]),
         ("Ask Sofia", "Ask Sophia", [], ["Sofia→Sophia"]),
-        ("Ask Will", "Ask Bill", [], []),          // 念起来不一样、Bill 也是普通词：不算拼法
-        ("Hi Rose", "Hi Roz", [], ["Rose→Roz"]),  // Roz 不在词典里：照旧拿不准、问模型
-        // 不是英文名字的拼法（审查）：德语名词、撇号缩写、太短的、星期月份节日、打错的地名
+        ("Ask Will", "Ask Bill", [], []),          // Pronounced differently, and Bill is also a regular word: not a spelling variant
+        ("Hi Rose", "Hi Roz", [], ["Rose→Roz"]),  // Roz isn't in the dictionary: still uncertain, asked of the model
+        // Not English name spellings (review): German nouns, apostrophe contractions, too short, weekdays / months / holidays, misspelled place names
         ("Mein Fater ist heute nicht hier im Haus", "Mein Vater ist heute nicht hier im Haus", [], []),
         ("Ich trinke gern Kafe am Morgen mit Milch", "Ich trinke gern Kaffee am Morgen mit Milch", [], []),
         ("Ich habe heute einen Wahl im Meer gesehen", "Ich habe heute einen Wal im Meer gesehen", [], []),
@@ -3839,7 +3827,7 @@ if args.count >= 2, args[1] == "--learn-check" {
         ("这个是他作的不好", "这个是他做得不好", [], []),
         ("我以为是这样", "我一位是这样", [], []),
         ("他门再做了", "他们在做了", [], []),
-        // 不该学的：普通的同音词、常用词、错别字、只改数字、大小写、标点、拉长的字、重写、自己加的字
+        // Shouldn't be learned: ordinary homophones, common words, typos, only digits changed, case, punctuation, stretched characters, rewrites, characters the user added
         ("这次改动设计到三个模块", "这次改动涉及到三个模块", [], []),
         ("这个页面的涉及不太好看", "这个页面的设计不太好看", [], []),
         ("明天下午的回忆改到三点", "明天下午的会议改到三点", [], []),
@@ -3862,20 +3850,20 @@ if args.count >= 2, args[1] == "--learn-check" {
         ("去看一下 JRM 的存档", "帮我把 GLM 上个月的账单导出来发给财务", [], []),
         ("去看一下 JRM 的存档", "去看一下 JRM 的存档，顺便看看 GLM", [], []),
         ("去看一下 JRM 的存档", "去看一下 JRM 的存档", [], []),
-        // 像密码、密钥、编号的：不学，也不记（以前这六个都会进“再见到一次才学”的单子，明文存在设置里）
+        // Things that look like passwords, keys, IDs: neither learned nor noted (all six of these used to go on the "learn when seen again" list, stored in plain text in settings)
         ("我的密码是 hunter two", "我的密码是 P4ssw0rd99", [], []),
         ("看一下 ticket ABC 的进度", "看一下 ticket ABC-4821 的进度", [], []),
         ("把 key 设成 test key", "把 key 设成 sk9fJ2kd83jFx", [], []),
         ("提交号是 abc", "提交号是 3f9a2b7c", [], []),
         ("暗号是 tiger", "暗号是 Tiger2024x", [], []),
-        // 拿不准、交给模型的（评测的原型 2）：几个小写词连成一个生词、专名里只换一个字、代码里的名字；一次最多 3 个
+        // Uncertain, handed to the model (eval prototype 2): several lowercase words joined into one unknown word, one character changed in a proper noun, names from code; at most 3 at a time
         ("用 red is 做缓存", "用 redis 做缓存", [], ["red is→redis"]),
         ("模型是越之暗面的", "模型是月之暗面的", [], ["越→月"]),
         ("调用 get user by id 拿数据", "调用 getUserById 拿数据", [], ["get user by id→getUserById"]),
         ("把 JRM、Gira 和 Whisper Flow 都换掉", "把 GLM、Jira 和 Wispr Flow 都换掉", ["GLM", "Jira", "Wispr"], []),
         ("用 iphone 测", "用 iPhone 测", ["iPhone"], []),
         ("编号 x y z", "编号 ab12-cd34", [], []),
-        // 带版本号、参数量的型号照常学
+        // Model names with a version number or parameter count are learned as usual
         ("用 lama 3.1 70B 跑", "用 Llama-3.1-70B 跑", ["Llama-3.1-70B"], []),
         ("升级到 IOS 17 之后", "升级到 iOS17 之后", ["iOS17"], []),
         ("换成 GPT 5 试试", "换成 GPT-5 试试", ["GPT-5"], []),
@@ -3887,7 +3875,7 @@ if args.count >= 2, args[1] == "--learn-check" {
         if !ok { failed += 1 }
         print(ok ? "✓" : "✗", a, "→", b, "  学:", r.learn, r.pending.isEmpty ? "" : "记着: \(r.pending)", ok ? "" : "  （预期 学: \(learn) 记着: \(pending)）")
     }
-    // 只在贴进去的话里找改动：输入框里别处的改动不看；前面已经有一句一样的话时，认后面那句
+    // Look for edits only in the pasted text: edits elsewhere in the input field are ignored; when an identical sentence already comes earlier, take the later one
     let o1 = CorrectionRules.corrections(baseline: "之前写的 JRM 不要动。\n去看一下 JRM 的存档", final: "之前写的 XYZ 不要动了。\n去看一下 GLM 的存档",
                                          speech: ["去看一下 JRM 的存档"])
     let o2 = CorrectionRules.corrections(baseline: "去看一下 JRM 的存档\n去看一下 JRM 的存档", final: "去看一下 JRM 的存档\n去看一下 GLM 的存档",
@@ -3899,38 +3887,38 @@ if args.count >= 2, args[1] == "--learn-check" {
         if !ok { failed += 1 }
         print(ok ? "✓" : "✗", name, got)
     }
-    // 边改边学：同一次跟踪里先后算几次（改完停手、接着又改、改回去、点撤销、最后结算），词表和胶囊上的提示该怎么变。
-    // 用一次性的临时词表（见 useTestVocabulary），不碰 App 的词表
+    // Learning while editing: several evaluations within the same tracking (stop after editing, edit again, revert, click Undo, final settlement), and how the vocabulary and the pill's notice should change.
+    // Uses a throwaway temporary vocabulary (see useTestVocabulary), doesn't touch the app's vocabulary
     var steps = 0
     MainActor.assumeIsolated {
         let endTestVocabulary = useTestVocabulary()
         let learner = CorrectionLearner.shared, pill = PillController.shared
         let listSep = L.t("clip.listSep")
-        /// 胶囊上该说的：“已加入词表：…”（带撤销）、“把 … 加入词表？”（撤销过 / 删过的词）
+        /// What the pill should say: "Added to dictionary: ..." (with Undo), "Add ... to your dictionary?" (words undone / deleted before)
         func added(_ t: [String]) -> String { L.t("learn.added", t.joined(separator: listSep)) }
         func asks(_ t: [String]) -> String { L.t("learn.ask", t.joined(separator: listSep)) }
         func short(_ t: [String]) -> String { t.count > 6 ? "\(t.count) 个，最后是 \(t.suffix(2))" : "\(t)" }
-        /// 对一下：词表里有哪些词、胶囊上的提示在说什么（nil = 没有提示）
+        /// Compare: which words are in the vocabulary, what the pill's notice says (nil = no notice)
         @MainActor func check(_ name: String, terms want: [String], says: String?) {
             steps += 1
             var shown: String?
-            if case .notice(let m) = pill.model.phase { shown = CorrectionLearner.plainWording(m) }   // “已加入词表：GLM（刚才认成了 JRM）”按“已加入词表：GLM”对（原文在 --learn-track-check 末尾、--learn-wording-check 里直接对）
+            if case .notice(let m) = pill.model.phase { shown = CorrectionLearner.plainWording(m) }   // "Added to dictionary: GLM (was heard as JRM)" is compared as "Added to dictionary: GLM" (the original wording is compared directly at the end of --learn-track-check and in --learn-wording-check)
             let ok = Vocabulary.terms == want && shown == says
             if !ok { failed += 1 }
             print(ok ? "✓" : "✗", name, " 词表:", short(Vocabulary.terms), " 提示:", shown ?? "无", ok ? "" : "  （预期 词表: \(short(want)) 提示: \(says ?? "无")）")
         }
-        /// 算一次再对
+        /// Evaluate once, then compare
         @MainActor func step(_ name: String, id: Int, _ base: String, _ text: String, last: Bool = false, confirmed: Bool = true,
                   terms want: [String], says: String?) {
             learner.evaluate(id: id, baseline: base, final: text, speech: [base], last: last, confirmed: confirmed)
             check(name, terms: want, says: says)
         }
-        /// 点提示上的按钮（撤销 / 加入），对一下词表和点完之后胶囊上的那一句（nil = 什么都不说，直接回到平时的样子）
+        /// Click the notice's button (Undo / Add), compare the vocabulary and what the pill says after the click (nil = says nothing, straight back to idle)
         @MainActor func click(_ name: String, terms want: [String], says: String?, rejected: [String] = [], notRejected: [String] = []) {
             pill.model.onNoticeAction()
             steps += 1
             let phaseOK: Bool
-            if let says {   // 带“从什么改过来”的说法按原来的说法对
+            if let says {   // Wording that includes "what it was corrected from" is compared against the original wording
                 if case .done(let m) = pill.model.phase { phaseOK = CorrectionLearner.plainWording(m) == says } else { phaseOK = false }
             } else { phaseOK = pill.model.phase == .idle }
             let ok = Vocabulary.terms == want && phaseOK && rejected.allSatisfy(Vocabulary.wasRejected)
@@ -3946,7 +3934,7 @@ if args.count >= 2, args[1] == "--learn-check" {
         }
         @MainActor func clear() {
             pill.dismissNotices()
-            learner.forgetForTesting()   // 上一段测试里没结算的跟踪（直接调 evaluate、没走到 last）不带到下一段
+            learner.forgetForTesting()   // Tracking left unsettled by the previous test (called evaluate directly, never reached last) isn't carried into the next
             Vocabulary.replaceForTesting(.init())
             Vocabulary.settings.removeObject(forKey: "vocabularyAutoLearn")
         }
@@ -3972,7 +3960,7 @@ if args.count >= 2, args[1] == "--learn-check" {
         step("删掉之后又改对：改成问", id: 4, base, good, terms: [], says: asks(["ZGLM"]))
         step("问着的时候改回去：收回", id: 4, base, base, terms: [], says: nil)
         step("又改对：再问", id: 4, base, good, terms: [], says: asks(["ZGLM"]))
-        pill.dismissNotices()   // 没点，提示自己收起了
+        pill.dismissNotices()   // Not clicked, the notice went away by itself
         step("问了没点、提示收起之后发出去：不加，也不问第二遍", id: 4, base, good, last: true, terms: [], says: nil)
         Vocabulary.addManual(["ZGLM"])
         expect("手动加回去：不再算删过", !Vocabulary.wasRejected("ZGLM") && !Vocabulary.isAuto("ZGLM"))
@@ -3986,15 +3974,15 @@ if args.count >= 2, args[1] == "--learn-check" {
         step("结算时没法确定最后一版，但词还成立：留着", id: 6, base, good, last: true, confirmed: false, terms: ["ZGLM"], says: added(["ZGLM"]))
         clear()
 
-        // 一次改对两个词：一起加、一条提示；撤销一起撤
+        // Two words corrected at once: added together, one notice; Undo removes both
         let two = "让 ZJRM 和 Whisper Flow 对比一下", twoGood = "让 ZGLM 和 Wispr Flow 对比一下"
         let oneGood = "让 ZGLM 和 Whisper Flow 对比一下", otherGood = "让 ZJRM 和 Wispr Flow 对比一下"
         step("一次改对两个词：一起加，一条提示", id: 20, two, twoGood, terms: ["ZGLM", "Wispr"], says: added(["ZGLM", "Wispr"]))
         click("点“撤销”：两个都拿掉", terms: [], says: L.t("learn.removed", "ZGLM" + listSep + "Wispr"), rejected: ["ZGLM", "Wispr"])
         clear()
-        // 提示收起之后：拿掉不声不响，又成立了也不声不响地加回去，只有新出现的词才再说一条
+        // After the notice has gone away: removal is silent, re-adding when it holds again is silent too; only newly appearing words get another notice
         step("先改对一个：加", id: 21, two, oneGood, terms: ["ZGLM"], says: added(["ZGLM"]))
-        pill.dismissNotices()   // 到时间收起了
+        pill.dismissNotices()   // Went away when time was up
         step("提示收起后又改对另一个：只说新的那个", id: 21, two, twoGood, terms: ["ZGLM", "Wispr"], says: added(["Wispr"]))
         click("点“撤销”：只拿掉提示上说的 Wispr", terms: ["ZGLM"], says: L.t("learn.removed", "Wispr"), rejected: ["Wispr"], notRejected: ["ZGLM"])
         step("提示收起之后把 ZGLM 改回去：不声不响地拿掉，不弹提示", id: 21, two, otherGood, terms: [], says: nil)
@@ -4006,7 +3994,7 @@ if args.count >= 2, args[1] == "--learn-check" {
         click("这时点“撤销”：拿掉剩下的那个", terms: [], says: L.t("learn.removed", "ZGLM"), rejected: ["ZGLM"])
         clear()
 
-        // 撤销要原样：词表满时为新词挤掉的旧词放回原处；手动加的词占满时加不进，说一声
+        // Undo must restore exactly: old words pushed out for new ones when the vocabulary was full go back in place; when manually added words fill it, nothing can be added, and we say so
         func manual(_ n: Int) -> [String] { (1...n).map { "手动词\($0)" } }
         Vocabulary.terms = manual(298)
         Vocabulary.addLearned(["旧词甲", "旧词乙"])
@@ -4017,7 +4005,7 @@ if args.count >= 2, args[1] == "--learn-check" {
         clear()
         Vocabulary.terms = manual(10)
         Vocabulary.addLearned(["旧词甲"])
-        Vocabulary.terms = Array(Vocabulary.terms.suffix(1)) + manual(299)   // 旧词甲排在最前面
+        Vocabulary.terms = Array(Vocabulary.terms.suffix(1)) + manual(299)   // Old word "旧词甲" is first
         step("词表满了，只有一个是以前学到的，一次改对两个：挤掉它，只放得下一个", id: 31, two, twoGood,
              terms: manual(299) + ["ZGLM"], says: added(["ZGLM"]))
         step("改回去：拿掉 ZGLM，旧词甲放回最前面（排在后面的“没能加入 Wispr”接着显示）", id: 31, two, two, terms: ["旧词甲"] + manual(299),
@@ -4033,7 +4021,7 @@ if args.count >= 2, args[1] == "--learn-check" {
         click("提示还在时用户在词表里手动加了它，再点“撤销”：手动的词不拿，什么也不说", terms: ["ZGLM"], says: nil, notRejected: ["ZGLM"])
         clear()
 
-        // “再见到一次才学”的只在最后结算时记：边改边学时算多少次都不记
+        // "Learn when seen again" words are recorded only at the final settlement: no matter how many evaluations while editing, nothing is recorded
         let b2 = "今天先看 Claude 的结果", e2 = "今天先看 Codex 的结果"
         step("改主意的词，边改边学时算一次：不加也不记", id: 8, b2, e2, terms: [], says: nil)
         step("同上再算一次", id: 8, b2, e2, terms: [], says: nil)
@@ -4043,13 +4031,13 @@ if args.count >= 2, args[1] == "--learn-check" {
         step("又改成它：照样一改就加（“见过一次”的记录在拿掉时放回去了）", id: 9, b2, e2, last: true, terms: ["Codex"], says: added(["Codex"]))
         clear()
 
-        // 拼写检查不认识的小写词（ServerBrush → cerebras）：第二次才学，学的是用户打的写法，小写照样小写
+        // A lowercase word the spell checker doesn't know (ServerBrush → cerebras): learned the second time, and what's learned is how the user typed it, lowercase stays lowercase
         let b4 = "我们试一下 ServerBrush 的接口", e4 = "我们试一下 cerebras 的接口"
         step("ServerBrush → cerebras 第一次：只记着", id: 44, b4, e4, last: true, terms: [], says: nil)
         step("又一次：加进去的是用户打的 cerebras", id: 45, b4, e4, terms: ["cerebras"], says: added(["cerebras"]))
         clear()
 
-        // 打到一半时加的词：后来补完了、但结算时没法确定最后一版（改完马上清空）——半个词不能留在词表里
+        // A word added while half typed: completed later, but the final version can't be determined at settlement (cleared right after editing); half a word mustn't stay in the vocabulary
         let b3 = "我们用 Whisper Flow 来做对比", wisp = "我们用 Wisp Flow 来做对比", wispr = "我们用 Wispr Flow 来做对比"
         step("打到 Wisp 停了一会儿：加 Wisp", id: 10, b3, wisp, terms: ["Wisp"], says: added(["Wisp"]))
         step("补成 Wispr 后马上清空，最后一版没法确定：Wisp 拿掉，Wispr 也不加，提示收起", id: 10, b3, wispr, last: true, confirmed: false, terms: [], says: nil)
@@ -4057,19 +4045,19 @@ if args.count >= 2, args[1] == "--learn-check" {
         step("补成 Wispr 后清空，最后一版能确定：换成 Wispr，提示就地换掉", id: 11, b3, wispr, last: true, terms: ["Wispr"], says: added(["Wispr"]))
         clear()
 
-        // 中文专有名词（不是人名）：第一次只记着，第二次改成它才学
+        // Chinese proper nouns (not person names): only noted the first time, learned when corrected to it a second time
         step("质朴 → 智谱 第一次：只记着", id: 12, "去看一下质朴的存档", "去看一下智谱的存档", last: true, terms: [], says: nil)
         step("知普 → 智谱 又一次：改完就加", id: 13, "用知普的模型跑", "用智谱的模型跑", terms: ["智谱"], says: added(["智谱"]))
         clear()
-        // 读音相近的中文名字（这目前 → 铮沐剑一）：问不了模型时也一样，第一次只记着，第二次改成它才学
+        // Similar-sounding Chinese names (这目前 → 铮沐剑一): same when the model can't be asked; only noted the first time, learned when corrected to it a second time
         let mk = "这目前怎么今天没来呀？", mkFixed = "铮沐剑一怎么今天没来呀？"
-        // 按（原来的, 改成的）这一对记：从别的读音改成同一个词不算第二次，同一个识别错误再出现一次才学
+        // Noted per (original, edited) pair: correcting a different misreading to the same word doesn't count as the second time; it's learned when the same recognition error happens again
         step("这目前 → 铮沐剑一 第一次（问不了模型）：只记着", id: 18, mk, mkFixed, last: true, terms: [], says: nil)
         expect("读音相近的按这一对记“见过一次”，不按词记", Vocabulary.seenBefore("这 目 前\u{1F}铮沐剑一") && !Vocabulary.seenBefore("铮沐剑一"))
         step("从别的读音（郑目前）改成铮沐剑一：不算第二次，只记着", id: 19, "郑目前说他晚点到", "铮沐剑一说他晚点到", last: true, terms: [], says: nil)
         step("又一次 这目前 → 铮沐剑一：改完就加", id: 24, mk, mkFixed, terms: ["铮沐剑一"], says: added(["铮沐剑一"]))
         clear()
-        // 按对记的“见过一次”：学进词表时一起清掉（不占 200 个名额，词以后被挤掉时同一对不会马上又学回来）；撤销 / 拿掉时放回去
+        // The per-pair "seen once": cleared when the word is learned into the vocabulary (doesn't take one of the 200 slots, so when the word is later pushed out the same pair isn't learned straight back); restored on undo / removal
         let pairKey = "这 目 前\u{1F}铮沐剑一"
         Vocabulary.noteSeen(pairKey)
         let pairAdd = Vocabulary.addLearnedTracked(["铮沐剑一"])
@@ -4077,7 +4065,7 @@ if args.count >= 2, args[1] == "--learn-check" {
         Vocabulary.removeLearned(pairAdd.added)
         expect("拿掉：按对记的“见过一次”放回去", Vocabulary.seenBefore(pairKey) && !Vocabulary.has("铮沐剑一"))
         clear()
-        // 系统认成人名的读音相近的改动（刘建国）：也不当场学，第一次只记着
+        // A similar-sounding edit the system takes for a person name (刘建国): not learned right away either, only noted the first time
         step("牛见过 → 刘建国 第一次：不当场学", id: 25, "我昨天碰到牛见过了", "我昨天碰到刘建国了", last: true, terms: [], says: nil)
         clear()
         expect("nearSound：zhe mu qian ≈ zheng mu jian (+yi)；读音一样的、不像的、只有一个音节对上的不算",
@@ -4086,7 +4074,7 @@ if args.count >= 2, args[1] == "--learn-check" {
                && !CorrectionRules.nearSound("张三", "李四") && !CorrectionRules.nearSound("方案", "计划")
                && !CorrectionRules.nearSound("急", "及时") && !CorrectionRules.nearSound("这目前", "铮沐剑一郎君")
                && !CorrectionRules.nearSound("然后它", "让他")
-               // 两个一样、一个完全不像的（tou / qian、shui / shuo）不算；一个相近的都没有的也不算
+               // Two the same and one completely different (tou / qian, shui / shuo) doesn't count; none similar at all doesn't count either
                && !CorrectionRules.nearSound("这木头", "这目前") && !CorrectionRules.nearSound("一钱水", "以前说")
                && !CorrectionRules.nearSound("事件", "实践"))
         expect("isInflection：词尾、双写辅音、去 e、y 变 i、不规则的；别的词不算",
@@ -4097,7 +4085,7 @@ if args.count >= 2, args[1] == "--learn-check" {
                && CorrectionRules.isInflection("cities", "city") && CorrectionRules.isInflection("tried", "try")
                && !CorrectionRules.isInflection("whisper", "wispr") && !CorrectionRules.isInflection("model", "modal")
                && !CorrectionRules.isInflection("ran", "go") && !CorrectionRules.isInflection("run", "run")
-               // 双写只在“辅音 + 元音 + 辅音”结尾；irregular: false（写成了专有名词的样子）只认 s es ed ing
+               // Doubling only for "consonant + vowel + consonant" endings; irregular: false (written to look like a proper noun) only accepts s es ed ing
                && !CorrectionRules.isInflection("seem", "seemmed") && CorrectionRules.isInflection("lead", "led")
                && !CorrectionRules.isInflection("lead", "led", irregular: false) && !CorrectionRules.isInflection("run", "running", irregular: false)
                && CorrectionRules.isInflection("http", "https", irregular: false))
@@ -4108,12 +4096,12 @@ if args.count >= 2, args[1] == "--learn-check" {
                && CorrectionRules.isCommonAcronym("LEDs") && CorrectionRules.isCommonAcronym("CEO") && !CorrectionRules.isCommonAcronym("GLM")
                && !CorrectionRules.isCommonAcronym("Leds"))
 
-        // 不管原来被认成了什么，第二次改成同一个词就学
+        // Whatever it was misrecognized as before, correcting to the same word a second time learns it
         step("curser → Cursor 第一次：只记着", id: 14, "用 curser 改一下", "用 Cursor 改一下", last: true, terms: [], says: nil)
         step("cursor → Cursor 又一次：加", id: 15, "让 cursor 看一下", "让 Cursor 看一下", last: true, terms: ["Cursor"], says: added(["Cursor"]))
         clear()
 
-        // 结果卡片里改的字：一样先加、给撤销；撤销过的再改对时问
+        // Edits in the result card: added first just the same, with Undo; a word undone before asks when corrected again
         CorrectionLearner.learn(baseline: base, final: good, speech: [base])
         check("结果卡片里改对：加进词表，说“已加入”", terms: ["ZGLM"], says: added(["ZGLM"]))
         click("点“撤销”", terms: [], says: L.t("learn.removed", "ZGLM"), rejected: ["ZGLM"])
@@ -4121,7 +4109,7 @@ if args.count >= 2, args[1] == "--learn-check" {
         check("结果卡片里又改对撤销过的词：改成问", terms: [], says: asks(["ZGLM"]))
         clear()
 
-        // 已经告诉用户加了的词：之后整句换了说法（规则算成重写、不再给出任何词）也不拿掉；只有它自己那处改回去了才拿掉
+        // A word the user was already told was added: not removed when the whole sentence is later reworded (the rules count it as a rewrite and give no words); removed only when its own spot is changed back
         let en = "Ask JRM about the invoice today", enFixed = "Ask GLM about the invoice today"
         let enRephrased = "Ask GLM about that bill now", enReverted = "Ask JRM about that bill now"
         step("JRM → GLM：加", id: 50, en, enFixed, terms: ["GLM"], says: added(["GLM"]))
@@ -4131,7 +4119,7 @@ if args.count >= 2, args[1] == "--learn-check" {
         step("把 GLM 改回 JRM：拿掉（提示已经收起，不再弹）", id: 50, en, enReverted, terms: [], says: nil)
         clear()
 
-        // 什么时候算“那处改动还在”：看改动的位置，不数次数；词后面接着 ' - . 的写法也算；看到了“已加入”之后整句删了也留着
+        // When "that edit is still there": go by the edit's position, not by counting; a word followed by ' - . still counts; kept if the whole sentence is deleted after "Added" was seen
         let other = "GLM 的文档在这里。去看一下 JRM 的存档", otherFixed = "GLM 的文档在这里。去看一下 GLM 的存档"
         step("别处本来就有 GLM，这里 JRM → GLM：加", id: 60, other, otherFixed, terms: ["GLM"], says: added(["GLM"]))
         step("把别处本来就有的那个 GLM 连句删了：这里改对的还在，不拿掉", id: 60, other, "去看一下 GLM 的存档", terms: ["GLM"], says: added(["GLM"]))
@@ -4144,31 +4132,31 @@ if args.count >= 2, args[1] == "--learn-check" {
         step("改对：加（提示显示出来了）", id: 62, two2, two2Fixed, terms: ["ZGLM"], says: added(["ZGLM"]))
         step("把改对的那句整句删了：用户看到了“已加入”没撤销，留着", id: 62, two2, "第一句话不用改。", terms: ["ZGLM"], says: added(["ZGLM"]))
         clear()
-        PillController.shared.finish("已粘贴", seconds: 30)   // 胶囊正显示别的：“已加入”排着队、还没显示
+        PillController.shared.finish("已粘贴", seconds: 30)   // The pill is showing something else: "Added" is queued, not shown yet
         step("改对：加，提示还排着队", id: 63, two2, two2Fixed, terms: ["ZGLM"], says: nil)
         step("提示还没显示就把那句删了：拿掉（用户没看到过）", id: 63, two2, "第一句话不用改。", terms: [], says: nil)
         clear()
 
-        // 打到一半的词：没再停手就接着打长、又改写了整句（规则那边什么都不给）——半个词拿掉，打长的那个照当时那句话学
+        // A half-typed word: typing continued without pausing and the whole sentence was rewritten (the rules give nothing): the half word is removed, the longer one is learned from the sentence at that time
         step("打到 Wisp 停了一会儿：加 Wisp（提示显示了）", id: 70, b3, wisp, terms: ["Wisp"], says: added(["Wisp"]))
         step("补成 Wispr 并改写整句：Wisp 拿掉，Wispr 照当时那句话学上", id: 70, b3, "我们改用 Wispr 这个工具做一次完整的评测",
              terms: ["Wispr"], says: added(["Wispr"]))
         clear()
-        // 看到了“已加入”就开始录制（提示退回队列），结算时那句已经删了：看到过，留着
+        // Recording started after "Added" was seen (the notice goes back in the queue), and the sentence was deleted by settlement: it was seen, so it stays
         step("改对：加，提示显示了", id: 71, two2, two2Fixed, terms: ["ZGLM"], says: added(["ZGLM"]))
         pill.set(.recording)
         step("开始录制、提示退回队列，结算时那句已经删了：用户看到过，留着", id: 71, two2, "第一句话不用改。", last: true, confirmed: false,
              terms: ["ZGLM"], says: nil)
         pill.set(.idle)
         clear()
-        // “换成了别的词”要在原来的位置上：那句删了、另一处改成了 ZGLMX，不算把 ZGLM 换掉
+        // "Replaced by another word" must be at the original position: that sentence deleted and another spot changed to ZGLMX doesn't count as replacing ZGLM
         let pos = "看 ZJRM。顺便问一下 ZJRMX 的价格"
         step("改对 ZJRM：加", id: 72, pos, "看 ZGLM。顺便问一下 ZJRMX 的价格", terms: ["ZGLM"], says: added(["ZGLM"]))
         step("那句删了、另一处改成 ZGLMX：ZGLM 留着，ZGLMX 加上", id: 72, pos, "顺便问一下 ZGLMX 的价格",
              terms: ["ZGLM", "ZGLMX"], says: added(["ZGLM", "ZGLMX"]))
         clear()
 
-        // 加了词尾的（GLM → GLMs）算还在：用户看到了“已加入 GLM”，接着写成复数，不拿掉；只看对着它原来位置的那个词
+        // With a suffix added (GLM → GLMs) it counts as still there: the user saw "Added to dictionary: GLM" and then wrote the plural, so it isn't removed; only the word at its original position is looked at
         let inf = "Ask JRM about it"
         step("JRM → GLM：加", id: 64, inf, "Ask GLM about it", terms: ["GLM"], says: added(["GLM"]))
         step("接着写成 GLMs：GLM 还在", id: 64, inf, "Ask GLMs about it", terms: ["GLM"], says: added(["GLM"]))
@@ -4177,7 +4165,7 @@ if args.count >= 2, args[1] == "--learn-check" {
         expect("extends 不算词尾；replacement 只给对着原来位置的那个词",
                !CorrectionRules.extends("GLMs", "GLM") && !CorrectionRules.extends("GLMing", "GLM") && CorrectionRules.extends("Wispr", "Wisp")
                && al?.aligned != "ZGLMX", "\(String(describing: al))")
-        // 提示排在录制后面、这次跟踪结算完了才显示：不再留下“显示过”的记录
+        // A notice queued behind a recording, shown only after this tracking was settled: no "was shown" record is left anymore
         PillController.shared.finish("录制中", seconds: 30)
         step("加了，提示排着队", id: 65, base, good, terms: ["ZGLM"], says: nil)
         step("结算", id: 65, base, good, last: true, terms: ["ZGLM"], says: nil)
@@ -4185,7 +4173,7 @@ if args.count >= 2, args[1] == "--learn-check" {
         expect("结算完才显示的提示：不留下记录", learner.shownSessionsForTesting == 0, "\(learner.shownSessionsForTesting)")
         clear()
 
-        // 跟踪还没结束时加的词先不交给识别；结算时还成立才定下来
+        // Words added before tracking ends aren't handed to recognition yet; they're confirmed at settlement if they still hold
         step("边改边学加了 ZGLM", id: 51, base, good, terms: ["ZGLM"], says: added(["ZGLM"]))
         expect("还在跟踪：词表里有，但不交给识别", Vocabulary.termsForRecognition.isEmpty && Vocabulary.tentative == ["ZGLM"],
                "\(Vocabulary.termsForRecognition) \(Vocabulary.tentative)")
@@ -4206,14 +4194,14 @@ if args.count >= 2, args[1] == "--learn-check" {
         expect("App 退出时：最后算过的那一版里 Wisp 还成立，定下来", Vocabulary.terms == ["Wisp"] && Vocabulary.tentative.isEmpty, "\(Vocabulary.terms)")
         clear()
 
-        // 词表快满时：同一次跟踪里后学到的词不能把先学到的挤掉
+        // When the vocabulary is nearly full: words learned later in the same tracking mustn't push out the ones learned earlier
         Vocabulary.terms = manual(299)
         Vocabulary.addLearned(["旧词甲"])
         step("词表满了（299 个手动 + 1 个旧的学到的），先改对 ZGLM：挤掉旧词甲", id: 55, two, oneGood, terms: manual(299) + ["ZGLM"], says: added(["ZGLM"]))
         step("同一次又改对 Wispr：放不下也不挤掉刚加的 ZGLM", id: 55, two, twoGood, terms: manual(299) + ["ZGLM"], says: added(["ZGLM"]))
         clear()
 
-        // 录音中词表变了（学到了词）：小胶囊的声波和倒计时不能被清掉
+        // The vocabulary changed during recording (a word was learned): the small pill's waveform and countdown mustn't be cleared
         pill.set(.recording)
         pill.model.levels = Array(repeating: 0.5, count: pill.model.levels.count)
         pill.model.remaining = 30
@@ -4223,7 +4211,7 @@ if args.count >= 2, args[1] == "--learn-check" {
         pill.set(.idle)
         clear()
 
-        // 本机只认得一个字 / 几个小写词连成一个生词：问不了模型时和以前一样不学（不走“再见到一次才学”）
+        // This Mac knows only one character / several lowercase words joined into one unknown word: when the model can't be asked, not learned as before (doesn't go to "learn when seen again")
         let mo = CorrectionRules.corrections(baseline: "用 red is 做缓存", final: "用 redis 做缓存", speech: ["用 red is 做缓存"])
         let mh = CorrectionRules.corrections(baseline: "模型是越之暗面的", final: "模型是月之暗面的", speech: ["模型是越之暗面的"])
         let mc = CorrectionRules.corrections(baseline: "调用 get user by id 拿数据", final: "调用 getUserById 拿数据", speech: ["调用 get user by id 拿数据"])
@@ -4232,7 +4220,7 @@ if args.count >= 2, args[1] == "--learn-check" {
         Vocabulary.noteSeen("redis")
         step("问不了模型、redis 以前见过：也不学", id: 90, "用 red is 做缓存", "用 redis 做缓存", last: true, terms: [], says: nil)
         clear()
-        // 发给模型的那几处：只有拿不准的词所在的“原来的 → 改成的”，汉字两边带最多 3 个没改的字；最多 4 处；不发像密码的词
+        // What's sent to the model: only the "original → edited" spots containing uncertain words, with at most 3 unchanged characters on each side for Chinese; at most 4 spots; nothing that looks like a password
         let mp = CorrectionRules.modelPairs(baseline: "明天和质朴开会", final: "明天和智谱开会", speech: ["明天和质朴开会"], terms: ["智谱"])
         let many = CorrectionRules.modelPairs(baseline: "Aa1 bb cc dd ee ff gg hh ii jj", final: "Ax1 bx cx dx ex ff gg hh ii jj",
                                               speech: ["Aa1 bb cc dd ee ff gg hh ii jj"], terms: ["bx"])
@@ -4244,7 +4232,7 @@ if args.count >= 2, args[1] == "--learn-check" {
         let five = CorrectionRules.modelPairs(baseline: "aaa 一 bbb 一 ccc 一 ddd 一 eee", final: "xxx 一 yyy 一 zzz 一 www 一 vvv",
                                               speech: ["aaa 一 bbb 一 ccc 一 ddd 一 eee"], terms: ["xxx", "yyy", "zzz", "www", "vvv"])
         expect("modelPairs：多于 4 处只发前 4 处", five.count == 4 && five.first?.from == "aaa", "\(five)")
-        // 同一次改的别处（改电话号码、改别的词）不发，只发拿不准的词所在的那一处
+        // Other spots changed in the same edit (a phone number, other words) aren't sent, only the spot with the uncertain word
         let only = CorrectionRules.modelPairs(baseline: "电话 555 0100，找 ServerBrush 的 model 组", final: "电话 555 0199，找 cerebras 的 modal 组",
                                               speech: ["电话 555 0100，找 ServerBrush 的 model 组"], terms: ["cerebras"])
         expect("modelPairs：只发拿不准的词那一处（改号码、model → modal 不发）", only.map { "\($0.from)→\($0.to)" } == ["ServerBrush→cerebras"], "\(only)")
@@ -4258,10 +4246,10 @@ if args.count >= 2, args[1] == "--learn-check" {
                && CorrectionRules.privateLooking("github.com/say") && CorrectionRules.privateLooking("看 example.com")
                && !CorrectionRules.privateLooking("Node.js") && !CorrectionRules.privateLooking("say.here") && !CorrectionRules.privateLooking("cerebras"),
                "\(digits)")
-        // 汉字往两边带的字只在贴进去的那段话里取：前面用户自己打的“明天和”不带
+        // Context characters for Chinese are taken only from the pasted text: the "明天和" the user typed before it isn't included
         let clip = CorrectionRules.modelPairs(baseline: "明天和质朴开会", final: "明天和智谱开会", speech: ["质朴开会"], terms: ["智谱"])
         expect("modelPairs：汉字两边带的字不出贴进去的那段话", clip.map { "\($0.from)→\($0.to)" } == ["质朴开会→智谱开会"], "\(clip)")
-        // 句子中间改了 3 个字：以前各带 3 个以后超过 8 个字整处丢掉（问的词发不出去，永远学不到），现在少带几个；放得下的照旧各带 3 个
+        // 3 characters changed mid-sentence: taking 3 on each side used to exceed 8 characters and the whole spot was dropped (the word in question never got sent and could never be learned); now fewer are taken; where it fits, still 3 on each side
         let mid3 = CorrectionRules.modelPairs(baseline: "今天下午和斗暴鞋作的团队开会", final: "今天下午和豆包写作的团队开会",
                                               speech: ["今天下午和斗暴鞋作的团队开会"], terms: ["豆包写"])
         let mid2 = CorrectionRules.modelPairs(baseline: "今天下午和质朴的同事开会", final: "今天下午和智谱的同事开会",
@@ -4269,12 +4257,12 @@ if args.count >= 2, args[1] == "--learn-check" {
         expect("modelPairs：中文句子中间改 3 个字也发（少带几个字），改 2 个的照旧两边各带 3 个",
                mid3.map { "\($0.from)→\($0.to)" } == ["下午和斗暴鞋作的→下午和豆包写作的"]
                && mid2.map { "\($0.from)→\($0.to)" } == ["下午和质朴的同事→下午和智谱的同事"], "\(mid3) \(mid2)")
-        // 按后台的数法：gpt-5 算两个词，80 是 UTF-16 的长度
+        // Counted the backend's way: gpt-5 counts as two words, 80 is the UTF-16 length
         expect("fitsServer：和后台一样数词、数长度",
                !CorrectionRules.fitsServer("GPT-5 Llama-3.1 Qwen2.5-72B") && CorrectionRules.fitsServer("GPT-5 Llama")
                && !CorrectionRules.fitsServer(String(repeating: "😀", count: 41)) && CorrectionRules.fitsServer(String(repeating: "😀", count: 40))
                && CorrectionRules.fitsServer("月之暗面的模型") && !CorrectionRules.fitsServer(String(repeating: "字", count: 15)))
-        // 模型给的词：要是那一处改成的里完整的词、不在原来的里、不超过词表长度、盖住拿不准的那个词
+        // A word from the model: must be a whole word in that spot's edited text, not in the original, no longer than the vocabulary limit, and cover the uncertain word
         expect("acceptsModelTerm：只收拿不准的词、整词、不在原来的里",
                CorrectionRules.acceptsModelTerm("cerebras", from: "ServerBrush", to: "cerebras", asked: ["cerebras"])
                && !CorrectionRules.acceptsModelTerm("cere", from: "ServerBrush", to: "cerebras", asked: ["cerebras"])
@@ -4283,15 +4271,15 @@ if args.count >= 2, args[1] == "--learn-check" {
                && !CorrectionRules.acceptsModelTerm("暗面", from: "越之暗面", to: "月之暗面", asked: ["月"])
                && !CorrectionRules.acceptsModelTerm(String(repeating: "a", count: 61), from: "x", to: String(repeating: "a", count: 61),
                                                     asked: [String(repeating: "a", count: 61)]))
-        // 品牌的写法不算代码里的名字
+        // Brand spellings don't count as names from code
         expect("isCodeIdentifier：iPadOS、jQueryUI 不算，getUserById 算",
                !CorrectionRules.isCodeIdentifier("iPadOS") && !CorrectionRules.isCodeIdentifier("jQueryUI")
                && !CorrectionRules.isCodeIdentifier("iPhoneSE") && CorrectionRules.isCodeIdentifier("getUserById"))
-        // 云端功能都关了（本机转写、不整理）：不问模型
+        // Cloud features all off (on-device transcription, no cleanup): don't ask the model
         expect("云端转写和整理都关了：不问模型",
                !CorrectionLearner.cloudFeatureOn(mode: "local", cleanup: false) && CorrectionLearner.cloudFeatureOn(mode: "local", cleanup: true)
                && CorrectionLearner.cloudFeatureOn(mode: "cloud", cleanup: false))
-        // 结果卡片里改的：只有模型判断得了的（越 → 月、a lot → alot）不学、不记“见过”，改两次也不学
+        // Edits in the result card: ones only a model could judge (越 → 月, a lot → alot) aren't learned or noted as "seen", not even after two edits
         for _ in 0..<2 {
             CorrectionLearner.learn(baseline: "去看一下越之暗面的模型", final: "去看一下月之暗面的模型", speech: ["去看一下越之暗面的模型"])
             CorrectionLearner.learn(baseline: "I like it a lot", final: "I like it alot", speech: ["I like it a lot"])
@@ -4300,7 +4288,7 @@ if args.count >= 2, args[1] == "--learn-check" {
                && !Vocabulary.seenBefore("月") && !Vocabulary.seenBefore("alot"), "\(Vocabulary.terms)")
         clear()
 
-        // 问模型（桩子代替 /api/learn-words）
+        // Asking the model (a stub instead of /api/learn-words)
         final class Stub: @unchecked Sendable {
             let lock = NSLock()
             var calls: [[(from: String, to: String)]] = []
@@ -4328,7 +4316,7 @@ if args.count >= 2, args[1] == "--learn-check" {
         step("同一版再算：不再问（问过了）", id: 91, sb, sf, last: true, terms: [], says: nil)
         expect("同样的几处不重复问", calls() == 1, "\(calls())")
         clear()
-        // 读音相近的中文名字：第一次改就问模型，只发那一小处（带前后最多 3 个没改的字），模型说学就当场学
+        // Similar-sounding Chinese names: ask the model on the first edit, sending only that small spot (with at most 3 unchanged characters before and after); learn right away if the model says so
         stub.reply = { p in Backend.LearnWordsAnswer(results: p.map { $0.to.contains("铮沐剑一") ? (true, "铮沐剑一") : (false, nil) }, decided: true) }
         let mkb = "这目前怎么今天没来呀？", mkf = "铮沐剑一怎么今天没来呀？"
         step("这目前 → 铮沐剑一：先不加，问模型", id: 104, mkb, mkf, terms: [], says: nil)
@@ -4343,7 +4331,7 @@ if args.count >= 2, args[1] == "--learn-check" {
         step("结算：退回本机，第一次见只记下来", id: 105, mkb, mkf, last: true, terms: [], says: nil)
         expect("模型没回答：记下“见过一次”（同一对第二次才学）", Vocabulary.seenBefore("这 目 前\u{1F}铮沐剑一"))
         clear()
-        // 英文名字换成另一种常见拼法（Steven → Stephen）：能问模型也不问；同一对第二次出现才学，换了原来的拼法不算
+        // An English name changed to another common spelling (Steven → Stephen): not asked even when the model is available; learned when the same pair comes a second time, a different original spelling doesn't count
         stub.reply = { p in Backend.LearnWordsAnswer(results: p.map { (true, $0.to) }, decided: true) }
         let beforeNames = calls()
         step("Steven → Stephen 第一次（能问模型）：不问、不学，只记着", id: 106, "Steven said it's fine", "Stephen said it's fine", last: true,
@@ -4376,7 +4364,7 @@ if args.count >= 2, args[1] == "--learn-check" {
         step("结算：不学、不记", id: 94, sb, sf, last: true, terms: [], says: nil)
         expect("429：不学、不重试、不记“见过一次”", calls() == before429 + 1 && !Vocabulary.seenBefore("cerebras"), "\(calls() - before429)")
         clear()
-        // 429 之后 10 分钟里所有输入框都先别问（换一次跟踪也一样）
+        // For 10 minutes after a 429, don't ask for any input field (the same across trackings)
         stub.reply = { p in Backend.LearnWordsAnswer(results: p.map { _ in (true, "cerebras") }, decided: true) }
         step("429 之后另一次跟踪：先不问", id: 99, sb, sf, terms: [], says: nil)
         pump()
@@ -4384,7 +4372,7 @@ if args.count >= 2, args[1] == "--learn-check" {
                && CorrectionLearner.modelBackoffUntil.timeIntervalSinceNow > 590, "\(calls() - before429)")
         CorrectionLearner.modelBackoffUntil = .distantPast
         clear()
-        // 413（这次发的后台不收）：那几处不学，但这次跟踪不算被拒，改了别处还能问
+        // 413 (the backend won't accept what was sent): those spots aren't learned, but this tracking doesn't count as refused, so edits elsewhere can still be asked about
         let before413 = calls()
         stub.reply = { _ in throw Backend.Failure.http(413, #"{"error":"too_large"}"#) }
         step("后台说太长（413）", id: 100, sb, sf, terms: [], says: nil)
@@ -4395,7 +4383,7 @@ if args.count >= 2, args[1] == "--learn-check" {
         check("413 之后另一处照样问、照样学", terms: ["Zorblax"], says: added(["Zorblax"]))
         expect("413 不结束这次跟踪的提问", calls() == before413 + 2, "\(calls() - before413)")
         clear()
-        // 一次跟踪最多问 3 次
+        // At most 3 asks per tracking
         let beforeBudget = calls()
         stub.reply = { p in Backend.LearnWordsAnswer(results: p.map { _ in (false, nil) }, decided: true) }
         for (n, w) in ["cerebrax", "cerebrao", "cerebrau", "cerebrai", "cerebray"].enumerated() {
@@ -4404,7 +4392,7 @@ if args.count >= 2, args[1] == "--learn-check" {
         }
         expect("一次跟踪最多问 3 次", calls() == beforeBudget + 3, "\(calls() - beforeBudget)")
         clear()
-        // 模型说要学规则特意不学的词（model → modal）、或者同一句里别的改动：不学，也不发出去
+        // Words the rules deliberately don't learn even if the model says to (model → modal), or other edits in the same sentence: not learned and not sent
         stub.reply = { p in Backend.LearnWordsAnswer(results: p.map { (true, $0.to) }, decided: true) }
         let mb = "我们用这个 model 跑一下 ServerBrush", mf = "我们用这个 modal 跑一下 cerebras"
         let beforeOnly = calls()
@@ -4414,7 +4402,7 @@ if args.count >= 2, args[1] == "--learn-check" {
         check("只学拿不准的那个（cerebras），modal 不学", terms: ["cerebras"], says: added(["cerebras"]))
         expect("只发拿不准的那一处", calls() == beforeOnly + 1 && sentOnly == ["ServerBrush→cerebras"], "\(sentOnly ?? [])")
         clear()
-        // 模型给的词不在拿不准的里（给了“接口”）：不收
+        // A word from the model that isn't among the uncertain ones (it gave "接口"): rejected
         stub.reply = { p in Backend.LearnWordsAnswer(results: p.map { _ in (true, "接口") }, decided: true) }
         step("模型给了别的词", id: 103, sb, sf, terms: [], says: nil)
         pump()
@@ -4443,10 +4431,10 @@ if args.count >= 2, args[1] == "--learn-check" {
         expect("回答回来再结算：加上并定下来（交给识别）", Vocabulary.terms == ["cerebras"] && Vocabulary.tentative.isEmpty
                && Vocabulary.termsForRecognition == ["cerebras"], "\(Vocabulary.terms) \(Vocabulary.tentative)")
         clear()
-        // 日语、韩语：评测的 24 处和新写的 32 处，后面是代码审查提的几处。
-        // 本机判断不了读音的只交给模型（这里桩子替模型回答）；只换了助词、加了空格、只删了字、改空格习惯的不发；中文句子和以前一样
-        // （句子里有 の ー ・ ツ、片假名的牌子名也一样）。发给模型的内容和学到的词都写死，不拿规则自己的函数算。
-        // （改前, 改后, 模型回答的词：nil 是不学, 发给模型的那几处：空的是不问, 学到的词）
+        // Japanese, Korean: 24 eval cases and 32 newly written ones, followed by a few raised in code review.
+        // What this Mac can't judge by pronunciation goes only to the model (here the stub answers for it); only particles swapped, spaces added, characters deleted only, or spacing habits changed isn't sent; Chinese sentences as before
+        // (the same with の ー ・ ツ in the sentence, or katakana brand names). What's sent to the model and the learned words are hard-coded, not computed with the rules' own functions.
+        // (before, after, the model's word: nil means don't learn, the spots sent to the model: empty means not asked, the learned words)
         let jako: [(String, String, String?, [String], [String])] = [
             ("クラウドに聞いてみて", "クロードに聞いてみて", "クロード", ["クラウドに聞い→クロードに聞い"], ["クロード"]),
             ("ピグマで画面を作った", "フィグマで画面を作った", "フィグマ", ["ピグマで画面→フィグマで画面"], ["フィグマ"]),
@@ -4516,106 +4504,106 @@ if args.count >= 2, args[1] == "--learn-check" {
             ("克里斯哥伦布导演", "克里斯・哥伦布导演", nil, [], []),
             ("今日はワイズパーで書いた", "今日はウィスパーで書いた", "ウィスパー", ["今日はワイズパーで書い→今日はウィスパーで書い"], ["ウィスパー"]),
             ("정말 너무 좋아", "정말 진짜 너무 좋아", nil, [], []),
-            // 评测 §9.3 F16：模型把后面那个词也带上了（라인프렌즈 스토어）：不收；只给并起来的那个词：收
+            // Eval §9.3 F16: the model included the following word too (라인프렌즈 스토어): rejected; giving only the joined word: accepted
             ("라인 프렌즈 스토어 갔어", "라인프렌즈 스토어 갔어", "라인프렌즈 스토어", ["라인 프렌즈 스토어→라인프렌즈 스토어"], []),
             ("라인 프렌즈 스토어 갔어", "라인프렌즈 스토어 갔어", "라인프렌즈", ["라인 프렌즈 스토어→라인프렌즈 스토어"], ["라인프렌즈"]),
-            // 第二次代码审查：整句换成英文是重写，什么都不发
+            // Second code review: switching the whole sentence to English is a rewrite; nothing is sent
             ("오늘 회의 취소", "Cancel", "Cancel", [], []), ("明日の会議は中止です", "Meeting cancelled", "Meeting", [], []),
-            // 带上前后的字以后按后台的数法也要放得下（韩文隔着空格的词最多 4 个）
+            // With context characters added it must still fit by the backend's count (at most 4 space-separated Korean words)
             ("나 구팡 앱 좀 봐", "나 쿠팡 앱 좀 봐", "쿠팡", ["나 구팡 앱 좀→나 쿠팡 앱 좀"], ["쿠팡"]),
             ("네이버 웹 툰 앱 봤어", "네이버웹툰 앱 봤어", "네이버웹툰", ["네이버 웹 툰 앱→네이버웹툰 앱"], ["네이버웹툰"]),
-            // 英文挨着假名改：英文照旧当场学，假名的问模型（不并成一处）
+            // English edited right next to kana: English still learned right away, the kana one asked of the model (not merged into one spot)
             ("JRMのクラウドに聞いて", "GLMのクロードに聞いて", "クロード", ["のクラウドに聞い→のクロードに聞い"], ["GLM", "クロード"]),
             ("JRM的クラウド", "GLM的クロード", "クロード", ["的クラウド→的クロード"], ["GLM", "クロード"]),
-            // 只加了个敬称、在词之间插词（日语分不出词的边界）：不发
+            // Only an honorific added, or a word inserted between words (Japanese word boundaries can't be told): not sent
             ("斎藤に確認して", "斎藤さんに確認して", "斎藤さん", [], []), ("김민수에게 보내", "김민수 씨에게 보내", "김민수 씨", [], []),
             ("明日会議に行きます", "明日すぐ会議に行きます", nil, [], []), ("東京に行く", "東京には行く", nil, [], []),
-            // 韩文改空格：助词、依存名词、量词、补助动词、하다、이다 的不问；名字照问（요기요）；主动词（밥 먹자）会问，模型说不学
+            // Korean spacing changes: not asked for particles, dependent nouns, counters, auxiliary verbs, 하다, 이다; names are still asked (요기요); main verbs (밥 먹자) are asked and the model says don't learn
             ("요기 요 시켜", "요기요 시켜", "요기요", ["요기 요 시켜→요기요 시켜"], ["요기요"]), ("밥 먹자", "밥먹자", nil, ["밥 먹자→밥먹자"], []),
             ("영화 보자", "영화보자", nil, [], []), ("정리 하면 돼", "정리하면 돼", nil, [], []), ("운동 했는데", "운동했는데", nil, [], []),
             ("보내 드릴게요", "보내드릴게요", nil, [], []), ("하고 싶어", "하고싶어", nil, [], []), ("한 번 더", "한번 더", nil, [], []),
             ("세 개 줘", "세개 줘", nil, [], []), ("학생 입니다", "학생입니다", nil, [], []), ("삼다 수 마셔", "삼다수 마셔", nil, [], []),
-            // 按一小句判断日语：中文句子里引的日语不算；汉字多的日语算；々 是汉字
+            // Japanese is judged per clause: Japanese quoted in a Chinese sentence doesn't count; Japanese heavy in kanji does; 々 is a kanji
             ("她说了一句ありがとう，然后张伟走了", "她说了一句ありがとう，然后章伟走了", nil, ["然后张伟走了→然后章伟走了"], []),
             ("株式会社日系新聞社の記者", "株式会社日経新聞社の記者", "日経新聞社", ["会社日系新聞社→会社日経新聞社"], ["日経新聞社"]),
             ("佐佐木さんに", "佐々木さんに", "佐々木さん", ["佐佐木さん→佐々木さん"], ["佐々木"]),
-            // 评测 §9.4：韩文改空格后面还接着助词（제주 도에）也是改空格；整句都改了，英文改对的那个照样当场学
+            // Eval §9.4: a Korean spacing change still followed by a particle (제주 도에) is also a spacing change; with the whole sentence changed, the English word corrected is still learned right away
             ("제주 도에 갔어", "제주도에 갔어", "제주도", [], []), ("삼다 수를 샀어", "삼다수를 샀어", nil, [], []),
             ("카카오 페이로 보내", "카카오페이로 보내", "카카오페이", ["카카오 페이로 보내→카카오페이로 보내"], ["카카오페이"]),
             ("githubのれぽじとり", "GitHubのリポジトリ", "リポジトリ", [], ["GitHub"]),
-            // 第三次代码审查：整个小句的假名、韩文换成一个英文词是整句换掉；英文加假名也一样
+            // Third code review: a whole clause of kana or Hangul replaced by one English word is a whole-sentence replacement; English plus kana too
             ("ありがとうございます", "Thanks", "Thanks", [], []), ("알겠습니다", "OK", "OK", [], []), ("감사합니다", "Thanks", "Thanks", [], []),
             ("明日の会議は", "Meetingが", "Meeting", [], []),
-            // 只有汉字的小句跟着同一句话里别的小句走：日语
+            // A clause of only kanji goes with the other clauses in the same sentence: Japanese
             ("斉藤部長、資料を送って", "斎藤部長、資料を送って", "斎藤", ["斉藤部長→斎藤部長"], ["斎藤"]),
             ("「日系新聞」を読んだ", "「日経新聞」を読んだ", "日経新聞", ["日系新聞→日経新聞"], ["日経新聞"]),
-            // 中文：末尾单独一个 ね 不算日语；中文才用的字（欢）；々 不当成前后带的字
+            // Chinese: a lone ね at the end doesn't make it Japanese; characters only Chinese uses (欢); 々 isn't taken as a context character
             ("好的ね，智普挺好", "好的ね，智谱挺好", "智谱", ["智普挺好→智谱挺好"], ["智谱"]),
             ("李明喜欢ちいかわ，智普也是", "李明喜欢ちいかわ，智谱也是", nil, [], []),
             ("大家常々说剪影好用", "大家常々说剪映好用", "剪映", ["说剪影好用→说剪映好用"], ["剪映"]),
-            // 韩文：주시、보시 这类敬语的补助动词是改空格
+            // Korean: honorific auxiliary verbs like 주시, 보시 are spacing changes
             ("보내 주시면 돼요", "보내주시면 돼요", nil, [], []), ("확인해 보시면 돼요", "확인해보시면 돼요", nil, [], []),
-            // 中文（评测 §10）：同一串汉字里隔着一两个字的几处改动作为一处发；模型回的半截（通义千、一言）不收，整个的收
+            // Chinese (eval §10): several edits in the same run of Chinese characters one or two characters apart are sent as one spot; half answers from the model (通义千, 一言) are rejected, whole ones accepted
             ("这个项目接的是同艺千闻的接口", "这个项目接的是通义千问的接口", "通义千", ["的是同艺千闻的接→的是通义千问的接"], []),
             ("这个项目接的是同艺千闻的接口", "这个项目接的是通义千问的接口", "通义千问", ["的是同艺千闻的接→的是通义千问的接"], ["通义千问"]),
-            // 闻新 → 文心 判成了普通词，不问；只问“言”，但隔着“一”的“闻新 → 文心”也并进来一起发（以前只发截断的“一颜 → 一言”，
-            // 整个词不在里面）：模型回的半截“一言”盖不住“文心”这处改动，不收；回整个“文心一言”收
+            // 闻新 → 文心 was judged a regular word, not asked; only "言" is asked, but "闻新 → 文心" across the "一" is merged in and sent too (it used to send only the truncated "一颜 → 一言",
+            // without the whole word): the model's half answer "一言" doesn't cover the "文心" edit, rejected; answering the whole "文心一言" is accepted
             ("我昨天用闻新一颜写了个方案", "我昨天用文心一言写了个方案", "一言", ["天用闻新一颜写了→天用文心一言写了"], []),
             ("我昨天用闻新一颜写了个方案", "我昨天用文心一言写了个方案", "文心一言", ["天用闻新一颜写了→天用文心一言写了"], ["文心一言"]),
             ("这个方案是闻新一颜写的", "这个方案是文心一言写的", "文心一言", ["案是闻新一颜写的→案是文心一言写的"], ["文心一言"]),
-            // 第二次审查：要问的已经是两个字以上的词时不隔着“一”“之”并；“一”“之”和那处改动是普通词（之后、一齐）也不并。
-            // 模型回正确的词照收
+            // Second review: when what's asked is already a word of two or more characters, don't merge across "一" / "之"; also don't merge when "一" / "之" and that edit form a regular word (之后, 一齐).
+            // The model answering the right word is still accepted
             ("去看质朴之前的存档", "去看智谱之后的存档", "智谱", ["去看质朴→去看智谱"], ["智谱"]),
             ("今天和质朴一起开会", "今天和智谱一齐开会", "智谱", ["今天和质朴→今天和智谱"], ["智谱"]),
             ("质朴之类的公司", "智谱之流的公司", "智谱", ["质朴之→智谱之"], ["智谱"]),
             ("质朴之类的公司", "智谱之流的公司", "智谱之流", ["质朴之→智谱之"], []),
             ("牛见过一家都来了", "刘建国一伙都来了", "刘建国", ["牛见过一→刘建国一"], ["刘建国"]),
-            // 旁边的改动是普通错别字（模版 → 模板），隔一个字：照收
+            // The neighboring edit is an ordinary typo (模版 → 模板), one character apart: still accepted
             ("把剪影模版发给我", "把剪映模板发给我", "剪映", ["把剪影→把剪映"], ["剪映"]),
-            // 名字挨着改错别字、名字 + 动词 + 第二个词（第五次代码审查、评测 §10.5）：名字照旧当场学，第二个词照旧问；
-            // 名字和挨着的同音虚字连成一处（刘洋再 → 刘阳在）时拆开，名字当场学；连着的两个牌子名（剪映抖音）各问各的
+            // A name next to a fixed typo, name + verb + a second word (fifth code review, eval §10.5): the name is still learned right away, the second word still asked;
+            // a name joined with an adjacent homophone function word into one spot (刘洋再 → 刘阳在) is split, and the name learned right away; two adjacent brand names (剪映抖音) are asked separately
             ("章伟再开会", "张伟在开会", nil, [], ["张伟"]), ("章伟所明天到", "张伟说明天到", nil, ["伟所明天到→伟说明天到"], ["张伟"]),
             ("李名说越之暗面不错", "李明说月之暗面不错", "月之暗面", ["说越之暗面→说月之暗面"], ["李明", "月之暗面"]),
             ("刘洋再会议室等我们", "刘阳在会议室等我们", nil, [], ["刘阳"]), ("周杰做业交了吗", "周洁作业交了吗", nil, [], ["周洁"]),
             ("孙丽所明天不来了", "孙莉说明天不来了", nil, ["所明天不→说明天不"], ["孙莉"]),
             ("我常用剪影抖印剪视频", "我常用剪映抖音剪视频", "剪映", ["常用剪影→常用剪映"], ["剪映"]),
-            // 第六次代码审查：紧挨着一处普通的改动（模型、平台、团队）照收，只有这头的字是“一”“之”时才不收（一言）；
-            // 开头的同音虚字不拆（的悟 → 得物 是牌子名整个听错了，照旧整个发）
+            // Sixth code review: right next to an ordinary edit (模型, 平台, 团队) it's still accepted; rejected only when the character on this end is "一" / "之" (一言);
+            // a homophone function word at the start isn't split off (的悟 → 得物 is a brand name misheard as a whole, still sent whole)
             ("我们在用越之暗面磨型", "我们在用月之暗面模型", "月之暗面", ["们在用越之暗面→们在用月之暗面"], ["月之暗面"]),
             ("我们在用越之暗面平抬", "我们在用月之暗面平台", "月之暗面", ["们在用越之暗面→们在用月之暗面"], ["月之暗面"]),
             ("越之暗面团对很强", "月之暗面团队很强", "月之暗面", ["越之暗面→月之暗面", "暗面团对很强→暗面团队很强"], ["月之暗面"]),
             ("我在的悟上买的鞋", "我在得物上买的鞋", "得物", ["我在的悟上买的→我在得物上买的"], ["得物"]),
-            // 评测 §10.9 的 R5–R8：名字后面的字和下一处改动连成一个词（小红|书店）时不当场学“小红”；一处连着改了、跨了两个词时
-            // （百度|假期）模型给的词只要盖住它那个词里改了的部分。小红书 系统分词不认得（切成 小红|书店），R7 照旧学不到
+            // R5–R8 of eval §10.9: when the character after a name forms one word with the next edit (小红|书店), "小红" isn't learned right away; when one spot changed across two words
+            // (百度|假期), the model's word only needs to cover the changed part of its own word. The system's segmentation doesn't know 小红书 (it splits it as 小红|书店), so R7 still can't be learned
             ("她在小洪书电铺里卖衣服", "她在小红书店铺里卖衣服", nil, [], []),
             ("这条路线是柏度价期推荐的", "这条路线是百度假期推荐的", nil, [], []),
             ("她在晓鸿舒电铺里卖衣服", "她在小红书店铺里卖衣服", "小红书", ["她在晓鸿舒电铺里→她在小红书店铺里"], []),
             ("这条路线是白杜价期推荐的", "这条路线是百度假期推荐的", "百度", ["路线是白杜价期推→路线是百度假期推"], ["百度"]),
-            // 第八次代码审查：以常见的姓开头的名字后面接着 今天、下午 这类词，照旧当场学；整个听错的一处（痛意前文）回“通义”不收
+            // Eighth code review: a name starting with a common surname followed by words like 今天, 下午 is still learned right away; for a spot misheard as a whole (痛意前文), the answer "通义" is rejected
             ("章伟今添来", "张伟今天来", nil, [], ["张伟"]), ("王滔下五开会", "王涛下午开会", nil, [], ["王涛"]),
             ("赵敏上五开会", "赵民上午开会", nil, [], ["赵民"]), ("孙洁昨添来了", "孙杰昨天来了", nil, [], ["孙杰"]),
             ("陈辰后添到", "陈晨后天到", nil, [], ["陈晨"]),
             ("我们接了痛意前文的接口", "我们接了通义千问的接口", "通义", ["接了痛意前文的接→接了通义千问的接"], []),
             ("我们接了痛意前文的接口", "我们接了通义千问的接口", "通义千问", ["接了痛意前文的接→接了通义千问的接"], ["通义千问"]),
-            // 评测 §10.6 的 R1–R4：带前后的字不带进紧挨着的别的改动所在的那个词（质朴平抬 的“平”属于 平台；越之暗面磨型 的“面”不属于 模型）
+            // R1–R4 of eval §10.6: context characters aren't taken from the word of an adjacent other edit (the "平" in 质朴平抬 belongs to 平台; the "面" in 越之暗面磨型 doesn't belong to 模型)
             ("这个项目用的是越之暗面磨型", "这个项目用的是月之暗面模型", "月之暗面", ["用的是越之暗面→用的是月之暗面"], ["月之暗面"]),
             ("我在的悟上买了一双球鞋", "我在得物上买了一双球鞋", "得物", ["我在的悟上买了→我在得物上买了"], ["得物"]),
             ("下午我们和越之暗面团对开了会", "下午我们和月之暗面团队开了会", "月之暗面", ["我们和越之暗面→我们和月之暗面", "暗面团对开了会→暗面团队开了会"], ["月之暗面"]),
             ("这个功能上线到了质朴平抬", "这个功能上线到了智谱平台", "智谱平", ["线到了质朴→线到了智谱"], []),
             ("这个功能上线到了质朴平抬", "这个功能上线到了智谱平台", "智谱", ["线到了质朴→线到了智谱"], ["智谱"]),
-            // 评测 §10.5 的 N18–N23（50038e2 上都丢了）：名字当场学，第二个词照旧问
+            // N18–N23 of eval §10.5 (all lost on 50038e2): the name is learned right away, the second word still asked
             ("章敏再写报告", "张敏在写报告", nil, [], ["张敏"]), ("汪涛所下午有空", "王涛说下午有空", nil, ["涛所下午有→涛说下午有"], ["王涛"]),
             ("黎强以经走了", "李强已经走了", nil, [], ["李强"]),
             ("王丽说质朴的模型好用", "王莉说智谱的模型好用", "智谱", ["说质朴的模型→说智谱的模型"], ["王莉", "智谱"]),
             ("赵强找越之暗面的人聊了", "赵蔷找月之暗面的人聊了", "月之暗面", ["找越之暗面→找月之暗面"], ["赵蔷", "月之暗面"]),
             ("孙杰问质朴要了数据", "孙洁问智谱要了数据", "智谱", ["问质朴要了数→问智谱要了数"], ["孙洁", "智谱"]),
-            // 隔着“一”的两处要问的改动并成一处（名字里常有“一”）；只有汉字的日语那一处按日语的办法收（斎藤 照收）
+            // Two edits to ask about separated by "一" are merged into one spot (names often contain "一"); a kanji-only Japanese spot is accepted the Japanese way (斎藤 accepted)
             ("最近在玩铃一伸这个游戏", "最近在玩灵一神这个游戏", "灵一神", ["近在玩铃一伸这个→近在玩灵一神这个"], ["灵一神"]),
             ("斉藤部町、資料を送って", "斎藤部長、資料を送って", "斎藤", ["斉藤部町→斎藤部長"], ["斎藤"]),
             ("明天上午我们和越之按面的团队开个会", "明天上午我们和月之暗面的团队开个会", "月之暗面", ["我们和越之按面的→我们和月之暗面的"], ["月之暗面"]),
-            // 第四次代码审查：没问的改动（门 → 们）不并进来；隔着虚字（和）的两处是两个词，分开发
+            // Fourth code review: edits not asked about (门 → 们) aren't merged in; two spots separated by a function word (和) are two words, sent separately
             ("他门在用越之暗面", "他们在用月之暗面", "月之暗面", ["在用越之暗面→在用月之暗面"], ["月之暗面"]),
-            // 日语、韩语连着助词一起改的：照旧按以前的办法收（不要求盖住改了的整段）
+            // Japanese and Korean edits that include a particle: still accepted the old way (not required to cover the whole changed stretch)
             ("スラッグに送って", "スラックで送って", "スラック", ["スラッグに送って→スラックで送って"], ["スラック"]),
             ("쿠파를 샀어", "쿠팡을 샀어", "쿠팡", ["쿠파를 샀어→쿠팡을 샀어"], ["쿠팡"]),
             ("깃허브를 열어", "깃헙을 열어", "깃헙", ["깃허브를 열어→깃헙을 열어"], ["깃헙"]),
@@ -4626,17 +4614,17 @@ if args.count >= 2, args[1] == "--learn-check" {
             let answer = c.2
             stub.reply = { p in Backend.LearnWordsAnswer(results: p.map { _ in answer.map { (true, $0) } ?? (false, nil) }, decided: true) }
             let before = calls()
-            // 输入框里前面还有一行用户自己打的字：只看贴进去的那句
+            // A line the user typed earlier in the input field: only the pasted sentence counts
             learner.evaluate(id: 300 + n, baseline: "Notes:\n" + c.0, final: "Notes:\n" + c.1, speech: [c.0], last: false)
             pump()
-            // 这一例第一次问的（模型回答以后可能还会再问剩下的）
+            // What this example asked first (after the model answers, it may ask about the rest)
             let sent = calls() > before ? stub.lock.withLock { stub.calls[before].map { "\($0.from)→\($0.to)" } } : []
             expect("日语韩语：\(c.0) → \(c.1)：发 \(c.3)，词表 \(c.4)", sent == c.3 && Vocabulary.terms == c.4,
                    "发了 \(sent)，词表 \(Vocabulary.terms)")
             learner.forgetForTesting()
         }
         clear()
-        // 只看贴进去的那句：用户自己打的 메모 앱、前一句里改的 ノション 不发
+        // Only the pasted sentence counts: the 메모 앱 the user typed and the ノション edited in the previous sentence aren't sent
         let spanPairs = CorrectionRules.modelPairs(baseline: "메모 앱 보고 카카오 톡으로 보내", final: "메모앱 보고 카카오톡으로 보내",
                                                   speech: ["카카오 톡으로 보내"], terms: ["카카오톡으로", "메모앱"])
         let spanCard = CorrectionRules.corrections(baseline: "ノションに書いた。ノションにまとめた", final: "ノーションに書いた。ノションにまとめた",
@@ -4644,21 +4632,21 @@ if args.count >= 2, args[1] == "--learn-check" {
         expect("日语韩语：只看贴进去的那句（去掉的空格、插进来的字都是）",
                spanPairs.map { "\($0.from)→\($0.to)" } == ["카카오 톡으로 보내→카카오톡으로 보내"] && spanCard.pending.isEmpty && spanCard.learn.isEmpty,
                "\(spanPairs) \(spanCard.pending)")
-        // 改空格的习惯、助词不占提问：同一句里去掉 5 处空格（보내 줘 这类）不算改动太多
+        // Spacing habits and particles don't use up asks: removing 5 spaces in the same sentence (like 보내 줘) doesn't count as too many edits
         let habit = CorrectionRules.corrections(baseline: "토스 뱅크 앱 열어서 보내 줘", final: "토스뱅크 앱 열어서 보내줘", speech: ["토스 뱅크 앱 열어서 보내 줘"])
         expect("韩文：토스 뱅크 问，보내 줘 不问", habit.pending.map(\.to) == ["토스뱅크"], "\(habit.pending)")
-        // 模型给的词带敬称：只在日语、韩语里裁，规则见 trimHonorific；中文的“君”不裁（写死，不拿 trimHonorific 自己算）
+        // Honorifics on the model's word: trimmed only in Japanese and Korean, rules in trimHonorific; the Chinese "君" isn't trimmed (hard-coded, not computed with trimHonorific itself)
         for (term, from, to, want) in [("斎藤さん", "斉藤さんに", "斎藤さんに", "斎藤"), ("邓丽君", "邓力君的歌", "邓丽君的歌", "邓丽君"),
                                        ("张君", "章君写的", "张君写的", "张君"), ("卓文君", "卓文军当垆", "卓文君当垆", "卓文君"),
                                        ("王昭君", "王招君的", "王昭君的", "王昭君"),
-                                       // 敬称是用户新加的：返回名字本身（在 from 里，收词时被拒），名字也改了的原样
+                                       // An honorific the user newly added: returns the name itself (in from, rejected when accepting words); kept as is when the name changed too
                                        ("斎藤さん", "斎藤に", "斎藤さんに", "斎藤"), ("김민수 씨", "김민수에게", "김민수 씨에게", "김민수"),
                                        ("斎藤さん", "斉藤に", "斎藤さんに", "斎藤さん"), ("クレヨンしんちゃん", "クレヨンしんじゃん", "クレヨンしんちゃん", "クレヨンしん"),
                                        ("赤ちゃん", "赤ちゅんが", "赤ちゃんが", "赤"), ("模様", "模用が", "模様が", "模"), ("아저씨", "아저시가", "아저씨가", "아저"),
-                                       // 韩文：隔着空格的才是名字后面的敬称；连着写的是词
+                                       // Korean: only an honorific separated by a space is one after a name; written together it's a word
                                        ("김민수 씨", "김민소 씨에게", "김민수 씨에게", "김민수"), ("박지성 님", "박지송 님께", "박지성 님께", "박지성"),
                                        ("선생님", "산생님께", "선생님께", "선생님"), ("고객님", "고갱님께", "고객님께", "고객님"),
-                                       // 日语：两个字以上、有汉字或片假名、不以 お / ご 开头才裁（一个字的姓、只有平假名的名字、角色名带着的照这个规则走）
+                                       // Japanese: trimmed only with two or more characters, containing kanji or katakana, not starting with お / ご (one-character surnames, hiragana-only names, character names that carry it follow this rule)
                                        ("佐藤様", "左藤様に", "佐藤様に", "佐藤"), ("田中君", "田仲君と", "田中君と", "田中君"), ("お父さん", "お戸さんが", "お父さんが", "お父さん"),
                                        ("王昭君", "王招君の", "王昭君の", "王昭君"), ("トム君", "トモ君と", "トム君と", "トム"),
                                        ("森さん", "盛さんに", "森さんに", "森さん"), ("たけし君", "たけち君と", "たけし君と", "たけし君"),
@@ -4666,7 +4654,7 @@ if args.count >= 2, args[1] == "--learn-check" {
             let got = CorrectionRules.trimHonorific(term, from: from, to: to)
             expect("敬称：\(term)（\(from) → \(to)）存成 \(want)", got == want, got)
         }
-        // 隔着虚字的两处要问的改动：分开发，各自回各自的词，两个都学到（以前并成一处、一次只能回一个，两个都丢）
+        // Two edits to ask about separated by a function word: sent separately, each answered with its own word, both learned (they used to be merged into one spot, only one could be answered, and both were lost)
         clear()
         stub.reply = { p in Backend.LearnWordsAnswer(results: p.map { $0.to.contains("剪映") ? (true, "剪映") : $0.to.contains("月之") ? (true, "月之暗面") : (false, nil) },
                                                      decided: true) }
@@ -4677,8 +4665,8 @@ if args.count >= 2, args[1] == "--learn-check" {
                && Set(Vocabulary.terms) == ["剪映", "月之暗面"], "\(twoSent) \(Vocabulary.terms)")
         learner.forgetForTesting()
         clear()
-        // 本机认出的名字紧挨着另一处要问的改动（同艺千闻和闻新一颜 的“文心”，后面隔着“一”就是“言”）：不当场学，交给模型；
-        // 模型回“文心”也不收（盖不住紧挨着的“言”），回“通义千问”照收
+        // A name this Mac recognized right next to another edit to ask about (the "文心" in 同艺千闻和闻新一颜, with "言" after the "一"): not learned right away, handed to the model;
+        // the model answering "文心" is rejected too (doesn't cover the adjacent "言"), answering "通义千问" is accepted
         let c7 = CorrectionRules.corrections(baseline: "同艺千闻和闻新一颜都试了", final: "通义千问和文心一言都试了", speech: ["同艺千闻和闻新一颜都试了"])
         let names = CorrectionRules.corrections(baseline: "这篇文章是章伟和李名写的", final: "这篇文章是张伟和李明写的", speech: ["这篇文章是章伟和李名写的"])
         expect("名字紧挨着另一处要问的改动：不当场学（文心）；隔着“和”的两个名字照旧当场学（张伟、李明）",
@@ -4691,11 +4679,11 @@ if args.count >= 2, args[1] == "--learn-check" {
         expect("同艺千闻和闻新一颜：通义千问 学到，文心 不学（本机不学，模型回的也不收）", Vocabulary.terms == ["通义千问"], "\(Vocabulary.terms)")
         learner.forgetForTesting()
         clear()
-        // 并完放不下（每边超过 8 个汉字）：不并，照旧一处一处发
+        // Doesn't fit after merging (more than 8 Chinese characters on a side): not merged, still sent spot by spot
         let tooBig = CorrectionRules.modelPairs(baseline: "今天和甲乙丙丁之戊己庚辛开会", final: "今天和子丑寅卯之辰巳午未开会",
                                                 speech: ["今天和甲乙丙丁之戊己庚辛开会"], terms: ["子丑寅卯", "辰巳午未"])
         expect("并完超过 8 个字：退回一处一处发", tooBig.count == 2 && tooBig.allSatisfy { !$0.to.contains("卯之辰") }, "\(tooBig)")
-        // 两头外面紧挨着别的改动：盖不住就不收；隔着连词（和）的不管
+        // Edits right outside either end: rejected if not covered; ones separated by a conjunction (和) don't matter
         let leftNext = CorrectionRules.PairEdges(left: .init(gap: 0, counts: false), right: nil)
         let nextGap1 = CorrectionRules.PairEdges(left: nil, right: .init(gap: 0, counts: true))
         expect("模型给的词：紧挨着普通改动、这头不是“一”“之”的照收（月之暗面 + 模型）",
@@ -4706,25 +4694,25 @@ if args.count >= 2, args[1] == "--learn-check" {
                && !CorrectionRules.acceptsModelTerm("文心", from: "和闻新一", to: "和文心一", asked: ["文心"], edges: nextGap1)
                && CorrectionRules.acceptsModelTerm("剪映", from: "用剪影和", to: "用剪映和", asked: ["映"], edges: nextGap1)
                && CorrectionRules.acceptsModelTerm("月之暗面", from: "在用越之暗面", to: "在用月之暗面", asked: ["月"], edges: leftNext))
-        // 一处连着改了、跨了两个词：碰到的词里改了的部分都盖住就收（百度）；几处并起来的照旧整段都要盖住（通义 不收）
+        // One spot changed across two words: accepted if the changed parts of the words it touches are all covered (百度); merged spots still need the whole stretch covered (通义 rejected)
         expect("模型给的词：一处跨两个词时只要盖住自己那个词（百度），几处并起来的照旧要整段（通义 不收）",
                CorrectionRules.acceptsModelTerm("百度", from: "路线是白杜价期推", to: "路线是百度假期推", asked: ["百度假"], breaks: [5])
                && !CorrectionRules.acceptsModelTerm("百度", from: "路线是白杜价期推", to: "路线是百度假期推", asked: ["百度假"])
                && !CorrectionRules.acceptsModelTerm("通义", from: "的是同艺千闻的接", to: "的是通义千问的接", asked: ["通义", "问"], breaks: [4]))
-        // 模型给的词要盖住这一处改了的整段：半截不收
+        // The model's word must cover the whole changed stretch of this spot: half words are rejected
         expect("模型给的词：通义千、一言 这样的半截不收，通义千问、文心一言 收",
                !CorrectionRules.acceptsModelTerm("通义千", from: "的是同艺千闻的接", to: "的是通义千问的接", asked: ["通义", "问"])
                && !CorrectionRules.acceptsModelTerm("千问", from: "的是同艺千闻的接", to: "的是通义千问的接", asked: ["通义", "问"])
                && CorrectionRules.acceptsModelTerm("通义千问", from: "的是同艺千闻的接", to: "的是通义千问的接", asked: ["通义", "问"])
                && !CorrectionRules.acceptsModelTerm("一言", from: "天用闻新一颜写了", to: "天用文心一言写了", asked: ["言"])
                && CorrectionRules.acceptsModelTerm("文心一言", from: "天用闻新一颜写了", to: "天用文心一言写了", asked: ["言"]))
-        // 模型给的词：韩文多出隔着空格的整个词不收；英文的照旧（Wispr → Wispr Flow）
+        // The model's word: an extra whole space-separated Korean word is rejected; English as before (Wispr → Wispr Flow)
         expect("模型给的词：라인프렌즈 스토어 不收、라인프렌즈 收、Wispr Flow 照收",
                !CorrectionRules.acceptsModelTerm("라인프렌즈 스토어", from: "라인 프렌즈 스토어", to: "라인프렌즈 스토어", asked: ["라인프렌즈"])
                && CorrectionRules.acceptsModelTerm("라인프렌즈", from: "라인 프렌즈 스토어", to: "라인프렌즈 스토어", asked: ["라인프렌즈"])
                && CorrectionRules.acceptsModelTerm("카카오톡", from: "카카오 톡으로 보내", to: "카카오톡으로 보내", asked: ["카카오톡으로"])
                && CorrectionRules.acceptsModelTerm("Wispr Flow", from: "whisper flow", to: "Wispr Flow", asked: ["Wispr"]))
-        // 闪退（代码审查）：要看的词只有一个（GLM），别处去掉了韩文之间的空格
+        // Crash (code review): only one word to look at (GLM), with the space between Korean words removed elsewhere
         expect("一个词的、别处去掉了空格：不闪退", CorrectionRules.changedSpot("GLM", baseline: "JRM 모델 써 봐", final: "JRM 모델 써봐") == nil)
         stub.reply = { p in Backend.LearnWordsAnswer(results: p.map { $0.to.contains("GLM") ? (true, "GLM") : (false, nil) }, decided: true) }
         let crashBase = "JRM 모델 써 봐"
@@ -4735,7 +4723,7 @@ if args.count >= 2, args[1] == "--learn-check" {
         expect("学了 GLM、去掉空格、改回去、删掉：不闪退，最后不留 GLM", !Vocabulary.has("GLM"), "\(Vocabulary.terms)")
         learner.forgetForTesting()
         clear()
-        // 云端用不了：日语、韩语的只认模型，不学，也不记“见过一次”
+        // Cloud unavailable: Japanese and Korean go only by the model, so nothing is learned and nothing noted as "seen once"
         CorrectionLearner.modelAvailableOverride = false
         learner.evaluate(id: 381, baseline: "クラウドに聞いてみて", final: "クロードに聞いてみて", speech: ["クラウドに聞いてみて"], last: true)
         pump()
@@ -4749,7 +4737,7 @@ if args.count >= 2, args[1] == "--learn-check" {
         CorrectionLearner.learnWordsCall = nil
         clear()
 
-        // 结算时把改了什么记进 .corrections.json（只记贴进去的那段话；像密码的词不写；没改过不写）
+        // At settlement, record what was changed in .corrections.json (only the pasted text; nothing that looks like a password; nothing if unchanged)
         let recDir = FileManager.default.temporaryDirectory.appendingPathComponent("sayhere-corrections-\(getpid())")
         try? FileManager.default.createDirectory(at: recDir, withIntermediateDirectories: true)
         func readRecord() -> [String: Any]? {
@@ -4787,7 +4775,7 @@ if args.count >= 2, args[1] == "--learn-check" {
         change = (readRecord()?["changes"] as? [[String: Any]])?.first
         expect(".corrections.json：规则不学的改动记成 ignored，没法确认的最后一版 confirmed=false",
                change?["decision"] as? String == "ignored" && readRecord()?["confirmed"] as? Bool == false, "\(readRecord() ?? [:])")
-        // 问过模型的：问了什么、回了什么也记下来，模型加的词记成 learned_model
+        // When the model was asked: also record what was asked and what came back; words the model added are recorded as learned_model
         CorrectionLearner.modelAvailableOverride = true
         CorrectionLearner.learnWordsCall = { p in Backend.LearnWordsAnswer(results: p.map { $0.to == "cerebras" ? (true, "cerebras") : (false, nil) }, decided: true) }
         let sbr = "我们试一下 ServerBrush 的接口", sfr = "我们试一下 cerebras 的接口"
@@ -4801,7 +4789,7 @@ if args.count >= 2, args[1] == "--learn-check" {
                (q?["pairs"] as? [[String: String]]) == [["from": "ServerBrush", "to": "cerebras"]] && q?["status"] as? String == "answered"
                && change?["decision"] as? String == "learned_model", "\(rec ?? [:])")
         clear()
-        // App 退出时还在等模型的回答：记录照写，那次记成 pending_at_quit
+        // Still waiting for the model's answer when the app quits: the record is still written, with that one recorded as pending_at_quit
         CorrectionLearner.learnWordsCall = { p in try await Task.sleep(nanoseconds: 2_000_000_000)
             return Backend.LearnWordsAnswer(results: p.map { _ in (false, nil) }, decided: true) }
         try? FileManager.default.removeItem(at: recDir.appendingPathComponent(CorrectionRecord.fileName))
@@ -4816,7 +4804,7 @@ if args.count >= 2, args[1] == "--learn-check" {
         CorrectionLearner.modelAvailableOverride = false
         CorrectionLearner.learnWordsCall = nil
         clear()
-        // 一处改动跨过这段话的开头（从自己前面写的字选到贴进去的第一个字，打字盖掉）：只记这段话里的部分，盖掉的自己的字不记
+        // One edit spanning the start of this text (selected from the user's own earlier text to the first pasted character, typed over): only the part inside this text is recorded, not the user's own text that was overwritten
         let own = "notes secretword 去看一下 ZJRM 的存档", ownFixed = "notes 我要看一下 ZGLM 的存档"
         learner.evaluate(id: 88, baseline: own, final: ownFixed, speech: [base], last: true, record: info)
         let rawOwn = (try? String(contentsOf: recDir.appendingPathComponent(CorrectionRecord.fileName), encoding: .utf8)) ?? ""
@@ -4829,7 +4817,7 @@ if args.count >= 2, args[1] == "--learn-check" {
         try? FileManager.default.removeItem(at: recDir)
         clear()
 
-        // 关掉这个功能：什么都不加
+        // Feature turned off: nothing is added
         Vocabulary.autoLearn = false
         step("功能关着：不加", id: 16, base, good, last: true, terms: [], says: nil)
         clear()
@@ -4839,8 +4827,8 @@ if args.count >= 2, args[1] == "--learn-check" {
     exit(failed == 0 ? 0 : 1)
 }
 
-// 调试：粘贴后跟踪输入框的时序（CorrectionLearner）——什么时候加、什么时候不加、什么时候把加了的拿掉、点了“撤销”之后怎么样。
-// 用模拟的输入框按真实的时间节奏跑（约 2 分半），不用窗口、焦点和辅助功能权限；用一次性的临时词表（见 useTestVocabulary），不碰 App 的词表
+// Debug: the timing of tracking the input field after pasting (CorrectionLearner): when to add, when not to, when to remove what was added, what happens after clicking "Undo".
+// Runs on a simulated input field at real-time pace (about 2.5 minutes), no window, focus or Accessibility permission needed; uses a throwaway temporary vocabulary (see useTestVocabulary), doesn't touch the app's vocabulary
 //   SayHere --learn-track-check
 if args.count >= 2, args[1] == "--learn-track-check" {
     MainActor.assumeIsolated {
@@ -4851,28 +4839,28 @@ if args.count >= 2, args[1] == "--learn-track-check" {
         }
         let learner = CorrectionLearner.shared
         let fieldLock = NSLock()
-        var field: String? = ""   // 模拟的输入框：nil = 读不到
+        var field: String? = ""   // Simulated input field: nil = can't be read
         learner.testField = { fieldLock.lock(); defer { fieldLock.unlock() }; return field }
         if args.contains("-v") { learner.trace = { print("    ·", $0) } }
         func set(_ v: String?) { fieldLock.lock(); field = v; fieldLock.unlock() }
         func wait(_ t: Double) { RunLoop.main.run(until: Date().addingTimeInterval(t)) }
-        /// 像用户打字：内容变了，并且按了键
+        /// Like the user typing: the content changed and a key was pressed
         func type(_ v: String) { set(v); learner.keyDown(isReturn: false) }
-        /// 贴进去，等跟踪开始
+        /// Paste, then wait for tracking to start
         func paste(_ line: String) { learner.willPaste(session: line + "\n"); set(line); wait(2.2) }
         var failed = 0
         let sep = L.t("clip.listSep")
         func added(_ t: String...) -> String { L.t("learn.added", t.joined(separator: sep)) }
         func asks(_ t: String) -> String { L.t("learn.ask", t) }
-        /// 对一下：胶囊上的提示在说什么（nil = 没有提示）、词表里有哪些词（terms 为 nil：这一步不看词表）
+        /// Compare: what the pill's notice says (nil = no notice), which words are in the vocabulary (terms nil: don't check the vocabulary at this step)
         @MainActor func expect(_ name: String, says: String?, terms want: [String]? = []) {
             var shown: String?
-            if case .notice(let m) = PillController.shared.model.phase { shown = CorrectionLearner.plainWording(m) }   // 带“从什么改过来”的按原来的说法对
+            if case .notice(let m) = PillController.shared.model.phase { shown = CorrectionLearner.plainWording(m) }   // Wording with "what it was corrected from" is compared against the original wording
             let ok = (want == nil || Vocabulary.terms == want) && shown == says
             if !ok { failed += 1 }
             print(ok ? "✓" : "✗", name, " 提示:", shown ?? "无", " 词表:", Vocabulary.terms, ok ? "" : "  （预期 提示: \(says ?? "无") 词表: \(want.map { "\($0)" } ?? "不看")）")
         }
-        /// 胶囊回到平时的样子（把还在显示 / 排队的提示清掉）
+        /// The pill goes back to idle (clears notices still showing / queued)
         @MainActor func idlePill() { PillController.shared.dismissNotices() }
         @MainActor func reset() { set(""); learner.finish(); wait(0.3); clearWords(); idlePill() }
         @MainActor func doneText() -> String { if case .done(let m) = PillController.shared.model.phase { return CorrectionLearner.plainWording(m) }; return "" }
@@ -4898,11 +4886,11 @@ if args.count >= 2, args[1] == "--learn-track-check" {
         reset()
 
         paste(w); type(wisp); wait(1.7); type(wispr); wait(0.05); set(""); wait(2.4)
-        // 打完最后一个字 0.05 秒内输入框就空了：这一下按键当成是发出去之后按的（分不出来；人不可能这么快去点发送），加了的留着
+        // The input field emptied within 0.05 seconds of the last character: this keystroke is treated as pressed after sending (can't tell; no one clicks Send that fast), and the added word stays
         expect("补成 Wispr，0.05 秒就清空（分不出这个键是发送前还是发送后按的）：还是 Wisp", says: added("Wisp"), terms: ["Wisp"])
         reset()
 
-        // 刚加的词，不能因为发出去之后马上又按了键就被拿掉
+        // A just-added word mustn't be removed because a key was pressed right after sending
         paste(g); type(fixed); wait(2.6); set(""); wait(0.25); learner.keyDown(isReturn: false); wait(2.4)
         expect("加了之后清空，0.25 秒后按了一下键（开始打下一句）：还在", says: added("ZGLM"), terms: ["ZGLM"])
         reset()
@@ -4937,7 +4925,7 @@ if args.count >= 2, args[1] == "--learn-track-check" {
         expect("又改回去：拿掉，提示收起", says: nil, terms: [])
         reset()
 
-        // 还在跟踪时加的词先不交给识别，结算（发出去）后才交
+        // Words added while still tracking aren't handed to recognition yet; only after settlement (sending)
         paste(g); type(fixed); wait(2.6)
         let tentativeOK = Vocabulary.terms == ["ZGLM"] && Vocabulary.termsForRecognition.isEmpty
         set(""); wait(2.4)
@@ -4946,10 +4934,10 @@ if args.count >= 2, args[1] == "--learn-track-check" {
         print(tentativeOK && settledOK ? "✓" : "✗", "跟踪中加的词先不交给识别，发出去后才交", " 识别用:", Vocabulary.termsForRecognition)
         reset()
 
-        // 打到一半的 Wisp 停手后被加了，没再停手就补成 Wispr 又改写了整句（规则那边什么都不给）：Wisp 拿掉，Wispr 加上
+        // A half-typed Wisp was added after a pause, then completed to Wispr without pausing and the whole sentence rewritten (the rules give nothing): Wisp removed, Wispr added
         paste(w); type(wisp); wait(1.7)
         expect("打到 Wisp 停了 1.7 秒：先加了 Wisp", says: added("Wisp"), terms: ["Wisp"])
-        // 改写得还认得出是这段话（跟踪接着读），但规则那边算成重写、什么都不给
+        // Rewritten but still recognizable as this text (tracking keeps reading), though the rules count it as a rewrite and give nothing
         type("我们用 Wispr Flow 弄一个完整评测吧"); wait(2.4)
         expect("没停手就补成 Wispr 并改写整句：Wisp 拿掉，Wispr 加上（提示就地换）", says: added("Wispr"), terms: ["Wispr"])
         set(""); wait(2.4)
@@ -4958,7 +4946,7 @@ if args.count >= 2, args[1] == "--learn-track-check" {
         print(wisprSettled ? "✓" : "✗", "发出去：Wispr 定下来、交给识别，Wisp 没留下", " 词表:", Vocabulary.terms)
         reset()
 
-        // 整句换了说法（规则算重写）：已经说过加了的词不拿掉
+        // The whole sentence reworded (the rules count it as a rewrite): words already announced as added aren't removed
         let en = "Ask JRM about the invoice today"
         paste(en); type("Ask GLM about the invoice today"); wait(2.6)
         expect("英文句子里 JRM → GLM：加", says: added("GLM"), terms: ["GLM"])
@@ -4968,13 +4956,13 @@ if args.count >= 2, args[1] == "--learn-track-check" {
         expect("提示收起、发出去：GLM 定下来", says: nil, terms: ["GLM"])
         reset()
 
-        // App 退出：还在跟踪时，最后读到的一版里已经不成立的（打到一半的 Wisp，后来补成了 Wispr）拿掉
+        // App quits: while still tracking, words that no longer hold in the last version read (a half-typed Wisp later completed to Wispr) are removed
         paste(w); type(wisp); wait(1.7); type(wispr); wait(0.3)
         learner.settleNow()
         expect("打到一半加了 Wisp，补成 Wispr 后马上退出 App：Wisp 拿掉（提示收起），Wispr 也不加", says: nil, terms: [])
         idlePill(); reset()
 
-        // 不点撤销：到时间提示自己收起，词留着；之后发出去也不再说第二遍
+        // Undo not clicked: the notice goes away by itself when time's up and the word stays; sending afterwards doesn't announce it a second time
         paste(g); type(fixed); wait(2.6)
         expect("改完停手：加", says: added("ZGLM"), terms: ["ZGLM"])
         wait(6.0)
@@ -4987,7 +4975,7 @@ if args.count >= 2, args[1] == "--learn-track-check" {
         expect("之后发出去：不再说第二遍", says: nil, terms: ["ZGLM"])
         reset()
 
-        // 提示收起之后，接着改对另一个词：只说新的
+        // After the notice has gone away, correcting another word: only the new one is announced
         let t2 = "让 ZJRM 和 Whisper Flow 对比一下"
         paste(t2); type(t2.replacingOccurrences(of: "ZJRM", with: "ZGLM")); wait(2.6)
         expect("两处认错的先改对一处：加", says: added("ZGLM"), terms: ["ZGLM"])
@@ -4997,7 +4985,7 @@ if args.count >= 2, args[1] == "--learn-track-check" {
         expect("接着改对另一处：只说新的", says: added("Wispr"), terms: ["ZGLM", "Wispr"])
         reset()
 
-        // 鼠标停在提示上：先不收，但最多多留 10 秒（这里没装胶囊窗口，“鼠标停着”是直接设的）
+        // Mouse hovering over the notice: doesn't go away yet, but stays at most 10 seconds longer (no pill window installed here, so "mouse hovering" is set directly)
         paste(g); type(fixed); wait(2.6)
         PillController.shared.model.hovering = true
         wait(6.5)
@@ -5007,7 +4995,7 @@ if args.count >= 2, args[1] == "--learn-track-check" {
         PillController.shared.model.hovering = false
         reset()
 
-        // 点“撤销”
+        // Click "Undo"
         paste(g); type(fixed); wait(2.6); PillController.shared.model.onNoticeAction(); wait(0.2)
         let undid = Vocabulary.terms.isEmpty && Vocabulary.wasRejected("ZGLM") && doneText() == L.t("learn.removed", "ZGLM")
         if !undid { failed += 1 }
@@ -5028,7 +5016,7 @@ if args.count >= 2, args[1] == "--learn-track-check" {
         expect("点了“加入”之后又把字改回去：词还在（是用户自己点的）", says: nil, terms: ["ZGLM"])
         reset()
 
-        // 学词关着、开着“帮助改进”：照样跟踪、写修改记录，不加词、不提示
+        // Word learning off, "Help improve Say Here" on: still tracks and writes the correction record, adds no words, shows no notice
         let recDir = FileManager.default.temporaryDirectory.appendingPathComponent("sayhere-track-record-\(getpid())")
         try? FileManager.default.createDirectory(at: recDir, withIntermediateDirectories: true)
         Vocabulary.autoLearn = false
@@ -5052,14 +5040,14 @@ if args.count >= 2, args[1] == "--learn-track-check" {
         try? FileManager.default.removeItem(at: recDir)
         reset()
 
-        // 正在显示“已粘贴”时学到了：词马上加，提示等“已粘贴”显示完再说（不能丢）
+        // Learned while "已粘贴" (Pasted) is showing: the word is added at once, and the notice waits until "已粘贴" is done (mustn't be lost)
         paste(g); PillController.shared.finish("已粘贴", seconds: 2.5); type(fixed); wait(1.6)
         expect("胶囊正显示“已粘贴”：先不说", says: nil, terms: nil)
         wait(1.6)
         expect("“已粘贴”显示完：接着说", says: added("ZGLM"), terms: ["ZGLM"])
         reset()
 
-        // 提示的原文（上面的用例把“刚才认成了 X”换回原来的说法再比；这里一个字一个字对：说的是哪一对、该不该带）
+        // The notice's exact wording (the cases above change "was heard as X" back to the original wording before comparing; here it's compared character by character: which pair it names, whether it should include it)
         @MainActor func expectRaw(_ name: String, says: String?, terms want: [String]? = nil) {
             var shown: String?
             if case .notice(let m) = PillController.shared.model.phase { shown = m }
@@ -5069,7 +5057,7 @@ if args.count >= 2, args[1] == "--learn-track-check" {
         }
         paste(g); type(fixed); wait(2.6)
         expectRaw("原文：改对一个词，说加了哪个、刚才认成了什么", says: L.t("learn.addedFix", "ZJRM", "ZGLM"), terms: ["ZGLM"])
-        PillController.shared.model.onNoticeAction()   // 撤销
+        PillController.shared.model.onNoticeAction()   // Undo
         set(""); learner.finish(); wait(0.3); idlePill()
         paste(g); type(fixed); wait(2.6)
         expectRaw("原文：撤销过的又改对，问的时候也说刚才认成了什么", says: L.t("learn.askFix", "ZJRM", "ZGLM"), terms: [])
@@ -5086,7 +5074,7 @@ if args.count >= 2, args[1] == "--learn-track-check" {
         type(wispr); wait(2.0)
         expectRaw("原文：接着打长成 Wispr，提示跟着换", says: L.t("learn.addedFix", "Whisper", "Wispr"), terms: ["Wispr"])
         reset()
-        // 读音相近的中文：学词按“这 目 前”记，提示里汉字之间不留空格
+        // Similar-sounding Chinese: learned words are noted as "这 目 前", and the notice has no spaces between Chinese characters
         Vocabulary.noteSeen("这 目 前\u{1F}铮沐剑一")
         paste("这目前怎么今天没来呀？"); type("铮沐剑一怎么今天没来呀？"); wait(2.6)
         expectRaw("原文：读音相近的中文第二次改对，说“刚才认成了这目前”", says: L.t("learn.addedFix", "这目前", "铮沐剑一"), terms: ["铮沐剑一"])
@@ -5099,14 +5087,14 @@ if args.count >= 2, args[1] == "--learn-track-check" {
     }
 }
 
-// 调试：粘贴后跟踪输入框、加词、在胶囊上给撤销的整个流程（CorrectionLearner）。要辅助功能权限，所以用 App 包启动：
-//   open -n -a "build/Say Here.app" --args --learn-test <结果文件>
-// 自己开一个带输入框的小窗口和一个胶囊（会到最前面，约 45 秒）：贴一句话 → 把 ZJRM 改成 ZGLM → 停一会儿（这时词就该加了、胶囊上说“已加入”）→
-// 清空（当作发出去了）→ **用真的鼠标点一下胶囊上的“撤销”**（鼠标会被挪过去点一下再挪回来），看词是不是拿掉了；
-// 再依次测：撤销过的词（不自动加，改成问）、改完就切走（不加）、改完马上发（加）、改完又改回去（拿掉、提示收起）、
-// 打到一半停了又补完马上发（不能留着半个词）。
-// 输入框里的字是直接改的、按键是直接告诉跟踪的，不往别的 App 里按键；只有那一下鼠标点击是真的。
-// 词表用的是一次性的临时词表（见 useTestVocabulary），不碰 App 真正的词表：中途被杀掉，用户的词也不会少
+// Debug: the whole flow of tracking the input field after pasting, adding words and offering Undo on the pill (CorrectionLearner). Needs Accessibility permission, so launch it from the app bundle:
+//   open -n -a "build/Say Here.app" --args --learn-test <results file>
+// Opens its own small window with an input field and a pill (comes to the front, about 45 seconds): paste a sentence → change ZJRM to ZGLM → pause (now the word should be added and the pill should say "Added") →
+// clear (as if sent) → **click "Undo" on the pill with the real mouse** (the mouse is moved over, clicks, and moves back), and see whether the word was removed;
+// then test in turn: a word undone before (not added automatically, asks instead), switching away right after editing (not added), sending right after editing (added), editing then changing back (removed, notice dismissed),
+// pausing halfway through typing, then completing and sending at once (no half word may stay).
+// The input field's text is changed directly and keystrokes are reported to tracking directly; no keys are pressed in other apps; only that one mouse click is real.
+// Uses a throwaway temporary vocabulary (see useTestVocabulary), never the app's real one: if killed halfway, the user loses no words
 if args.count >= 3, args[1] == "--learn-test" {
     let out = URL(fileURLWithPath: args[2])
     let app = NSApplication.shared
@@ -5134,15 +5122,15 @@ if args.count >= 3, args[1] == "--learn-test" {
             DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated(f) }
         }
         func hasTerm() -> Bool { Vocabulary.terms.contains("ZGLM") }
-        /// 像用户打字一样改输入框里的字：改完告诉跟踪“按了键”（真实使用里是全局按键监听报的）
+        /// Change the input field's text the way a user types: afterwards tell tracking "a key was pressed" (in real use the global key monitor reports it)
         func type(_ text: String) {
             tv.string = text
             CorrectionLearner.shared.keyDown(isReturn: false)
         }
-        enum Ending { case clear, revert, replace }   // 清空（发出去了）/ 改回原样 / 换成不相干的内容（切到别处了）
-        /// 一轮：贴进去 → 改 → 过 hold 秒收尾 → 看结果
+        enum Ending { case clear, revert, replace }   // Cleared (sent) / changed back / replaced with unrelated content (switched elsewhere)
+        /// One round: paste → edit → wrap up after hold seconds → check the result
         func round(at t: Double, prefix: String, hold: Double, ending: Ending = .clear, done: @escaping @MainActor () -> Void) {
-            // 每一轮开始前把窗口叫回最前面（上一轮点完胶囊、或者用户碰了一下别处，窗口可能已经不在最前面了）
+            // Bring the window back to the front before each round (after clicking the pill in the previous round, or if the user touched something else, the window may no longer be in front)
             after(t - 0.4) {
                 app.activate(ignoringOtherApps: true)
                 win.makeKeyAndOrderFront(nil)
@@ -5158,7 +5146,7 @@ if args.count >= 3, args[1] == "--learn-test" {
                 type(tv.string.replacingOccurrences(of: "ZJRM", with: "ZGLM"))
             }
             if hold > 2 {
-                // 边改边学：还没清空（没发出去）词就该加了、胶囊上就该在说了
+                // Learning while editing: before clearing (before sending), the word should already be added and the pill should already be saying so
                 after(t + 2.2 + hold - 0.3) { note("  收尾前 \(pill.debugState)") }
             }
             after(t + 2.2 + hold) {
@@ -5176,7 +5164,7 @@ if args.count >= 3, args[1] == "--learn-test" {
             round(at: 0.2, prefix: "前面已经有的字。", hold: 2.6) {
                 note("  清空后 \(pill.debugState)  词表里有 ZGLM: \(hasTerm())")
                 guard let at = pill.noticeButtonCenter else { note("  胶囊上没有提示，没法点"); return }
-                // 真的鼠标：先挪过去（胶囊要先发现鼠标在上面，才接收点击），0.4 秒后按下、松开，再挪回原处
+                // The real mouse: move over first (the pill must notice the mouse over it before it accepts clicks), press and release after 0.4 seconds, then move back
                 let height = NSScreen.screens.first?.frame.height ?? 0
                 let point = CGPoint(x: at.x, y: height - at.y)
                 let back = CGEvent(source: nil)?.location
@@ -5234,7 +5222,7 @@ if args.count >= 3, args[1] == "--learn-test" {
                 }
             }
         }
-        // 等窗口真的到了最前面再开始（系统不一定马上让一个刚启动的后台 App 到前面）
+        // Start only once the window is really in front (the system doesn't always bring a just-launched background app forward right away)
         var tries = 0
         Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { timer in
             MainActor.assumeIsolated {
@@ -5259,8 +5247,8 @@ if args.count >= 3, args[1] == "--learn-test" {
     app.run()
 }
 
-// 调试：结果卡片的编辑写回是否正确——不改时和原文一致；删掉第一张截图、把最后一段话挪到最前面后的 session.md（只打印，不写文件）
-//   SayHere --edit-check <会话目录>
+// Debug: whether result-card edits are written back correctly: unchanged it matches the original; session.md after deleting the first screenshot and moving the last paragraph to the top (printed only, no file written)
+//   SayHere --edit-check <session dir>
 if args.count >= 3, args[1] == "--edit-check" {
     MainActor.assumeIsolated {
         let dir = URL(fileURLWithPath: args[2])
@@ -5276,11 +5264,11 @@ if args.count >= 3, args[1] == "--edit-check" {
     exit(0)
 }
 
-// 自检：纯语音的分段（SessionWriter.speechParagraphs）和贴进单行输入框时接成一行（SessionWriter.oneLine）
+// Self-check: paragraphs for speech-only recordings (SessionWriter.speechParagraphs) and joining into one line when pasting into a single-line input field (SessionWriter.oneLine)
 //   SayHere --paragraph-check
-// 调试：~/.sayhere 里每段录制按现在的规则分成几段（看改分段规则前后的变化；只在本机打印）
-//   SayHere --paragraph-report   每行：录制编号 段数 | 每段开头
-// 自检：录制统计（recording 事件）里的 points / words：只是数，和历史、试用字数同一套算法
+// Debug: how many paragraphs each recording in ~/.sayhere splits into under the current rules (to see the change before/after editing the paragraph rules; printed locally only)
+//   SayHere --paragraph-report   each line: recording id, paragraph count | start of each paragraph
+// Self-check: points / words in recording stats (recording events): just counts, the same algorithm as history and trial word counts
 //   SayHere --recording-counts-check
 if args.count >= 2, args[1] == "--recording-counts-check" {
     var failed = false
@@ -5298,10 +5286,10 @@ if args.count >= 2, args[1] == "--recording-counts-check" {
         }
         return dir
     }
-    // 两处指向、一次点击；说的话：中文 6 个字 + 英文 3 个词 = 9
+    // Two points and one click; what was said: 6 Chinese characters + 3 English words = 9
     var p1 = InputEvent(kind: .point, t: 1, x: 0.5, y: 0.5); p1.endT = 2
     var p2 = InputEvent(kind: .point, t: 3, x: 0.2, y: 0.2); p2.endT = 4; p2.shown = true
-    var replaced = InputEvent(kind: .point, t: 4.5, x: 0.3, y: 0.3); replaced.endT = 4.9; replaced.shown = false   // 亮过、被旁边的点击顶替
+    var replaced = InputEvent(kind: .point, t: 4.5, x: 0.3, y: 0.3); replaced.endT = 4.9; replaced.shown = false   // Lit, then replaced by a nearby click
     let click = InputEvent(kind: .click, t: 5, x: 0.3, y: 0.3)
     let dir = session("> Point (00:01-00:02, Claude)\n\n这个按钮太小 make it bigger\n\n> Click (00:05, Claude)\n",
                       events: [p1, p2, replaced, click], segments: [SpeechSegment(start: 1, end: 3, text: "这个按钮太小 make it bigger")])
@@ -5313,12 +5301,12 @@ if args.count >= 2, args[1] == "--recording-counts-check" {
     check(props["words"] as? Int == 9, "words：中文按字（6）、英文按词（3）", "\(props["words"] ?? "nil")")
     check(props["words"] as? Int == History.item(at: dir)?.words, "words 和历史统计 / 试用字数用同一个数")
     check(!(props.values.contains { ($0 as? String)?.contains("按钮") == true }), "只记数，不带字")
-    // 没说话、没指：都是 0
+    // Nothing said, nothing pointed at: all 0
     let empty = session("没有录到说话。\n", events: [], segments: [])
     let d2 = RecordingDiag()
     d2.setContentCounts(dir: empty)
     check(d2.props["points"] as? Int == 0 && d2.props["words"] as? Int == 0, "没说话、没指：0 和 0", "\(d2.props)")
-    // 文件夹读不了：也是 0，不出错
+    // Folder can't be read: also 0, no error
     let d3 = RecordingDiag()
     d3.setContentCounts(dir: fm.temporaryDirectory.appendingPathComponent("sayhere-counts-missing-\(UUID().uuidString)"))
     check(d3.props["points"] as? Int == 0 && d3.props["words"] as? Int == 0, "录制文件夹不在了：0 和 0")
@@ -5343,7 +5331,7 @@ if args.count >= 2, args[1] == "--paragraph-check" {
         let ok = got == want
         print(ok ? "✓" : "✗", what); if !ok { print("   得到", got); failed = true }
     }
-    // (开始, 结束, 文字)：相邻两段的间隔就是停顿
+    // (start, end, text): the gap between two adjacent segments is the pause
     func segs(_ s: [(Double, Double, String)]) -> [SpeechSegment] { s.map { SpeechSegment(start: $0.0, end: $0.1, text: $0.2) } }
     let a = "我先说一下首页的问题，", b = "加载太慢了，用户等了好几秒才看到内容。", c = "能不能先把图片压缩一下？",
         d = "其次是设置页，按钮的位置不太对。", e = "保存按钮被挡住了。", f = "你看看怎么改比较好。"
@@ -5377,7 +5365,7 @@ if args.count >= 2, args[1] == "--paragraph-check" {
           [["I think the settings page should load", "before the user clicks anything."]], "英文：说到一半停了 5 秒，不分")
     check(SessionWriter.speechParagraphs(segs([(0, 2, "काम पूरा कर दिया।"), (7, 9, "क्या आप देख सकते हैं?")]), punctuates: true),
           [["काम पूरा कर दिया।"], ["क्या आप देख सकते हैं?"]], "印地语的 । 算句末：停 5 秒照分")
-    // 话说到一半停了 5.6 秒，“后续”和“通过”被分成了两段
+    // Paused for 5.6 seconds mid-sentence, and "后续" and "通过" ended up in two paragraphs
     let fb1 = "但是如果相册里面的排序方式不够齐全，那么我们会在后续", fb2 = "通过设置页面去补足这些。"
     let fb0 = ["不过我们的相册本身就支持按日期排序。", "我在想这两个是否值得合并一下。",
                "比如说如果在相册里面就有让用户去选排序方式的话，那我们后面就不再展示我们默认的排序按钮。"]
@@ -5409,7 +5397,7 @@ if args.count >= 2, args[1] == "--paragraph-check" {
     for (ok, what) in [(ok1, "接成一行：中文直接接"), (ok2, "接成一行：英文加空格"), (ok3, "接成一行：中英之间加空格")] {
         print(ok ? "✓" : "✗", what); if !ok { failed = true }
     }
-    // 整理时后台按意思建议的分段（polish 回复里的 breaks：1 开始的行号）
+    // Paragraph breaks the backend suggests by meaning during cleanup (breaks in the polish reply: 1-based line numbers)
     func breaksFrom(_ json: String, lines: Int, kept: [Bool]? = nil) -> [Int]? {
         let obj = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
         return TranscriptPolisher.paragraphBreaks(obj?["breaks"], lines: lines, kept: kept ?? Array(repeating: true, count: lines))
@@ -5435,7 +5423,7 @@ if args.count >= 2, args[1] == "--paragraph-check" {
     bcheck(breaksFrom(#"{"breaks":[2]}"#, lines: 3, kept: [true, false, false]), nil, "要另起一段的那句后面都被删了：不分")
     bcheck(breaksFrom(#"{"breaks":[2]}"#, lines: 3, kept: [false, true, true]), nil, "第 1 句被删了、第 2 句成了开头：不算")
     if !bOK { failed = true }
-    // 分段：按意思的分段和停顿、其次 / 另外 … 的规则取并集，没停顿也分；不给 breaks 和以前一样
+    // Paragraphs: the union of breaks by meaning and by pauses plus the 其次 / 另外 ... rules, split even without a pause; without breaks, same as before
     let t1 = "首页加载太慢了，用户要等好几秒。", t2 = "能不能先把图片压缩一下？", t3 = "设置页的按钮颜色也不太对。", t4 = "改成和首页一样的蓝色吧。"
     check(SessionWriter.speechParagraphs(segs([(0, 2, t1), (2.3, 4, t2), (4.3, 6, t3), (6.3, 8, t4)]), punctuates: true, pausePeriods: true, breaks: [2]),
           [[t1, t2], [t3, t4]], "Soniox：后台建议第 3 句另起一段，没停顿也分")
@@ -5447,7 +5435,7 @@ if args.count >= 2, args[1] == "--paragraph-check" {
           [[t1], [t2], [t3]], "别的来源（整理过的本机识别）：建议的分段同样用")
     check(SessionWriter.speechParagraphs(segs([(0, 2, t1), (2.3, 4, t2)]), punctuates: true, pausePeriods: true, breaks: [0, 7]),
           [[t1, t2]], "序号是 0 或超出句数：不影响")
-    // 上一句明显没说完：建议的分段不用（说到一半的那一刀不能从模型那边回来）
+    // The previous sentence clearly isn't finished: the suggested break isn't used (a cut mid-sentence mustn't come back from the model)
     let half = "如果排序方式不够齐全，", rest = "那么我们会在后续通过设置页面去补足这些。"
     check(SessionWriter.speechParagraphs(segs([(0, 2, half), (2.3, 4, rest)]), punctuates: true, pausePeriods: true, breaks: [1]),
           [[half, rest]], "Soniox：上一句以逗号结尾，建议在这里分：不分")
@@ -5455,7 +5443,7 @@ if args.count >= 2, args[1] == "--paragraph-check" {
           [[half, rest]], "别的来源：上一句以逗号结尾，建议在这里分：不分")
     check(SessionWriter.speechParagraphs(segs([(0, 2, "我们会在后续"), (2.3, 4, "通过设置页面去补足这些。")]), punctuates: true, pausePeriods: true, breaks: [1]),
           [["我们会在后续", "通过设置页面去补足这些。"]], "Soniox：上一句没有句末标点，建议在这里分：不分")
-    // 从 transcript.json 存的 paragraphBreaks 一路到写出来的结果（纯语音）
+    // From paragraphBreaks saved in transcript.json all the way to the written result (speech only)
     var md = TranscriptOutput(language: "zh", model: "cloud-c1", prompt: nil, segments: segs([(0, 2, t1), (2.3, 4, t2), (4.3, 6, t3), (6.3, 8, t4)]))
     md.paragraphBreaks = [2]
     let mdDir = FileManager.default.temporaryDirectory.appendingPathComponent("sayhere-paragraph-check")
@@ -5468,7 +5456,7 @@ if args.count >= 2, args[1] == "--paragraph-check" {
     let okOne = !mdOne.trimmingCharacters(in: .whitespacesAndNewlines).contains("\n\n")
     print(okOne ? "✓" : "✗", "写出来的结果：没有 paragraphBreaks、没停顿：一段", okOne ? "" : mdOne); if !okOne { failed = true }
 
-    // 存进 transcript.json 再读回来
+    // Saved into transcript.json and read back
     var tb = TranscriptOutput(language: "zh", model: "cloud-c1", prompt: nil, segments: [SpeechSegment(start: 0, end: 1, text: t1)])
     tb.paragraphBreaks = [2]
     let tbBack = try? JSONDecoder().decode(TranscriptOutput.self, from: JSONEncoder().encode(tb))
@@ -5476,9 +5464,9 @@ if args.count >= 2, args[1] == "--paragraph-check" {
     let okFile = tbBack?.paragraphBreaks == [2] && oldFile != nil && oldFile?.paragraphBreaks == nil
     print(okFile ? "✓" : "✗", "transcript.json 存着建议的分段；旧文件没有这一项照样读"); if !okFile { failed = true }
 
-    // Soniox 实时识别（pausePeriods）：停顿处的句号不算说完了，光凭停顿不分段；7 秒以上、其次 / 另外 …、列表项、换行照旧分
+    // Soniox real-time recognition (pausePeriods): a period at a pause doesn't mean the sentence is finished, and a pause alone doesn't split; 7+ seconds, 其次 / 另外 ..., list items and line breaks still split
     func sx(_ s: [(Double, Double, String)]) -> [[String]] { SessionWriter.speechParagraphs(segs(s), punctuates: true, pausePeriods: true) }
-    let fb1p = "但是如果相册里面的排序方式不够齐全，那么我们会在后续。"   // Soniox 实际写的：停顿处加了句号
+    let fb1p = "但是如果相册里面的排序方式不够齐全，那么我们会在后续。"   // What Soniox actually wrote: a period added at the pause
     check(sx([(1.5, 4.9, fb0[0]), (5.9, 9.1, fb0[1]), (11.6, 25.7, fb0[2]), (26.7, 35.5, fb1p), (41.2, 44, fb2)]),
           [[fb0[0], fb0[1], fb0[2], fb1p, fb2]], "Soniox：第三句说到一半（“后续。”）停 5.6 秒，接着说的还在同一段")
     check(sx([(1.67, 8.57, "我们的相册本身就支持排序，如果排序方式不够齐全，那么我们会在后续。"), (14.27, 16.55, "通过设置页面去补足这些。")]),
@@ -5505,17 +5493,17 @@ if args.count >= 2, args[1] == "--paragraph-check" {
     exit(failed ? 1 : 0)
 }
 
-// 调试：把激光笔、点击标记画成一张图
-//   SayHere --pointer-preview <输出.jpg> [背景图]
+// Debug: draw the laser and click marks into one image
+//   SayHere --pointer-preview <output.jpg> [background image]
 if args.count >= 3, args[1] == "--pointer-preview" {
     let bg: CGImage? = args.count >= 4 ? NSImage(contentsOfFile: args[3])?.cgImage(forProposedRect: nil, context: nil, hints: nil) : nil
     PointerOverlay.renderPreview(to: URL(fileURLWithPath: args[2]), background: bg)
     exit(0)
 }
 
-// 调试：在主屏中央演示激光笔（绕圈）、点击、拖拽标记，过程中截屏（含 / 不含本 App 的窗口），
-// 验证跟手、样子、录屏里不出现，以及盖着提示层时仍能读到光标下的界面元素
-//   open -n -W --stdout /tmp/h.txt -a "/Applications/Say Here.app" --args --pointer-demo <输出目录>
+// Debug: demo the laser (circling), click and drag marks in the middle of the main screen, taking screenshots along the way (with / without this app's windows),
+// to verify it follows the hand, how it looks, that it doesn't appear in the screen recording, and that the UI element under the cursor can still be read with the hint layer on top
+//   open -n -W --stdout /tmp/h.txt -a "/Applications/Say Here.app" --args --pointer-demo <output dir>
 if args.count >= 3, args[1] == "--pointer-demo" {
     let out = URL(fileURLWithPath: args[2])
     let app = NSApplication.shared
@@ -5526,7 +5514,7 @@ if args.count >= 3, args[1] == "--pointer-demo" {
     let probe = nums.count >= 2 ? CGPoint(x: nums[0], y: nums[1]) : CGPoint(x: c.x - 57, y: c.y - 132)
     print("AX before overlay:", AX.describeElement(at: probe) ?? "nil")
     let tr = PointingTracker()
-    // 和正式录制一样：先建提示层（本 App 有了窗口才会出现在可录制内容的 App 列表里），再建录屏的过滤器
+    // As in a real recording: create the hint layer first (the app only appears in the list of apps with recordable content once it has a window), then the screen recording's filter
     let overlay = PointerOverlay(displayBounds: bounds)
     Task { @MainActor in
         try? await Task.sleep(for: .milliseconds(200))
@@ -5563,9 +5551,9 @@ if args.count >= 3, args[1] == "--pointer-demo" {
             if let l = lastTick { intervals.append(now - l) }
             lastTick = now
             let t = now - t0
-            // 0~1.6 秒：在中心左侧用力大幅乱晃（激光笔）；之后停住
+            // 0-1.6 seconds: vigorous wide wiggle left of center (laser); then stop
             let lc = CGPoint(x: c.x - 120, y: c.y)
-            // 分步写、标明类型：写成一个表达式时 Xcode 16 的编译器推断不出来
+            // Written in steps with explicit types: as one expression the Xcode 16 compiler can't infer it
             let w: Double = 2 * Double.pi
             let dx: Double = 120 * sin(w * 2.6 * t) + 50 * sin(w * 4.1 * t + 1)
             let dy: Double = 70 * cos(w * 3.1 * t) + 30 * sin(w * 1.7 * t)
@@ -5587,8 +5575,6 @@ if args.count >= 3, args[1] == "--pointer-demo" {
                 }
             }
             if t > 1.2 { once("laser") { capture("laser") } }
-            if t > 1.3 { once("click") { overlay.click(at: CGPoint(x: c.x + 150, y: c.y - 60)) } }
-            if t > 1.45 { once("clickshot") { capture("click") } }
             if t > 1.5, t < 1.9 {
                 once("dragstart") { overlay.dragBegan(at: CGPoint(x: c.x + 40, y: c.y + 90)) }
                 let dragX: Double = 40 + 500 * (t - 1.5), dragY: Double = 90 + 20 * sin(t * 9)
@@ -5603,7 +5589,7 @@ if args.count >= 3, args[1] == "--pointer-demo" {
     app.run()
 }
 
-// 调试：登录流程，对着本地的模拟后台跑一遍（不开浏览器、不弹窗口；用完删掉钥匙串里的令牌）
+// Debug: run the sign-in flow against the local mock backend (no browser, no windows; deletes the token from the keychain afterwards)
 //   SAYHERE_API=http://127.0.0.1:8787 SayHere --auth-test
 if args.count >= 2, args[1] == "--auth-test" {
     final class NoRedirect: NSObject, URLSessionTaskDelegate {
@@ -5615,7 +5601,7 @@ if args.count >= 2, args[1] == "--auth-test" {
         func check(_ ok: Bool, _ what: String) { print(ok ? "✓" : "✗", what); if !ok { failed = true } }
         func wait(_ cond: () -> Bool) async { for _ in 0..<60 where !cond() { try? await Task.sleep(for: .milliseconds(100)) } }
         func state() async -> [String: Any] { (try? await Backend.request("test/state", method: "GET", timeout: 5)) ?? [:] }
-        /// 像浏览器一样打开登录页：模拟后台直接 302 跳到 sayhere://auth?…
+        /// Open the sign-in page like a browser: the mock backend redirects straight to sayhere://auth?... with a 302
         func browse(_ url: URL) async -> URL? {
             guard let (_, resp) = try? await URLSession.shared.data(from: url, delegate: NoRedirect()) else { return nil }
             return ((resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "Location")).flatMap(URL.init(string:))
@@ -5623,7 +5609,7 @@ if args.count >= 2, args[1] == "--auth-test" {
         let a = Account.shared
         a.showWindows = false
         if a.signedIn { a.signOut() }
-        // 1. 登录页地址
+        // 1. Sign-in page URL
         let page = a.prepareSignIn()
         print("登录页：", page.absoluteString)
         let q = URLComponents(url: page, resolvingAgainstBaseURL: false)?.queryItems ?? []
@@ -5632,34 +5618,34 @@ if args.count >= 2, args[1] == "--auth-test" {
         check(challenge.count == 43 && challenge.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil, "challenge 43 个 base64url 字符")
         check((8...128).contains(st.count) && st.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil, "state 格式")
         check(a.waiting, "等着浏览器跳回")
-        // 2. state 不对、不是 auth 的回调：忽略
+        // 2. Wrong state, or not an auth callback: ignored
         a.handle(URL(string: "sayhere://auth?code=abc&state=wrong")!)
         check(!a.exchanging && !a.signedIn && a.waiting, "state 对不上的回调被忽略")
         check(!a.handle(URL(string: "https://example.com/auth?code=1")!), "别的网址不当成登录回调")
-        // 3. 正常登录
+        // 3. Normal sign-in
         guard let back = await browse(page) else { print("✗ 模拟后台没跳回"); exit(1) }
         check(a.handle(back), "收到回调 \(back.scheme ?? "")://\(back.host ?? "")")
         await wait { a.signedIn && !a.exchanging }
         check(a.signedIn && a.user?.email == "test@example.com" && a.user?.provider == "google", "换到令牌、拿到账户信息")
         check(AuthToken.read()?.hasPrefix("sh_") == true, "令牌存进钥匙串")
         check(a.handle(back) && !a.exchanging, "同一个回调再来一次：已经用过，忽略")
-        // 4. 之后的请求都带令牌；核对时更新账户信息
+        // 4. Every later request carries the token; account info is updated when checking
         _ = try? await Backend.request("api/events", body: ["events": []], timeout: 5)
         check((await state())["last_auth"] as? String == "Bearer " + (AuthToken.read() ?? "-"), "普通请求也带上 Authorization: Bearer")
         a.refresh(force: true)
         await wait { a.user?.name == "Renamed" }
         check(a.user?.name == "Renamed", "/api/auth/me 更新了账户信息")
-        // 5. 断网 / 5xx 不算退出
+        // 5. Offline / 5xx doesn't count as signed out
         _ = try? await Backend.request("test/fail-next-me", body: [:], timeout: 5)
         a.refresh(force: true)
         try? await Task.sleep(for: .milliseconds(800))
         check(a.signedIn, "核对时 500：令牌留着")
-        // 6. 后台说已退出（401 signed_out）
+        // 6. The backend says signed out (401 signed_out)
         _ = try? await Backend.request("test/signout-next-me", body: [:], timeout: 5)
         a.refresh(force: true)
         await wait { !a.signedIn }
         check(!a.signedIn && AuthToken.read() == nil && a.user == nil, "401 signed_out：删掉令牌、显示未登录")
-        // 7. 再登录一次，然后退出登录：后台收到带令牌的 logout，本地删掉
+        // 7. Sign in again, then sign out: the backend gets a logout with the token, and it's deleted locally
         let page2 = a.prepareSignIn()
         if let back2 = await browse(page2) { a.handle(back2) }
         await wait { a.signedIn && !a.exchanging }
@@ -5669,7 +5655,7 @@ if args.count >= 2, args[1] == "--auth-test" {
         try? await Task.sleep(for: .milliseconds(500))
         let s = await state()
         check(s["logout_auth"] as? String == "Bearer " + (token ?? "-"), "后台收到 logout（带着刚删掉的令牌）")
-        // 8. code 过期（400 bad_code）：提示重新登录
+        // 8. Expired code (400 bad_code): prompt to sign in again
         let page3 = a.prepareSignIn()
         if let back3 = await browse(page3) {
             _ = try? await Backend.request("test/expire-codes", body: [:], timeout: 5)
@@ -5685,7 +5671,7 @@ if args.count >= 2, args[1] == "--auth-test" {
     RunLoop.main.run()
 }
 
-// 调试：套餐（试用 / Pro / Free / 付款失败 / 要更新），对着本地的模拟后台跑一遍（不开浏览器、不弹窗口；用完删掉令牌）
+// Debug: plans (trial / Pro / Free / payment failed / update required), run against the local mock backend (no browser, no windows; deletes the token afterwards)
 //   SAYHERE_API=http://127.0.0.1:8787 SayHere --plan-test -featureAccount YES
 if args.count >= 2, args[1] == "--plan-test" {
     final class NoRedirect: NSObject, URLSessionTaskDelegate {
@@ -5703,7 +5689,7 @@ if args.count >= 2, args[1] == "--plan-test" {
         check(Features.account, "功能开着（-featureAccount YES）")
         let a = Account.shared
         a.showWindows = false
-        a.isBusy = { true }   // 登录、升级、更新的窗口都排着队，不弹出来
+        a.isBusy = { true }   // Sign-in, upgrade and update windows are all queued, none pop up
         var opened: [URL] = []
         a.openURL = { opened.append($0) }
         if a.signedIn { a.signOut() }
@@ -5718,9 +5704,9 @@ if args.count >= 2, args[1] == "--plan-test" {
         CloudTranscriber.mode = "cloud"
         await set(["plan": "trial", "stt": 200, "polish": 200, "subscribed": false, "customer": false, "me": 200, "usage_status": 200])
 
-        // 1. 没登录：必须登录，云端不可用
+        // 1. Not signed in: sign-in required, cloud unavailable
         check(a.needsSignIn && CloudGate.block == .signIn && !CloudTranscriber.available, "没登录：要登录，云端关着")
-        // 2. 登录（Google）：登录页带 method，换令牌时就拿到套餐
+        // 2. Sign in (Google): the sign-in page carries method, and the plan comes with the token exchange
         let page = a.prepareSignIn(method: "google")
         check(page.query?.contains("method=google") == true, "登录页带 method=google")
         guard let (_, resp) = try? await URLSession.shared.data(from: page, delegate: NoRedirect()),
@@ -5732,17 +5718,17 @@ if args.count >= 2, args[1] == "--plan-test" {
         check(a.signedIn && a.plan?.isTrial == true && a.plan?.trialDaysLeft() == 14, "登录后马上有套餐：试用 14 天（\(PlanText.short(a.plan) ?? "-")）")
         check(a.plan?.referral?.link == "https://say.here/r/k7Qm2xPa", "推荐链接")
         check(CloudGate.allowed && CloudTranscriber.available, "试用：云端可用")
-        // 3. 云端请求带令牌
+        // 3. Cloud requests carry the token
         _ = try? await Backend.sttToken()
         check((await last("stt-token"))["auth"] as? String == "Bearer " + (AuthToken.read() ?? "-"), "/api/stt-token 带 Authorization: Bearer sh_…")
         let seg = TranscriptOutput(language: "en", model: "x", prompt: nil, segments: [SpeechSegment(start: 0, end: 1, text: "um hello there my friend")])
         let polished = await TranscriptPolisher.apply(to: seg, screen: "", progress: { _ in })
         check((await last("polish"))["auth"] as? String == "Bearer " + (AuthToken.read() ?? "-") && polished.0.polishModel == "mock",
               "/api/polish 带令牌，整理了")
-        // 3b. 试用是 14 天或 5,000 字：报用量、进度、快到头的提示、用满字数结束
+        // 3b. The trial is 14 days or 5,000 words: reporting usage, progress, the nearly-used-up notice, ending when the words run out
         var notes: [String] = []
         a.showNote = { notes.append($0) }
-        let run = Account.randomURLSafe(6)   // 录制编号每次不同：模拟后台记得报过的编号
+        let run = Account.randomURLSafe(6)   // A different recording id each time: the mock backend remembers ids already reported
         check(a.plan?.trialWordsLimit == 5000 && a.plan?.trialWordsLeft == 5000, "试用：5,000 字（\(PlanText.short(a.plan) ?? "-")）")
         _ = try? await Backend.sttToken(recording: "rec-1" + run)
         check(((await last("stt-token"))["body"] as? [String: Any])?["recording"] as? String == "rec-1" + run, "stt-token 带上录制编号")
@@ -5770,7 +5756,7 @@ if args.count >= 2, args[1] == "--plan-test" {
         check((UserDefaults.standard.array(forKey: Account.pendingUsageKey(a.user?.id ?? "")) ?? []).isEmpty, "后台好了：补报出去")
         check(a.plan?.isFree == true && a.plan?.trialEndedByWords == true && CloudGate.block == .plan && notes.count == 1,
               "用满 5,000 字：试用结束（因为字数），改用本机，不再提示")
-        // 明确告诉用户体验降级了：第一段本机转写录完时一次；三天后还是免费版再提醒一次；又能用云端时收起
+        // Tell the user clearly that the experience was downgraded: once when the first on-device recording finishes; once more if still on the free plan three days later; dismissed when the cloud is available again
         let uid = a.user?.id ?? ""
         check(UserDefaults.standard.object(forKey: "downgradeNoticeAt." + uid) == nil, "刚变免费版、还没录：先不弹降级提示（升级页会弹）")
         a.recordingFinished(usedLocal: true)
@@ -5788,20 +5774,20 @@ if args.count >= 2, args[1] == "--plan-test" {
         check(UserDefaults.standard.object(forKey: "downgradeNoticeAt." + uid) == nil && !UserDefaults.standard.bool(forKey: "downgradeReminderShown." + uid),
               "又能用云端：收起提示，以后再变免费版时重新告诉")
 
-        // 4. 402 plan_required：先改用本机；向 /me 核对，它还说能用云端（转写接口那边可能还缓存着旧套餐，比如刚付完款）就恢复云端
-        Account.denialHoldSeconds = 0.5   // 402 之后 /me 说能用云端：真实是等 90 秒再回云端，这里等半秒
+        // 4. 402 plan_required: switch to on-device first; check with /me, and if it still says the cloud is allowed (the transcription endpoint may still cache the old plan, e.g. right after paying), go back to the cloud
+        Account.denialHoldSeconds = 0.5   // /me says the cloud is allowed after a 402: in reality we wait 90 seconds before going back to the cloud, here half a second
         await set(["stt": 402, "polish": 402])
         do { _ = try await Backend.sttToken(); check(false, "402 应该报错") } catch let e as Backend.Failure {
             check(e.planRequired && e.blocksCloud, "stt-token 402 → Failure.planRequired")
         } catch { check(false, "402 报了别的错") }
         await wait { a.cloudDenied }
         check(a.cloudDenied && CloudGate.block == .plan && !CloudTranscriber.available, "402 之后：云端关掉（本次启动内）")
-        try? await Task.sleep(for: .milliseconds(150))   // 402 之后那次 /me 回来了、还在等的那一小会儿
+        try? await Task.sleep(for: .milliseconds(150))   // The short wait after the /me following a 402 has come back
         check(a.cloudDenied, "402 之后 /me 说能用云端：先等一会儿再回云端（不每段都白试）")
         await wait { !a.cloudDenied }
         check(!a.cloudDenied && CloudGate.allowed, "等过之后：恢复云端（不卡在本机、不弹免费版）")
         Account.denialHoldSeconds = 90
-        // 5. /me 显示 Free
+        // 5. /me shows Free
         await set(["plan": "free"])
         await a.fetchMe()
         check(a.plan?.isFree == true && a.plan?.cloud == false && CloudGate.block == .plan, "Free 套餐：\(PlanText.short(a.plan) ?? "-")")
@@ -5810,7 +5796,7 @@ if args.count >= 2, args[1] == "--plan-test" {
         let polishAfter = await count("polish")
         check(skipped.1 == nil && skipped.0.segments[0].text == seg.segments[0].text && polishAfter == polishBefore,
               "Free：不整理、不算出错、不发请求")
-        // 本机存的是 Free、两分钟以上没核对：开始录音时问一次（在网页上或另一台 Mac 上付了款的，下一段就用回云端）
+        // Free stored locally and not checked for over two minutes: ask once when recording starts (paid on the web or on another Mac: the next recording uses the cloud again)
         await set(["plan": "pro", "stt": 200, "polish": 200])
         UserDefaults.standard.set(Date().timeIntervalSince1970 - 600, forKey: "accountCheckedAt")
         let meBefore = await count("me")
@@ -5821,13 +5807,13 @@ if args.count >= 2, args[1] == "--plan-test" {
         await set(["plan": "free"])
         await a.fetchMe()
         check(Transcriber.modelDownloaded || LocalModel.shared.downloading, "Free：本机模型已下载或正在下载")
-        // 6. 付了款：/me 变成 Pro，回到云端
+        // 6. Paid: /me becomes Pro, back to the cloud
         await set(["plan": "pro", "stt": 200, "polish": 200, "subscribed": true, "customer": true])
-        a.handle(URL(string: "sayhere://account")!)   // 付完款从网页跳回来
+        a.handle(URL(string: "sayhere://account")!)   // Coming back from the web page after paying
         await wait { a.plan?.isPro == true }
         check(a.plan?.isPro == true && !a.cloudDenied && CloudGate.allowed && CloudTranscriber.available, "sayhere://account → 刷新：Pro，云端恢复")
         check(a.plan?.subscribed == true && a.plan?.renews == true && a.plan?.interval == "year", "订阅：年付、自动续（\(PlanText.detail(a.plan!))）")
-        // 7. 付款：结账页带周期和界面语言；已订阅的改开客户中心
+        // 7. Payment: the checkout page carries the billing period and UI language; subscribers get the customer portal instead
         await set(["subscribed": false, "customer": false])
         await a.checkout("year")
         let co = (await last("checkout"))["body"] as? [String: Any]
@@ -5836,7 +5822,7 @@ if args.count >= 2, args[1] == "--plan-test" {
         await set(["subscribed": true])
         await a.checkout("month")
         check(opened.last?.absoluteString.hasSuffix("fake-portal") == true, "已订阅（409）→ 改开客户中心")
-        // 连点两下：只开一个客户中心 / 结账页；结账返回是否真的打开了（向导据此决定关不关）
+        // Double click: opens only one customer portal / checkout page; checkout returns whether it really opened (the setup assistant decides whether to close based on it)
         let portalsBefore = await count("portal")
         async let p1 = a.portal()
         async let p2 = a.portal()
@@ -5851,7 +5837,7 @@ if args.count >= 2, args[1] == "--plan-test" {
         await set(["customer": false])
         let noPortal = await a.portal()
         check(!noPortal && a.billingError == L.t("plan.noBilling"), "没订阅过的开客户中心：没打开，提示 \(a.billingError ?? "-")")
-        // 8. 扣款失败
+        // 8. Payment failed
         await set(["plan": "payment_failed", "customer": true])
         await a.fetchMe()
         check(a.plan?.paymentFailed == true && a.plan?.subscribed == true && CloudGate.allowed, "扣款失败：提示换卡，宽限期内云端照常")
@@ -5859,7 +5845,7 @@ if args.count >= 2, args[1] == "--plan-test" {
         let paid = await a.claimReferral("Friend23")
         check(paid == L.t("referral.subscribed") && !a.canClaimReferral, "付过费还去填：后台 409 already_paid，提示付费账户不能填")
         UserDefaults.standard.removeObject(forKey: "referralClaimDone." + (a.user?.id ?? ""))
-        // 9. 推荐码
+        // 9. Referral codes
         await set(["plan": "trial"])
         await a.fetchMe()
         check(a.canClaimReferral, "新账户可以填推荐码")
@@ -5879,7 +5865,7 @@ if args.count >= 2, args[1] == "--plan-test" {
         await a.fetchMe()
         check(a.plan?.referral.map(PlanText.referralStatus) == L.t("referral.none") && a.plan?.referral?.rewardCents == 1500, "还没邀请成功：一句“还没有”")
         check(!a.canClaimReferral, "填过了：不再显示")
-        // 9a. 学生 / 教师认证：学校邮箱 + 验证码，认证后套餐里有 discount、升级页显示折后价
+        // 9a. Student / teacher verification: school email + verification code; once verified the plan has a discount and the upgrade page shows the discounted price
         await set(["plan": "trial", "edu_sent": NSNull(), "edu_status": 200])
         await a.fetchMe()
         check(a.plan?.eduDiscount == false && a.plan?.eduExpired == false, "没认证过：没有优惠，也不提示过期")
@@ -5920,7 +5906,7 @@ if args.count >= 2, args[1] == "--plan-test" {
               && PlanText.price(PlanText.yearlyCents, percent: 50) == "$72" && PlanText.price(PlanText.yearlyPerMonthCents, percent: 60) == "$7.20"
               && PlanText.price(PlanText.monthlyCents) == PlanText.monthly, "折后价：学生 $7.50 / $72，教师年付合 $7.20/月")
         let gone = await a.eduVerify(code: "123456"); check(gone?.restart == true && gone?.message == L.t("edu.err.expired"), "用过的验证码：410，要重新发")
-        // 单次录音上限：后台下发，免费版 3 分钟、Pro 60 分钟；套餐模拟可以临时改短
+        // Per-recording limit: sent by the backend, 3 minutes on the free plan, 60 minutes on Pro; the plan simulator can shorten it temporarily
         await set(["plan": "free"])
         await a.fetchMe()
         check(a.plan?.freeRecordingSeconds == 180 && a.recordingLimitSeconds == 180 && RecordingLimit.text(180) == L.t("limit.minutes", 3),
@@ -5931,7 +5917,7 @@ if args.count >= 2, args[1] == "--plan-test" {
         await set(["plan": "trial"])
         await a.fetchMe()
         check(a.recordingLimitSeconds == 3600 && a.plan.map(RecordingLimit.proSeconds) == 3600, "试用按 Pro：60 分钟")
-        // 上限只跟着套餐走（设置里不再有“最长录制时间”）：没有套餐 60 分钟，最长 4 小时；云端再看这次连接能录多久
+        // The limit follows only the plan (settings no longer have a "maximum recording length"): without a plan 60 minutes, at most 4 hours; the cloud also checks how long this connection can record
         check(RecordingLimit.cap(planLimit: a.recordingLimitSeconds, cloud: false, cloudMax: nil) == 3600
               && RecordingLimit.cap(planLimit: 180, cloud: true, cloudMax: 3600) == 180
               && RecordingLimit.cap(planLimit: nil, cloud: false, cloudMax: nil) == 3600
@@ -5951,14 +5937,14 @@ if args.count >= 2, args[1] == "--plan-test" {
         check(RecordingLimit.text(20) == L.t("limit.seconds", 20) && RecordingLimit.text(10_800) == L.t("limit.hours", 3)
               && RecordingLimit.text(3600) == L.t("limit.hourOne"), "时长写法：20 秒 / 3 小时 / 1 小时")
         RecordingLimit.simFreeOverride = 20
-        if Features.planSimulator {   // 套餐模拟只在管理员账户或测试版里有
+        if Features.planSimulator {   // The plan simulator exists only for admin accounts or in test builds
             a.simulate(.free)
             check(a.recordingLimitSeconds == 20, "套餐模拟免费版、上限临时改成 20 秒")
             a.endSimulation()
         }
         RecordingLimit.simFreeOverride = nil
         check(a.recordingLimitSeconds == 3600, "回到真实状态：不受临时上限影响")
-        // 学生价只给 12 个月：订阅中 price_until 快到了，再认证从当天续 12 个月
+        // The student price is only for 12 months: when price_until is near during a subscription, verifying again renews 12 months from that day
         await set(["plan": "edu_sub", "edu_sent": NSNull()])
         await a.fetchMe()
         let before = a.plan?.edu?.priceUntil
@@ -5971,7 +5957,7 @@ if args.count >= 2, args[1] == "--plan-test" {
         check(a.plan?.eduExpired == true && a.plan?.eduDiscount == false && a.plan?.edu?.email == "alex@example.edu", "认证过期：edu 还在、discount 没了 → 提示重新认证")
         await set(["plan": "trial", "edu_sent": NSNull()])
         await a.fetchMe()
-        // 9b. 套餐模拟（测试版）：只改本机看到的套餐；模拟中录完的字数在本机记；“回到真实状态”换回后台的
+        // 9b. Plan simulator (test builds): only changes the plan seen locally; words recorded while simulating are counted locally; "back to the real state" switches back to the backend's
         if Features.planSimulator {
             let real = a.plan
             check(Account.simulatedPlan(.trialFull, real: real).referral?.canClaim == true
@@ -6005,12 +5991,12 @@ if args.count >= 2, args[1] == "--plan-test" {
         _ = try? await Backend.sttToken()
         await wait { a.updateRequired }
         check(a.updateRequired && CloudGate.block == .update && !CloudTranscriber.available, "426：要更新，云端关掉")
-        // 11. 401 sign_in_required：令牌删掉，回到登录
+        // 11. 401 sign_in_required: token deleted, back to sign-in
         await set(["stt": 401])
         _ = try? await Backend.sttToken()
         await wait { !a.signedIn }
         check(!a.signedIn && AuthToken.read() == nil && a.plan == nil && a.needsSignIn, "401 sign_in_required：删掉令牌、要重新登录")
-        // 12. 设置向导的登录这一步（不开窗口，只看状态）
+        // 12. The sign-in step of the setup assistant (no window opened, only the state checked)
         let onboardingKeys = ["onboardingDone", "onboardingStep", "onboardingStepV2", "onboardingStepV3", "onboardingStepV4", "onboardingStepV5",
                               "onboardingStepV6", "onboardingResume", "onboardingResumeV5", "onboardingResumeV6", "contributeNewUser"]
         let onboardingKeep = onboardingKeys.map { ($0, UserDefaults.standard.object(forKey: $0)) }
@@ -6028,18 +6014,18 @@ if args.count >= 2, args[1] == "--plan-test" {
         check(m.step == .signIn && m.resume == .dictate && !m.signInOnly, "向导走到一半被叫回登录：记下说话打字那一步")
         m.next()
         check(m.step == .dictate && m.resume == nil, "登录好了回到说话打字那一步")
-        // 步骤换了（V5：fn 键 → 语言之后的说话打字）。带“登录”的旧编号：fnKey 5 → 语言 5，语言 6 → 5，帮助改进 7 → 6，怎么用 8、试一次 9 不变
+        // Steps changed (V5: the fn key step → Dictate, after language). Old numbers with "Sign In": fnKey 5 → language 5, language 6 → 5, Help improve 7 → 6, how to use 8 and Try it once 9 unchanged
         let v5 = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(OnboardingModel.migrateV5)
         check(v5 == [0, 1, 2, 3, 4, 5, 5, 6, 8, 9], "V5 换算（有登录这一步）：\(v5)")
-        // V6：去掉了“帮助改进”那一步（V5 之后的编号 6）。停在它上面的从说话打字（新的 6）接着走，后面的往前挪一位
+        // V6: removed the "Help improve Say Here" step (number 6 after V5). Whoever stopped on it continues from Dictate (the new 6), and the later ones move up by one
         let v6 = v5.map(OnboardingModel.migrateV6)
         check(v6 == [0, 1, 2, 3, 4, 5, 5, 6, 7, 8] && OnboardingModel.Step(rawValue: 5) == .languages && OnboardingModel.Step(rawValue: 6) == .dictate
               && OnboardingModel.Step(rawValue: 7) == .learn && OnboardingModel.Step(rawValue: 8) == .tryIt, "V6 换算：\(v6)")
-        // onboardingResume：旧版存的编号只换算一次；新写的不再换算
+        // onboardingResume: numbers saved by old versions are converted only once; newly written ones aren't converted
         let d = UserDefaults.standard
         d.removeObject(forKey: "onboardingResumeV5")
         d.removeObject(forKey: "onboardingResumeV6")
-        d.set(7, forKey: "onboardingResume")   // 旧编号的“帮助改进”
+        d.set(7, forKey: "onboardingResume")   // "Help improve Say Here" under the old numbering
         check(m.resume == .dictate && m.resume == .dictate, "记着的那一步（旧编号 7 帮助改进，这一步去掉了）换算成说话打字，读两次也只换一次")
         m.resume = .languages
         check(m.resume == .languages, "新写的编号不再换算")
@@ -6052,8 +6038,8 @@ if args.count >= 2, args[1] == "--plan-test" {
         m.next()
         check(m.step == .tryIt && m.resume == nil, "老用户登录后点继续：关掉，向导停回原来那步")
         m.signInOnly = false
-        // 最后一屏（免费版和 Pro 对比）：Pro 试用中“试一次”之后出现，“上一步”回到试一次；已付费的不出现
-        let keepDenied = a.cloudDenied, keepUpdate = a.updateRequired   // debugLoad 会改这两个，测完还原（下面 13 还要看 426）
+        // The last screen (free vs. Pro comparison): appears after "Try it once" during the Pro trial, "Back" returns to Try it once; not shown to paying users
+        let keepDenied = a.cloudDenied, keepUpdate = a.updateRequired   // debugLoad changes these two; restore them after testing (13 below still checks 426)
         a.debugLoad(user: Account.User(id: "u_onb", email: "onb@example.com", name: nil, avatarURL: nil, provider: "google"),
                     plan: Account.Plan(name: "trial", cloud: true, trialEndsAt: Date().addingTimeInterval(10 * 86_400)))
         m.step = .tryIt
@@ -6065,22 +6051,22 @@ if args.count >= 2, args[1] == "--plan-test" {
                     plan: Account.Plan(name: "pro", cloud: true, proUntil: Date().addingTimeInterval(300 * 86_400), renews: true, interval: "year"))
         m.next()
         check(!OnboardingModel.planStepApplies && m.step == .tryIt, "已付费：没有对比页（试一次就是最后一步）")
-        // 停在对比页、对比页现在不出现了（付了款）：回到“试一次”，不从欢迎页重走
+        // Stopped on the comparison page, which no longer appears now (paid): go back to "Try it once" instead of starting over from the welcome page
         for k in ["onboardingStepV2", "onboardingStepV3", "onboardingStepV4", "onboardingStepV5"] { UserDefaults.standard.set(true, forKey: k) }
         UserDefaults.standard.set(OnboardingModel.Step.plan.rawValue, forKey: "onboardingStep")
         check(OnboardingModel().step == .tryIt, "存的是对比页、已付费：回到试一次，不回欢迎页")
         a.debugLoad(user: nil, plan: nil, cloudDenied: keepDenied, updateRequired: keepUpdate)
-        // 测完放回原样（不是删掉：在装好的 App 上跑时，删了“走完向导”下次会重走向导，“帮助改进”还会把这个账号当成新用户）
+        // Put things back afterwards (not deleted: when run on the installed app, deleting "setup done" would rerun the setup assistant next time, and "Help improve Say Here" would treat this account as a new user)
         for (k, v) in onboardingKeep { if let v { UserDefaults.standard.set(v, forKey: k) } else { UserDefaults.standard.removeObject(forKey: k) } }
 
-        // 13. 后台没开收费（/me 没有 plan）：一切照旧
+        // 13. Backend billing not turned on (/me has no plan): everything as before
         let page2 = a.prepareSignIn()
         await set(["plan": NSNull(), "stt": 200])
         if let (_, r2) = try? await URLSession.shared.data(from: page2, delegate: NoRedirect()),
            let l2 = (r2 as? HTTPURLResponse)?.value(forHTTPHeaderField: "Location"), let b2 = URL(string: l2) { a.handle(b2) }
         await wait { a.signedIn && !a.exchanging }
         check(a.signedIn && a.plan == nil && CloudGate.block == .update, "没有 plan：不显示套餐（426 这次启动内还记着）")
-        // 没报出去的用量按账户分开存：退出登录时丢掉这个账户的；老版本共用的队列丢掉
+        // Unreported usage is stored per account: dropped for this account on sign-out; the queue old versions shared is dropped
         let qKey = Account.pendingUsageKey(a.user?.id ?? "")
         UserDefaults.standard.set([["recording": "rec-left", "words": 5]], forKey: qKey)
         UserDefaults.standard.set([["recording": "rec-old", "words": 5]], forKey: Account.legacyPendingUsageKey)
@@ -6091,7 +6077,7 @@ if args.count >= 2, args[1] == "--plan-test" {
         check(a.simulation == nil && !SimRouting.cloudViaSite && a.plan == nil, "套餐模拟中退出登录：模拟一起结束，不留到下一个账户")
         check(UserDefaults.standard.object(forKey: qKey) != nil && a.user == nil, "退出登录：这个账户没报出去的用量按账户留着（下次同一个人登录再报，不算到别人头上）")
         UserDefaults.standard.removeObject(forKey: qKey)
-        // 登录服务连不上（接口还没上线 404、没联网）：没登录也先用本机转写，不卡在登录
+        // Sign-in service unreachable (endpoint not live yet with 404, offline): use on-device transcription even when not signed in, instead of getting stuck at sign-in
         await set(["auth_down": true])
         await a.probeSignInService()
         check(a.needsSignIn && a.signInServiceDown, "登录服务 404：先让用本机转写录")
@@ -6107,7 +6093,7 @@ if args.count >= 2, args[1] == "--plan-test" {
         cleanKeys()
         AuthToken.delete()
         if case .none = AuthToken.load() { check(true, "钥匙串里没有令牌：当没登录（找不到和读不出来分开算）") } else { check(false, "钥匙串读出了东西") }
-        // 转写没成功（要登录、要更新、本机模型没下好、超时）：不算“什么都没录到”，记录留着、可以重新转写
+        // Transcription failed (sign-in needed, update needed, local model not downloaded, timeout): doesn't count as "nothing recorded"; the recording is kept and can be transcribed again
         let fdir = FileManager.default.temporaryDirectory.appendingPathComponent("sayhere-fail-" + run)
         try? FileManager.default.createDirectory(at: fdir, withIntermediateDirectories: true)
         try? "".write(to: fdir.appendingPathComponent("events.jsonl"), atomically: true, encoding: .utf8)
@@ -6130,9 +6116,9 @@ if args.count >= 2, args[1] == "--plan-test" {
     RunLoop.main.run()
 }
 
-// 调试：对着真后台（比如开了登录和收费的预览部署）查没登录的那一半：登录页、过期的 code、无效令牌被 401 拦下后回到登录。
-// 用一个随机的假令牌，不需要真账户。登录后的那一半（套餐、付款）要真的登录一次，见 --plan-test（模拟后台）
-//   SAYHERE_API=<预览地址> SAYHERE_BYPASS=<绕过密钥> SayHere --backend-check -featureAccount YES
+// Debug: check the signed-out half against the real backend (e.g. a preview deployment with sign-in and billing turned on): the sign-in page, expired codes, back to sign-in after an invalid token is stopped by 401.
+// Uses a random fake token, no real account needed. The signed-in half (plans, payment) needs a real sign-in, see --plan-test (mock backend)
+//   SAYHERE_API=<preview URL> SAYHERE_BYPASS=<bypass secret> SayHere --backend-check -featureAccount YES
 if args.count >= 2, args[1] == "--backend-check" {
     Task { @MainActor in
         var failed = false
@@ -6140,44 +6126,44 @@ if args.count >= 2, args[1] == "--backend-check" {
         func wait(_ cond: () -> Bool) async { for _ in 0..<80 where !cond() { try? await Task.sleep(for: .milliseconds(100)) } }
         func fakeToken() -> String { "sh_" + Account.randomURLSafe(32) }
         print("后台：", Backend.base.absoluteString)
-        AuthToken.save(fakeToken())   // 在 Account 第一次用到之前放进去：启动时就是“已登录”
+        AuthToken.save(fakeToken())   // Put it in before Account is first used: "signed in" from launch
         let a = Account.shared
         a.showWindows = false
         a.isBusy = { true }
         check(a.signedIn && CloudGate.allowed, "带着（无效的）令牌启动：先当作已登录")
-        // 登录页
+        // Sign-in page
         let page = a.prepareSignIn(method: "email")
         var req = URLRequest(url: page)
         if let b = ProcessInfo.processInfo.environment["SAYHERE_BYPASS"] { req.setValue(b, forHTTPHeaderField: "x-vercel-protection-bypass") }
         let status = ((try? await URLSession.shared.data(for: req))?.1 as? HTTPURLResponse)?.statusCode ?? 0
         check(status == 200, "登录页打得开（\(page.path)，\(status)）")
         a.cancelSignIn()
-        // stt-token：401 sign_in_required → 删令牌、要登录、云端关掉
+        // stt-token: 401 sign_in_required → delete the token, require sign-in, turn the cloud off
         do { _ = try await Backend.sttToken(); check(false, "无效令牌拿到了 stt 令牌") } catch let e as Backend.Failure {
             check(e.status == 401 && e.code == "sign_in_required" && e.blocksCloud, "stt-token：401 sign_in_required")
         } catch { check(false, "stt-token 报了别的错：\(error.localizedDescription)") }
         await wait { !a.signedIn }
         check(!a.signedIn && AuthToken.read() == nil && a.needsSignIn && CloudGate.block == .signIn && !CloudTranscriber.available,
               "删掉令牌、回到登录、云端关掉")
-        // polish：没登录时根本不发
+        // polish: not sent at all when not signed in
         let seg = TranscriptOutput(language: "en", model: "x", prompt: nil, segments: [SpeechSegment(start: 0, end: 1, text: "hello there my friend")])
         let r = await TranscriptPolisher.apply(to: seg, screen: "", progress: { _ in })
         check(r.1 == nil && r.0.polishModel == nil, "没登录：不整理、不算出错")
-        // polish 带无效令牌：同样 401
+        // polish with an invalid token: 401 as well
         AuthToken.save(fakeToken())
         do { _ = try await Backend.polish(sentences: ["hi"], screen: "", languages: []); check(false, "无效令牌整理成功了") } catch let e as Backend.Failure {
             check(e.status == 401 && e.code == "sign_in_required", "polish：401 sign_in_required")
         } catch { check(false, "polish 报了别的错") }
         AuthToken.delete()
-        // 付款接口：没令牌 401
+        // Payment endpoint: 401 without a token
         await a.checkout("year")
         check(a.billingError == nil, "没登录点付款：交给登录处理，不显示付款出错")
-        // /me：无效令牌 → signed_out
+        // /me: invalid token → signed_out
         AuthToken.save(fakeToken())
         a.debugLoad(user: Account.User(id: "u_check", email: nil, name: nil, avatarURL: nil, provider: nil), plan: nil)
         let me = await a.fetchMe()
         check(!me && AuthToken.read() == nil && !a.signedIn, "/me：401 signed_out → 删掉令牌、要登录")
-        // 过期的 code
+        // Expired code
         await a.exchange(code: Account.randomURLSafe(32), verifier: Account.randomURLSafe(32))
         check(!a.signedIn && a.error == L.t("account.expired"), "过期 / 不存在的 code：提示“\(a.error ?? "")”")
         AuthToken.delete()
@@ -6188,9 +6174,9 @@ if args.count >= 2, args[1] == "--backend-check" {
     RunLoop.main.run()
 }
 
-// 调试：用这台 Mac 上已经登录的账户，对着真后台核对一遍（不删令牌、不付款、不填别人的推荐码）：
-// /me 的套餐、stt-token / polish 有没有被拦、结账 / 客户中心、填自己的码。要用 App 自己的身份跑（钥匙串里的令牌）：
-//   SAYHERE_BYPASS=<绕过密钥> "/path/Say Here Test.app/Contents/MacOS/SayHere" --account-check
+// Debug: check against the real backend with the account already signed in on this Mac (doesn't delete the token, doesn't pay, doesn't enter someone else's referral code):
+// the plan from /me, whether stt-token / polish are blocked, checkout / customer portal, entering your own code. Must run with the app's own identity (the token in the keychain):
+//   SAYHERE_BYPASS=<bypass secret> "/path/Say Here Test.app/Contents/MacOS/SayHere" --account-check
 if args.count >= 2, args[1] == "--account-check" {
     Task { @MainActor in
         let a = Account.shared
@@ -6212,13 +6198,13 @@ if args.count >= 2, args[1] == "--account-check" {
         print("云端开关：", "\(CloudGate.block)")
         for (name, call) in [("stt-token", {
             let t = try await Backend.sttToken()
-            print("转写令牌：", t.provider ?? "-", "max_seconds：", t.maxSeconds.map(String.init) ?? "nil")   // 这次连接最多能录多久
+            print("转写令牌：", t.provider ?? "-", "max_seconds：", t.maxSeconds.map(String.init) ?? "nil")   // How long this connection can record at most
         }), ("polish", { _ = try await Backend.polish(sentences: ["hi"], screen: "", languages: []) })] as [(String, () async throws -> Void)] {
             do { try await call(); print(name, "：200（放行）") }
             catch let e as Backend.Failure { print(name, "：", e.status, e.code ?? "-", e.blocksCloud ? "（拦下）" : "（放行后出错，不是登录 / 套餐问题）") }
             catch { print(name, "：", error.localizedDescription) }
         }
-        // 结账页的模式：地址里是 cs_test_（测试）还是 cs_live_（正式，会真扣钱）。不打印整个地址，也不打开它
+        // The checkout page's mode: whether the URL has cs_test_ (test) or cs_live_ (live, charges real money). Doesn't print the whole URL or open it
         func mode(_ u: URL?) -> String {
             guard let s = u?.absoluteString else { return "没打开" }
             return (u?.host ?? "-") + (s.contains("cs_test_") ? "（cs_test_，测试模式）" : s.contains("cs_live_") ? "（cs_live_，正式模式！）"
@@ -6236,7 +6222,7 @@ if args.count >= 2, args[1] == "--account-check" {
             print("填自己的码：", await a.claimReferral(own) ?? "成功？")
             UserDefaults.standard.removeObject(forKey: "referralClaimDone." + (a.user?.id ?? ""))
         }
-        // 用量上报（SAYHERE_CHECK_USAGE=1）：报一段 0 字的录制（不改账户的字数），再报一条缺 recording 的，看后台怎么回
+        // Usage reporting (SAYHERE_CHECK_USAGE=1): report a recording of 0 words (doesn't change the account's word count), then one missing recording, and see how the backend responds
         if ProcessInfo.processInfo.environment["SAYHERE_CHECK_USAGE"] == "1" {
             do {
                 let obj = try await Backend.request("api/usage", body: ["recording": "check-" + UUID().uuidString.lowercased(), "words": 0,
@@ -6249,7 +6235,7 @@ if args.count >= 2, args[1] == "--account-check" {
                 print("用量上报（缺 recording）：居然 ok")
             } catch let e as Backend.Failure { print("用量上报（缺 recording）：", e.status, e.code ?? "-") } catch { print("用量上报（缺 recording）：网络错误") }
         }
-        // 学生 / 教师认证（SAYHERE_CHECK_EDU=1）：只用不会真发信的地址（example.com 不是学校邮箱）和随便一个验证码，看后台怎么回、App 怎么说
+        // Student / teacher verification (SAYHERE_CHECK_EDU=1): only with an address that won't really get mail (example.com isn't a school email) and an arbitrary code, to see how the backend responds and what the app says
         if ProcessInfo.processInfo.environment["SAYHERE_CHECK_EDU"] == "1" {
             switch await a.eduSendCode(email: "probe@example.com", role: "student") {
             case .success: print("认证发码：成功？（不该发出去）")
@@ -6264,8 +6250,8 @@ if args.count >= 2, args[1] == "--account-check" {
     RunLoop.main.run()
 }
 
-// 自检：调试命令不碰命令行调试版自己的词表，也不留下东西。按顺序跑几个自检（子进程），前后比 vocabulary.debug.enc / .key
-// 有没有变；再看它们的一次性偏好域、临时词表删干净了没有
+// Self-check: debug commands don't touch the command-line debug build's own vocabulary and leave nothing behind. Runs a few self-checks in order (subprocesses) and compares vocabulary.debug.enc / .key
+// before and after; then checks that their throwaway defaults domains and temporary vocabularies were cleaned up
 //   SayHere --vocab-isolation-check
 if args.count >= 2, args[1] == "--vocab-isolation-check" {
     let fm = FileManager.default
@@ -6281,11 +6267,11 @@ if args.count >= 2, args[1] == "--vocab-isolation-check" {
             return "\(u.lastPathComponent): \(data.count) 字节 \(data.hashValue) \((a[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)"
         }
     }
-    // 这个进程自己：开头就换成了一次性的词表
+    // This process itself: switched to a throwaway vocabulary right at the start
     check(Vocabulary.store.file.path.hasPrefix(fm.temporaryDirectory.path) && !debugFiles.contains(Vocabulary.store.file),
           "调试命令用的是临时词表，不是 vocabulary.debug.enc")
     let before = fingerprint()
-    // 收拾临时文件夹：建它的进程还在的不删（哪怕很久没动过），不在了的删
+    // Cleaning up temp folders: don't delete those whose creating process is still running (even if untouched for a long time), delete those whose process is gone
     let deadPid: Int32 = {
         let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/true")
         try? p.run(); p.waitUntilExit(); return p.processIdentifier
@@ -6315,16 +6301,16 @@ if args.count >= 2, args[1] == "--vocab-isolation-check" {
         if p.isRunning { p.terminate(); check(false, "\(cmd) 超过 4 分钟，停掉了"); continue }
         check(p.terminationStatus == 0, "\(cmd) 跑完（退出码 \(p.terminationStatus)）")
     }
-    Thread.sleep(forTimeInterval: 3)   // 偏好服务写文件会晚几秒：等一等再看留下了什么
+    Thread.sleep(forTimeInterval: 3)   // The preferences service writes files a few seconds late: wait a bit before looking at what's left
     let after = fingerprint()
     check(before == after, "跑完自检，调试版的词表没变（\(after.joined(separator: "；"))）")
-    // 留下的东西：这几个子进程的偏好域、这段时间里建的临时词表文件夹
+    // What's left behind: these subprocesses' defaults domains, the temporary vocabulary folders created during this time
     let prefs = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences")
     let leftPrefs = ((try? fm.contentsOfDirectory(atPath: prefs.path)) ?? []).filter { name in
         VocabularyStore.selfTestPrefixes.contains { name.hasPrefix($0) } && pids.contains { name.contains(".\($0).") || name.hasSuffix(".\($0).plist") }
     }
     check(leftPrefs.isEmpty, "自检的偏好域都删了 \(leftPrefs)")
-    // 只看这几个子进程建的（按 owner.pid）：别的会话同时在跑的自检不算
+    // Only those created by these subprocesses (by owner.pid): self-checks running at the same time in other sessions don't count
     let tmp = fm.temporaryDirectory
     let leftDirs = ((try? fm.contentsOfDirectory(atPath: tmp.path)) ?? []).filter { name in
         VocabularyStore.scratchPrefixes.contains { name.hasPrefix($0) }
@@ -6335,21 +6321,21 @@ if args.count >= 2, args[1] == "--vocab-isolation-check" {
     exit(failed == 0 ? 0 : 1)
 }
 
-// 自检：“帮助改进”——要登录和令牌、按账号记同意（带文案版本）、一段录制归开始录制时的账号、换账号换编号、
-// 删除（用点的那一刻的账号和令牌、没删完接着删、5xx 再试、中途换账号就停、断网时这个编号不再传）、后台说编号删过了就换、
-// 再传用同一个 session、传到一半不要了就停下并让后台丢掉（丢不成的下次接着丢）、events.jsonl 只传列出来的操作、
-// 密码管理器按 bundle id 认、录音太大整段不传、临时文件清理、队列文件按 bundle id 分开。
-// 不联网（发给后台的请求、传文件、令牌、抽录音都换成桩），设置只在内存里、队列放在临时文件夹，不碰 App 自己的
+// Self-check: "Help improve Say Here": requires sign-in and a token, consent recorded per account (with the wording version), a recording belongs to the account at recording start, a new id on account change,
+// deletion (with the account and token at the moment of the click, continuing when not finished, retrying on 5xx, stopping on an account change midway, that id no longer uploads when offline), switching ids when the backend says it was deleted,
+// re-uploading with the same session, stopping when no longer wanted midway and having the backend discard it (if that fails, discard again next time), events.jsonl uploading only listed actions,
+// password managers recognized by bundle id, too-large audio not uploaded at all, temp file cleanup, queue files separated by bundle id.
+// No network (requests to the backend, uploads, tokens and audio extraction are all stubs), settings only in memory, the queue in a temp folder; doesn't touch the app's own
 //   SayHere --contrib-check
 if args.count >= 2, args[1] == "--contrib-check" {
     final class Stub: @unchecked Sendable {
         let lock = NSLock()
         var calls: [(path: String, body: [String: Any], token: String?)] = []
-        var answers: [String: [Result<[String: Any], Error>]] = [:]   // 每个接口按顺序回答；答完了回 {}
+        var answers: [String: [Result<[String: Any], Error>]] = [:]   // Each endpoint answers in order; when the answers run out, returns {}
         var puts: [(name: String, content: String)] = []
-        var onPut: (@Sendable (Int) async -> Void)?   // 第 n 个文件开始传时（从 0 数）
-        var onCall: (@Sendable (String, Int) -> Void)?   // 每个请求记下之后（接口，这个接口的第几次）
-        var token: String? = "tok-a"   // 钥匙串里的令牌（nil：读不出来）
+        var onPut: (@Sendable (Int) async -> Void)?   // When the n-th file starts uploading (counting from 0)
+        var onCall: (@Sendable (String, Int) -> Void)?   // After each request is recorded (endpoint, which call to this endpoint)
+        var token: String? = "tok-a"   // The token in the keychain (nil: can't be read)
         func answer(_ path: String, _ body: [String: Any], _ token: String?) throws -> [String: Any] {
             let (r, n, hook): (Result<[String: Any], Error>?, Int, (@Sendable (String, Int) -> Void)?) = lock.withLock {
                 calls.append((path, body, token))
@@ -6372,12 +6358,12 @@ if args.count >= 2, args[1] == "--contrib-check" {
         func check(_ ok: Bool, _ what: String) { total += 1; if !ok { fails += 1; print("✗", what) } }
         let fm = FileManager.default
         let tmp = fm.temporaryDirectory.appendingPathComponent("sayhere-contrib-check-\(UUID().uuidString)")
-        VocabularyStore.claimScratch(tmp)   // 记下进程号：别的会话收拾时不删
+        VocabularyStore.claimScratch(tmp)   // Record the pid: cleanups in other sessions don't delete it
         try? fm.createDirectory(at: tmp, withIntermediateDirectories: true)
-        let d: UserDefaults = MemoryDefaults()   // 只在内存里：不写偏好文件
+        let d: UserDefaults = MemoryDefaults()   // In memory only: no preferences file written
         let queueFile = tmp.appendingPathComponent("queue.json")
         Contribute.useForTesting(settings: d, queueFile: queueFile)
-        Contribute.tempDirOverride = tmp   // 临时副本放这里：数“有没有留下”时不数别的进程的
+        Contribute.tempDirOverride = tmp   // Temporary copies go here: when counting "anything left behind", other processes' aren't counted
         Contribute.featureOverride = true
         Contribute.accountRequiredOverride = true
         Contribute.deleteRetryDelay = 0.01
@@ -6396,13 +6382,13 @@ if args.count >= 2, args[1] == "--contrib-check" {
             return 200
         }
         func pause(_ s: Double = 0.3) async { try? await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000)) }
-        /// 等到 cond 成立（最多 limit 秒）：机器忙时（几个自检一起跑）固定等一会儿不够
+        /// Wait until cond holds (at most limit seconds): a fixed wait isn't enough when the machine is busy (several self-checks running together)
         func waitFor(_ limit: Double = 5, _ cond: () -> Bool) async {
             let end = Date().addingTimeInterval(limit)
             while !cond(), Date() < end { await pause(0.05) }
         }
         let past = Date().addingTimeInterval(-1000)
-        // 一段能传的录制（session.md、events.jsonl、诊断、元数据：4 个文件）
+        // An uploadable recording (session.md, events.jsonl, diagnostics, metadata: 4 files)
         func session(_ name: String, events: String = "{\"t\":0,\"kind\":\"click\",\"app\":\"Notes\",\"bundle\":\"com.apple.Notes\",\"shown\":true}\n") -> URL {
             let dir = tmp.appendingPathComponent(name)
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -6412,7 +6398,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
             try? "{}".write(to: dir.appendingPathComponent(".meta.json"), atomically: true, encoding: .utf8)
             return dir
         }
-        /// 录一段：开始时记下归谁，处理完排队
+        /// Record one: note who it belongs to at the start, queue it after processing
         func record(_ dir: URL) { Contribute.recordingStarted(dir: dir); Contribute.recorded(dir: dir, now: past) }
         let accept: [String: Any] = ["accept": true, "uploads": ["session.md", "events.jsonl", "diag.json", "meta.json", "audio.m4a",
                                                                  "1.jpg", "1.heic", "1-full.jpg", "1-full.heic", "1.txt"].map {
@@ -6424,7 +6410,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
             Contribute.useForTesting(settings: d, queueFile: queueFile)
         }
 
-        // 1. 要登录；同意按账号记、带文案版本；没登录时选的不记；以前的版本留下的清掉
+        // 1. Sign-in required; consent recorded per account with the wording version; choices made while signed out aren't recorded; leftovers from old versions are cleared
         check(!Contribute.signedIn && !Contribute.enabled && !Contribute.switchOn, "没登录：不传、开关关着")
         Contribute.choose(true)
         check(d.dictionary(forKey: "contributeConsent") == nil, "没登录时点了分享：不记（不能算到下一个登录的人头上）")
@@ -6445,7 +6431,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
         Contribute.choose(true)
         check(Contribute.choice == true && Contribute.enabled && Contribute.switchOn && Contribute.consentVersion == 5 && Contribute.noticeVersion == 4
               && Contribute.consentRecord?.version == 5 && Contribute.terms == "consent:5", "自己打开（引导那一行、账户页、设置里）：按这一版文案（5）记同意")
-        // 告知的版本 3：以前那一版（2）的告知记录不算，要再看一次这一句
+        // Notice version 3: notice records from the previous version (2) don't count, this sentence must be seen again
         var oldNotice = d.dictionary(forKey: "contributeNotice") ?? [:]
         oldNotice["user-v2-notice"] = ["version": 2, "at": 1_764_000_000.0, "kind": "row"]
         d.set(oldNotice, forKey: "contributeNotice")
@@ -6462,13 +6448,13 @@ if args.count >= 2, args[1] == "--contrib-check" {
         Contribute.featureOverride = true
         Contribute.accountChanged(to: "user-b")
         check(Contribute.choice == nil && !Contribute.enabled && !Contribute.switchOn, "换成没选过的账号：不传（A 的同意不算 B 的）")
-        Contribute.choose(true)   // B 也分享（后面的“换账号”用例要它开着）
+        Contribute.choose(true)   // B shares too (the "account change" cases below need it on)
         Contribute.accountChanged(to: nil)
         check(!Contribute.enabled && !Contribute.switchOn, "退出登录：不传")
         Contribute.accountChanged(to: "user-a")
         check(Contribute.enabled, "换回 A：A 自己的同意还在")
 
-        // 2. 换账号、退出登录：换编号，队列清掉
+        // 2. Account change, sign-out: new id, queue cleared
         let id0 = Contribute.contributorID
         record(a)
         check(queued().map(\.contributor) == [id0], "排队记下当时的编号")
@@ -6482,7 +6468,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
         check(Contribute.contributorID.range(of: #"^c_[0-9a-f]{32}$"#, options: .regularExpression) != nil, "编号格式 c_ + 32 位十六进制")
         Contribute.accountChanged(to: "user-a")
 
-        // 3. 一段录制归开始录制时的账号：处理期间换了人、点了删除、当时没开，都不排队
+        // 3. A recording belongs to the account at recording start: if someone else signed in during processing, delete was clicked, or it wasn't on at the time, nothing is queued
         Contribute.recordingStarted(dir: a)
         Contribute.accountChanged(to: "user-b")
         Contribute.recorded(dir: a, now: past)
@@ -6502,7 +6488,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
         check(queued().count == 1, "开始和处理完都一样：排队")
         Contribute.choose(false); Contribute.choose(true)
 
-        // 4. 令牌：钥匙串读不出来时还算登录着，但不传、不删；传的时候显式带上
+        // 4. Token: when the keychain can't be read it still counts as signed in, but nothing is uploaded or deleted; uploads carry it explicitly
         record(a)
         stub.reset(["api/contrib/start": [.success(accept)]])
         stub.lock.withLock { stub.token = nil }
@@ -6520,7 +6506,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
         check(meta0?["consent_version"] as? Int == Contribute.consentVersion && (meta0?["consented_at"] as? String)?.hasPrefix("20") == true,
               "结束时带上同意的是哪一版文案、什么时候")
 
-        // 5. 删除：用点的那一刻的令牌；没删完（done: false）用同一个编号接着删，删完换编号
+        // 5. Deletion: with the token at the moment of the click; if not finished (done: false), continue deleting with the same id; once done, switch ids
         let id3 = Contribute.contributorID
         record(a); record(b)
         stub.reset(["api/contrib/delete": [.success(["ok": true, "deleted": 200, "done": false]), .success(["ok": true, "deleted": 200, "done": false]),
@@ -6536,18 +6522,18 @@ if args.count >= 2, args[1] == "--contrib-check" {
         check(stub.tokens("api/contrib/delete") == ["tok-a", "tok-a", "tok-a"], "三次都带点的那一刻的令牌（半路钥匙串里换了也不重读）")
         stub.lock.withLock { stub.token = "tok-a" }
         check(Contribute.contributorID != id3 && queued().isEmpty && Contribute.deleting.isEmpty, "删完：换编号、这个编号排着的不传了")
-        // 后台没认出令牌：只删了这台 Mac 的编号，不能说全删了
+        // The backend didn't recognize the token: only this Mac's id was deleted, so we can't say everything was deleted
         stub.reset(["api/contrib/delete": [.success(["deleted": 1, "done": true, "account": false])]])
         let r1b = try? await Contribute.deleteShared()
         check(r1b == .done(deleted: 1, everywhere: false), "后台说没删到账号在别处的：不说“全删了”（\(String(describing: r1b))）")
-        // 502（后台查账号出错）：再试，不换编号地接着删
+        // 502 (backend error looking up the account): retry, continuing with the same id
         let id4 = Contribute.contributorID
         stub.reset(["api/contrib/delete": [.failure(Backend.Failure.http(502, #"{"error":"upstream"}"#)), .success(["deleted": 1, "done": true])]])
         let r2 = try? await Contribute.deleteShared()
         let del2 = stub.sent("api/contrib/delete")
         check(r2 == .done(deleted: 1, everywhere: true) && del2.count == 2 && del2.allSatisfy { $0["contributor"] as? String == id4 } && Contribute.deleting.isEmpty,
               "502：同一个编号再试，删完才换（\(del2.count) 次）")
-        // 第一次就断网：报错；这个编号记成“在删”、换新编号，它排着的拿掉、不传
+        // Offline on the first try: report an error; that id is marked "deleting", a new id is used, and its queued items are removed, not uploaded
         let id5 = Contribute.contributorID
         record(a)
         stub.reset(["api/contrib/delete": [.failure(URLError(.notConnectedToInternet))]])
@@ -6555,12 +6541,12 @@ if args.count >= 2, args[1] == "--contrib-check" {
         do { _ = try await Contribute.deleteShared() } catch { threw = true }
         check(threw && Contribute.deleting == [id5] && Contribute.contributorID != id5 && queued().isEmpty,
               "断网：报错，这个编号记成在删、换新编号、排着的不传了")
-        // 在删的编号：排着的（比如更早排进去的）不传
+        // An id being deleted: its queued items (e.g. queued earlier) aren't uploaded
         writeQueue([["dir": c.path, "at": 0, "contributor": id5, "account": "user-a", "terms": Contribute.terms ?? ""]])
         stub.reset(["api/contrib/start": [.success(accept)]])
         await Contribute.flush()
         check(stub.sent("api/contrib/start").isEmpty && queued().isEmpty, "在删的编号排着的：不传、拿掉")
-        // 换了账号：B 看不到 A 没删完的，B 点删除也不接着删 A 的
+        // Account changed: B doesn't see what A left unfinished, and B clicking delete doesn't continue deleting A's
         Contribute.accountChanged(to: "user-b")
         check(Contribute.deleting.isEmpty, "B 看不到 A 没删完的编号")
         let idB = Contribute.contributorID
@@ -6569,13 +6555,13 @@ if args.count >= 2, args[1] == "--contrib-check" {
         check(stub.sent("api/contrib/delete").compactMap { $0["contributor"] as? String } == [idB], "B 点删除：只删 B 的编号，不碰 A 没删完的")
         Contribute.accountChanged(to: "user-a")
         check(Contribute.deleting == [id5], "换回 A：A 没删完的还记着")
-        // 再点：接着删没删完的，再删现在的
+        // Click again: continue deleting what wasn't finished, then delete the current one
         let id6 = Contribute.contributorID
         stub.reset(["api/contrib/delete": [.success(["deleted": 2, "done": true]), .success(["deleted": 0, "done": true])]])
         let r3 = try? await Contribute.deleteShared()
         check(r3 == .done(deleted: 2, everywhere: true) && stub.sent("api/contrib/delete").compactMap { $0["contributor"] as? String } == [id5, id6]
               && Contribute.deleting.isEmpty, "再点：先接着删上次没删完的编号，再删现在的")
-        // 删到一半换了账号：停（不用 B 的令牌删），A 的编号记着
+        // Account changed midway through deleting: stop (don't delete with B's token), and A's id is kept
         let id7 = Contribute.contributorID
         stub.reset(["api/contrib/delete": [.success(["deleted": 5, "done": false]), .success(["deleted": 5, "done": true])]])
         stub.lock.withLock { stub.onCall = { path, n in if path == "api/contrib/delete", n == 0 { Contribute.accountChanged(to: "user-b") } } }
@@ -6584,24 +6570,24 @@ if args.count >= 2, args[1] == "--contrib-check" {
         check(Contribute.deleting.isEmpty, "B 那边没有在删的")
         Contribute.accountChanged(to: "user-a")
         check(Contribute.deleting == [id7], "A 的编号记着，A 下次点接着删")
-        // 5xx 一直出错：再试两次后报错，编号记着
+        // 5xx keeps failing: report an error after two retries, id kept
         stub.reset(["api/contrib/delete": Array(repeating: .failure(Backend.Failure.http(502, "{}")), count: 3)])
         threw = false
         do { _ = try await Contribute.deleteShared() } catch { threw = true }
         check(threw && stub.sent("api/contrib/delete").count == 3 && Contribute.deleting.first == id7, "5xx 一直出错：再试两次后报错，编号记着")
-        // 限流（429）：还没删完，编号记着；再点不会多出一个没用过的编号
+        // Rate limited (429): not finished, id kept; clicking again doesn't create an extra unused id
         stub.reset(["api/contrib/delete": [.failure(Backend.Failure.http(429, #"{"error":"rate_limited"}"#))]])
         let before429 = Contribute.deleting
         let r5 = try? await Contribute.deleteShared()
         check(r5 == .unfinished(deleted: 0) && Contribute.deleting == before429 && d.string(forKey: "contributorID") == nil,
               "429：还没删完，编号记着，不多建新编号（\(Contribute.deleting.count) 个）")
-        // 一直 done: false：最多 maxDeleteCalls 次，还没删完
+        // done: false every time: at most maxDeleteCalls calls, still not finished
         Contribute.maxDeleteCalls = 3
         stub.reset(["api/contrib/delete": Array(repeating: .success(["deleted": 1, "done": false]), count: 6)])
         let r6 = try? await Contribute.deleteShared()
         check(r6 == .unfinished(deleted: 3) && stub.sent("api/contrib/delete").count == 3, "一直没删完：最多 3 次（\(String(describing: r6))）")
         Contribute.maxDeleteCalls = 20
-        // 老后台不回 done：一次就算删完；没有编号可删时拿一个一次性的去删（账号在别处的照样删），不留下新编号
+        // Old backend doesn't return done: one call counts as finished; with no id to delete, delete with a throwaway one (an account's data elsewhere is still deleted), leaving no new id
         stub.reset()
         _ = try? await Contribute.deleteShared()
         check(Contribute.deleting.isEmpty, "老后台（没有 done）：删完")
@@ -6609,7 +6595,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
         let r7 = try? await Contribute.deleteShared()
         check(r7 == .done(deleted: 0, everywhere: true) && stub.sent("api/contrib/delete").count == 1 && d.string(forKey: "contributorID") == nil,
               "这台 Mac 上没有编号：拿一次性的编号去删，不留下新编号")
-        // 没登录：不删
+        // Not signed in: no deletion
         Contribute.accountChanged(to: nil)
         stub.reset()
         signedOutError = false
@@ -6617,7 +6603,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
         check(signedOutError && stub.sent("api/contrib/delete").isEmpty, "没登录：不删，说要登录")
         Contribute.accountChanged(to: "user-a")
 
-        // 6. 上传：后台不要（抽样、上限）、4xx 拿掉；断网留着（再传用同一个 session）；用排队时的编号
+        // 6. Upload: dropped when the backend doesn't want it (sampling, cap) or on 4xx; kept when offline (re-uploading uses the same session); uses the id from when it was queued
         let id8 = Contribute.contributorID
         record(a); record(b); record(c)
         stub.reset(["api/contrib/start": [.success(["accept": false, "reason": "sampled"]), .failure(URLError(.timedOut)),
@@ -6631,18 +6617,18 @@ if args.count >= 2, args[1] == "--contrib-check" {
         await Contribute.flush()
         check(firstSession != nil && stub.sent("api/contrib/start").first?["session"] as? String == firstSession && queued().isEmpty,
               "断网后再传：用同一个 session（后台接着收）")
-        // 后台说这个编号删过了（别的 Mac 上点了删除）：换编号，这个编号排着的都不传了
+        // The backend says this id was deleted (delete was clicked on another Mac): switch ids, and nothing queued under this id is uploaded
         record(a); record(c)
         stub.reset(["api/contrib/start": [.success(["accept": false, "reason": "deleted"])]])
         await Contribute.flush()
         check(stub.sent("api/contrib/start").count == 1 && queued().isEmpty && Contribute.contributorID != id8,
               "编号删过了：换编号，排着的不再问（问了 \(stub.sent("api/contrib/start").count) 次）")
-        // 排着的、已经开始过的（有 session）被拿掉：记进要丢掉的单子，让后台丢；断网没丢成的下次接着丢
+        // Queued items that had already started (have a session) are removed: added to the to-discard list so the backend discards them; ones that couldn't be discarded while offline are discarded next time
         record(a)
         stub.reset(["api/contrib/start": [.failure(URLError(.timedOut))]])
         await Contribute.flush()
         let started = queued().first?.session
-        // 断网的回答多备几个：机器忙时，前面几步排的“丢一遍”可能晚到、在这一遍之后又跑一遍
+        // Have a few extra offline answers ready: on a busy machine the "discard pass" queued by earlier steps may arrive late and run again after this one
         stub.reset(["api/contrib/finish": Array(repeating: .failure(URLError(.notConnectedToInternet)), count: 4)])
         Contribute.choose(false)
         await waitFor { !stub.sent("api/contrib/finish").isEmpty }
@@ -6654,7 +6640,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
         await Contribute.processAborts()
         check(Contribute.abortsForTesting.isEmpty && stub.sent("api/contrib/finish").count == 1, "下次接着丢，丢成了划掉")
         Contribute.choose(true)
-        // events.jsonl 只传列出来的操作：被筛掉的（shown: false）连同窗口标题、元素名、选中的字不传
+        // events.jsonl uploads only listed actions: filtered ones (shown: false) aren't uploaded, nor their window titles, element names or selected text
         let hidden = session("hidden", events: "{\"t\":0,\"kind\":\"click\",\"app\":\"Notes\",\"window\":\"Visible\",\"shown\":true}\n"
                              + "{\"t\":1,\"kind\":\"hover\",\"app\":\"Lark\",\"window\":\"SecretChat\",\"element\":\"按钮「SecretButton」\",\"selectedText\":\"SecretText\",\"shown\":false}\n")
         record(hidden)
@@ -6664,13 +6650,13 @@ if args.count >= 2, args[1] == "--contrib-check" {
         let local = (try? String(contentsOf: hidden.appendingPathComponent("events.jsonl"), encoding: .utf8)) ?? ""
         check(events.contains("Visible") && !events.contains("SecretChat") && !events.contains("SecretButton") && !events.contains("SecretText")
               && local.contains("SecretChat"), "events.jsonl：只传列出来的操作（窗口、元素、选中的字都不传），本机的照旧全留着")
-        // 传到一半退出登录：正在传的文件停下（不等它传完），过一会儿让后台丢掉
+        // Signing out midway through an upload: the file being uploaded stops (without waiting for it to finish), and the backend is asked to discard it a moment later
         record(a)
         stub.reset(["api/contrib/start": [.success(accept)]])
         stub.lock.withLock { stub.onPut = { n in
             guard n == 0 else { return }
             Contribute.accountChanged(to: nil)
-            try? await Task.sleep(nanoseconds: 3_000_000_000)   // 一个很慢的文件：退出登录时取消它
+            try? await Task.sleep(nanoseconds: 3_000_000_000)   // A very slow file: cancelled on sign-out
         } }
         var t0 = Date()
         await Contribute.flush()
@@ -6681,7 +6667,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
         check(tookSignOut < 2.5 && stub.putCount == 1 && abortedEarly == 0 && aborted.count == 1 && aborted.first?["abort"] as? Bool == true && queued().isEmpty,
               "传到一半退出登录：正在传的文件取消（\(String(format: "%.1f", tookSignOut)) 秒），等一会儿再让后台丢掉（马上发了 \(abortedEarly) 次，之后 \(aborted.count) 次）")
         Contribute.accountChanged(to: "user-a")
-        // 传到一半关掉：一样
+        // Turned off midway through an upload: the same
         record(a)
         stub.reset(["api/contrib/start": [.success(accept)]])
         stub.lock.withLock { stub.onPut = { n in
@@ -6696,7 +6682,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
         check(tookOff < 2.5 && stub.putCount == 1 && stub.sent("api/contrib/finish").first?["abort"] as? Bool == true && queued().isEmpty,
               "传到一半关掉：正在传的文件取消、后台丢掉（\(String(format: "%.1f", tookOff)) 秒）")
         Contribute.choose(true)
-        // 传到一半点删除：正在传的停下，不一段段丢（整个编号在删）
+        // Delete clicked midway through an upload: the upload in progress stops, and it isn't discarded recording by recording (the whole id is being deleted)
         record(a)
         stub.reset(["api/contrib/start": [.success(accept)], "api/contrib/delete": [.success(["deleted": 1, "done": true])]])
         stub.lock.withLock { stub.onPut = { n in
@@ -6712,7 +6698,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
         check(tookDelete < 2.5 && stub.putCount == 1 && abortsAfterDelete.count == 1 && abortsAfterDelete.first?["abort"] as? Bool == true
               && queued().isEmpty && stub.sent("api/contrib/delete").count == 1,
               "传到一半点删除：正在传的取消，过一会儿照样让后台丢掉那一段（删除之后才落地的文件没有记录）（\(String(format: "%.1f", tookDelete)) 秒）")
-        // 别的账号排的（账号对不上）、按旧文案排的：不传、拿掉
+        // Queued by another account (account doesn't match) or under old wording: not uploaded, removed
         let idNow = Contribute.contributorID
         writeQueue([["dir": a.path, "at": 0, "contributor": idNow, "account": "user-b", "terms": Contribute.terms ?? ""]])
         stub.reset(["api/contrib/start": [.success(accept)]])
@@ -6726,7 +6712,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
         await Contribute.flush()
         check(stub.sent("api/contrib/start").count == 1 && queued().isEmpty, "按旧文案排的：传之前拿掉，只传现在这一版的")
         Contribute.choose(false); Contribute.choose(true)
-        // 录音超过一个文件的上限：整段不传
+        // Audio over the per-file limit: the whole recording isn't uploaded
         let big = session("big")
         try? Data(count: 10).write(to: big.appendingPathComponent("rec.mp4"))
         let audio = tmp.appendingPathComponent("audio-big.m4a")
@@ -6737,22 +6723,22 @@ if args.count >= 2, args[1] == "--contrib-check" {
         await Contribute.flush()
         check(stub.sent("api/contrib/start").isEmpty && queued().isEmpty && !fm.fileExists(atPath: audio.path), "录音太大：整段不传，抽出来的录音删掉")
         Contribute.maxFileBytes = 30_000_000
-        // 核对过还要传之后、问后台之前，这一段被拿掉了（主线程上关掉了分享）：不再问后台
+        // After confirming it should still upload and before asking the backend, this recording was removed (sharing turned off on the main thread): don't ask the backend anymore
         let raced = session("raced")
         try? Data(count: 10).write(to: raced.appendingPathComponent("rec.mp4"))
-        Contribute.extractOverride = { _ in writeQueue([]); return nil }   // 抽录音的时候，队列里这一段没了
+        Contribute.extractOverride = { _ in writeQueue([]); return nil }   // While extracting the audio, this recording disappeared from the queue
         record(raced)
         stub.reset(["api/contrib/start": [.success(accept)]])
         await Contribute.flush()
         check(stub.sent("api/contrib/start").isEmpty && queued().isEmpty, "抽录音时这一段被拿掉：不问后台")
-        // 最后一次核对和问后台之间（中间没有 await，只能是主线程同时拿掉的）：noteSession 说不在了，就不问
+        // Between the last check and asking the backend (no await in between, so it can only have been removed on the main thread at the same time): if noteSession says it's gone, don't ask
         record(b)
         let noted = Contribute.noteSession(b.path, "s-note"), notedSession = queued().first?.session
         writeQueue([])
         check(noted && notedSession == "s-note" && !Contribute.noteSession(b.path, "s-note2"), "noteSession：在队列里才记下 session，不在了返回 false（upload 就不问后台）")
         Contribute.extractOverride = nil
-        // 发过 finish（回答丢在半路）的那一段，再传时录制被自动清理了（skipped）、后台说这一段不对（4xx）：自己拿掉，不让后台丢
-        // （丢了就把用户分享了的删了）；没发过 finish 的照旧丢
+        // A recording whose finish was sent (the answer lost on the way), when re-uploaded, was auto-cleaned (skipped) or the backend says it's invalid (4xx): remove it ourselves, don't have the backend discard it
+        // (discarding would delete what the user shared); ones whose finish was never sent are discarded as before
         let finTerms = Contribute.terms ?? "", finID = Contribute.contributorID, finWho = Contribute.account
         writeQueue([["dir": tmp.appendingPathComponent("gone-1").path, "at": 0, "contributor": finID, "account": finWho, "terms": finTerms,
                      "session": "s-fin-skip", "finishing": true],
@@ -6765,7 +6751,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
         let finAborts = Set(stub.sent("api/contrib/finish").filter { $0["abort"] as? Bool == true }.compactMap { $0["session"] as? String })
         check(queued().isEmpty && finAborts == ["s-plain-skip"] && !Contribute.abortsForTesting.contains { ($0["session"] as? String)?.hasPrefix("s-fin") == true },
               "发过 finish 的：自己拿掉时不丢；没发过的照旧丢（丢了 \(finAborts)）")
-        // 密码管理器：按 bundle id 认；以前的录制没有 bundle id，按各语言的 App 名
+        // Password managers: recognized by bundle id; old recordings have no bundle id, so by app name in each language
         func pm(_ events: String) -> Bool { Contribute.inExcludedApp(session("pm-\(UUID().uuidString.prefix(6))", events: events)) }
         check(pm("{\"app\":\"1Password\",\"bundle\":\"com.1password.1password\"}\n") && pm("{\"app\":\"Schlüsselbundverwaltung\"}\n")
               && pm("{\"app\":\"X\",\"bundle\":\"com.apple.keychainaccess\"}\n") && pm("{\"app\":\"キーチェーンアクセス\"}\n")
@@ -6776,8 +6762,8 @@ if args.count >= 2, args[1] == "--contrib-check" {
               && pm("{\"app\":\"Strongbox\",\"bundle\":\"com.markmcguill.strongbox.mac\"}\n")
               && pm("{\"app\":\"MacPass\",\"bundle\":\"com.hicknhacksoftware.MacPass\"}\n"),
               "密码管理器：系统设置、Safari 设置里的“密码”那一页（macOS 14 没有“密码” App），Strongbox、MacPass")
-        // 系统自己的写法：土耳其语、带不换行连字符的葡萄牙语、带方向符和不换行空格的阿拉伯语“钱包与 Apple Pay”；Safari 技术预览版；
-        // “钱包”只在系统设置里算
+        // The system's own spellings: Turkish, Portuguese with a non-breaking hyphen, Arabic "Wallet & Apple Pay" with direction marks and non-breaking spaces; Safari Technology Preview;
+        // "Wallet" only counts in System Settings
         check(pm("{\"app\":\"Sistem Ayarları\",\"bundle\":\"com.apple.systempreferences\",\"window\":\"Parolalar\"}\n")
               && pm("{\"app\":\"Definições\",\"bundle\":\"com.apple.systempreferences\",\"window\":\"Palavras\u{2011}passe\"}\n")
               && pm("{\"app\":\"x\",\"bundle\":\"com.apple.systempreferences\",\"window\":\"\u{200F}المحفظة و Apple\u{00A0}Pay\"}\n")
@@ -6785,7 +6771,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
               && pm("{\"app\":\"Safari Technology Preview\",\"bundle\":\"com.apple.SafariTechnologyPreview\",\"window\":\"Passwords\"}\n")
               && !pm("{\"app\":\"Safari\",\"bundle\":\"com.apple.Safari\",\"window\":\"Wallet & Apple Pay\"}\n"),
               "密码、钱包那一页：系统各语言的写法（不换行空格、连字符、方向符）、Safari 技术预览版都认得")
-        // 归属记录：处理完没走到 recorded() 的删掉；启动时删 1 天以前留下的，新的不动
+        // Ownership stamps: deleted when processing finished without reaching recorded(); at launch, those left over 1 day ago are deleted, new ones left alone
         let st = session("stamp-\(UUID().uuidString.prefix(6))")
         Contribute.recordingStarted(dir: st)
         let hadStamp = fm.fileExists(atPath: st.appendingPathComponent(Contribute.stampFile).path)
@@ -6799,7 +6785,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
               && fm.fileExists(atPath: stNew.appendingPathComponent(Contribute.stampFile).path),
               "归属记录：出错没走到 recorded() 的删掉，启动时删 1 天以前留下的，新的不动")
         Contribute.discardStamp(stNew)
-        // 临时文件：一小时以前的“帮助改进”临时文件（抽出来的录音）启动时清掉，刚写的不动
+        // Temp files: "Help improve Say Here" temp files (extracted audio) older than an hour are cleaned up at launch; just-written ones are left alone
         let oldTemp = fm.temporaryDirectory.appendingPathComponent("sayhere-contrib-selfcheck-\(UUID().uuidString).m4a")
         let newTemp = fm.temporaryDirectory.appendingPathComponent("sayhere-contrib-selfcheck-\(UUID().uuidString).m4a")
         try? Data(count: 10).write(to: oldTemp); try? Data(count: 10).write(to: newTemp)
@@ -6807,11 +6793,11 @@ if args.count >= 2, args[1] == "--contrib-check" {
         TranscriptOutput.removeLeftoverShareableCopies()
         check(!fm.fileExists(atPath: oldTemp.path) && fm.fileExists(atPath: newTemp.path), "临时文件：一小时以前的清掉，刚写的不动")
         try? fm.removeItem(at: newTemp)
-        // 队列文件按 bundle id 分开
+        // Queue files separated by bundle id
         check(Contribute.queueFileName(bundleID: "here.say.mac") == "contribute-queue.here.say.mac.json"
               && Contribute.queueFileName(bundleID: "here.say.mac.test") == "contribute-queue.here.say.mac.test.json"
               && Contribute.queueFileName(bundleID: nil) == "contribute-queue.debug.json", "队列文件按 bundle id 分开")
-        // 本机转写的录制不传（声音不离开这台 Mac）
+        // Recordings transcribed on device aren't uploaded (the audio doesn't leave this Mac)
         Contribute.recordingStarted(dir: a, local: true)
         let stamp = (try? Data(contentsOf: a.appendingPathComponent(Contribute.stampFile)))
             .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
@@ -6821,9 +6807,9 @@ if args.count >= 2, args[1] == "--contrib-check" {
         check(!fm.fileExists(atPath: a.appendingPathComponent(Contribute.stampFile).path) && queued().count == 1,
               "开始录制时的记录（里面有账号 ID）排完队就删掉")
         Contribute.choose(false); Contribute.choose(true)
-        // 默认开（允许的地区）：后台说 on，而且系统地区是美国。引导里、设置里那个开关一开始开着；
-        // 老用户（更新到这一版后第一次启动时登录着的账号，markExistingAccount）不用告知、直接按默认开传。
-        // 只记第一次：之后登录的账号都不算老用户
+        // On by default (allowed regions): the backend says on and the system region is the US. The switch in onboarding and in settings starts on;
+        // existing users (the account signed in at the first launch after updating to this version, markExistingAccount) aren't informed and upload on by default.
+        // Only the first time counts: accounts signed in later are never existing users
         d.removeObject(forKey: "contributeExistingChecked")
         d.removeObject(forKey: "contributeExisting")
         Contribute.markExistingAccount("user-us")
@@ -6848,7 +6834,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
         Contribute.serverDefaultChanged(nil)
         check(!Contribute.defaultOn && !Contribute.switchOn && !Contribute.enabled, "后台没给 contrib_default：开关关着、不传")
         Contribute.serverDefaultChanged("on")
-        // 老用户手上留着测试版里看过的旧一版告知：上传时不带告知的字段（不能说他看过这一版），basis 照样 default_on
+        // An existing user still holding the old notice version seen in a test build: uploads don't carry the notice fields (we can't say they saw this version), basis still default_on
         var staleNotice = d.dictionary(forKey: "contributeNotice") ?? [:]
         staleNotice["user-us"] = ["version": Contribute.noticeVersion - 1, "at": 1_764_000_000.0, "kind": "row"]
         d.set(staleNotice, forKey: "contributeNotice")
@@ -6858,7 +6844,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
         let metaOld0 = stub.sent("api/contrib/finish").first?["meta"] as? [String: Any]
         check(metaOld0?["basis"] as? String == "default_on" && metaOld0?["notice_version"] == nil && metaOld0?["notice_at"] == nil
               && metaOld0?["notice_source"] == nil, "老用户、只有旧一版的告知：meta 不带告知字段（\(metaOld0 ?? [:])）")
-        // 向导登录那一步底下那一行开着出现（Contribute.rowShown）：马上记下告知过，时间是出现的时候；之后点“继续”还是直接关窗口都算
+        // The row below the sign-in step of the setup assistant appears switched on (Contribute.rowShown): record right away that the user was informed, at the time it appeared; clicking "Continue" or just closing the window afterwards both count
         Contribute.accountChanged(to: "user-us-row")
         Contribute.serverDefaultChanged("on")
         check(!Contribute.isExistingAccount && Contribute.needsNotice && !Contribute.enabled && Contribute.switchOn,
@@ -6879,7 +6865,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
               && (metaOn?["notice_at"] as? String)?.hasPrefix("20") == true && metaOn?["notice_source"] as? String == "row"
               && metaOn?["consent_version"] == nil,
               "默认开的上传：带 basis default_on 和告知的版本、时间、在哪儿看到的，不带同意记录（\(metaOn ?? [:])）")
-        // 走完向导以后才登录的（只为登录打开的窗口）看到那一行、没点继续就关了：照样记下告知，上传带告知时间（审查）
+        // Signing in only after finishing setup (a window opened just to sign in), seeing the row and closing without clicking Continue: still recorded as informed, uploads carry the notice time (review)
         Contribute.accountChanged(to: "user-us-signin-only")
         Contribute.serverDefaultChanged("on")
         Contribute.rowShown()
@@ -6890,13 +6876,13 @@ if args.count >= 2, args[1] == "--contrib-check" {
         let metaOld = stub.sent("api/contrib/finish").first?["meta"] as? [String: Any]
         check(metaOld?["basis"] as? String == "default_on" && (metaOld?["notice_at"] as? String)?.hasPrefix("20") == true
               && metaOld?["notice_source"] as? String == "row", "这样的老用户的上传：带告知时间（\(metaOld ?? [:])）")
-        // 换了账号：上一个账号看到的不算这个账号的，这个账号看到时再记
+        // Account changed: what the previous account saw doesn't count for this one; recorded when this account sees it
         Contribute.accountChanged(to: "user-us-switched")
         Contribute.serverDefaultChanged("on")
         check(Contribute.notice == nil, "换成另一个账号：没有告知记录（上一个账号的不算）")
         Contribute.rowShown()
         check(Contribute.notice?.kind == "row", "换了账号后那一行再出现：按这个账号记")
-        // 开着出现之后、离开这一步之前：系统地区换出名单、后台改成先问：开关变成关着、不传；告知记录留着（看到过），都变回来就照常
+        // After it appeared switched on and before leaving the step: the system region moves off the list and the backend switches to asking first: the switch turns off, nothing uploads; the notice record stays (it was seen); back to normal once both revert
         Contribute.regionOverride = "DE"
         check(!Contribute.switchOn && !Contribute.enabled, "看到之后系统地区换出名单：关着、不传")
         Contribute.regionOverride = "US"
@@ -6904,18 +6890,18 @@ if args.count >= 2, args[1] == "--contrib-check" {
         check(!Contribute.switchOn && !Contribute.enabled, "看到之后后台改成先问：关着、不传")
         Contribute.serverDefaultChanged("on")
         check(Contribute.switchOn && Contribute.enabled && Contribute.notice?.kind == "row", "都变回来：照常按默认开传（用的还是那次告知）")
-        // 开着出现、自己关掉：不传
+        // Appeared switched on, then turned off by the user: nothing uploads
         Contribute.accountChanged(to: "user-us-row-off")
         Contribute.serverDefaultChanged("on")
         Contribute.rowShown()
         Contribute.choose(false, source: "row")
         check(Contribute.choice == false && !Contribute.enabled && !Contribute.switchOn && !Contribute.needsNotice, "引导里把那一行关掉：不传")
-        // 那一行出现时是关着的（不是默认开）：什么都不记
+        // The row was off when it appeared (not on by default): nothing is recorded
         Contribute.accountChanged(to: "user-ask-row")
         Contribute.serverDefaultChanged("ask")
         Contribute.rowShown()
         check(Contribute.notice == nil && Contribute.choice == nil && !Contribute.enabled, "关着的那一行出现：什么都不记，不传")
-        // 去掉“帮助改进”那一步之后存的步骤编号（V6；--plan-test 里也有，那个要模拟后台）
+        // Step numbers saved after the "Help improve Say Here" step was removed (V6; also in --plan-test, which needs the mock backend)
         let (v6, v6Names) = await MainActor.run {
             ([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(OnboardingModel.migrateV6),
              [6, 7, 9].map { OnboardingModel.Step(rawValue: $0).map { "\($0)" } ?? "-" })
@@ -6932,7 +6918,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
         Contribute.choose(true, source: "settings")
         check(Contribute.terms == "consent:\(Contribute.consentVersion)" && Contribute.consentRecord?.source == "settings",
               "关掉再在设置里打开：按同意记，记下是在设置里（看到的是设置里那段长说明）")
-        // 新的账号：那一行出现时还不是默认开，后来才变成默认开：首页出那一行，看到之前不传
+        // A new account: not on by default when the row appeared, on by default only later: Home shows the row, and nothing uploads before it's seen
         Contribute.accountChanged(to: "user-us-new2")
         Contribute.serverDefaultChanged("ask")
         Contribute.rowShown()
@@ -6941,21 +6927,21 @@ if args.count >= 2, args[1] == "--contrib-check" {
               "后来才变成默认开的账号：首页出那一行，看到之前不传")
         Contribute.noticeShown(kind: "new")
         check(Contribute.enabled && !Contribute.needsNotice, "看到首页那一行就开始传")
-        // 一行开关：不要求告知时，默认开的新账号直接传
+        // One-row switch: when no notice is required, new accounts that are on by default upload right away
         Contribute.accountChanged(to: "user-us-nonotice")
         Contribute.serverDefaultChanged("on")
         Contribute.noticeRequired = false
         check(Contribute.enabled && !Contribute.needsNotice, "不要求告知（一行开关）：默认开的新账号直接传")
         Contribute.noticeRequired = true
         check(!Contribute.enabled && Contribute.needsNotice, "要求告知（现在）：新账号没告知过不传")
-        // 后台说这里不能默认开（reason consent）：这个账号改成先问，这一段不传、不重试
+        // The backend says it can't be on by default here (reason consent): this account switches to asking first; this recording isn't uploaded and isn't retried
         Contribute.noticeShown(kind: "row")
         record(a)
         stub.reset(["api/contrib/start": [.success(["accept": false, "reason": "consent"])]])
         await Contribute.flush()
         check(stub.sent("api/contrib/start").count == 1 && stub.sent("api/contrib/start").first?["consent_version"] == nil && queued().isEmpty
               && !Contribute.defaultOn && !Contribute.switchOn, "后台说要先问：这一段不传，账号改成先问（开关显示成关着）")
-        // 自己打开的：start 带上同意的文案版本；finish 的 meta 带上在哪儿打开的（引导那一行 / 设置）
+        // Turned on by the user: start carries the consented wording version; finish's meta carries where it was turned on (the onboarding row / settings)
         Contribute.choose(true, source: "row")
         record(a)
         stub.reset(["api/contrib/start": [.success(accept)]])
@@ -6964,7 +6950,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
         check(stub.sent("api/contrib/start").first?["consent_version"] as? Int == Contribute.consentVersion
               && metaRow?["basis"] as? String == "consent" && metaRow?["consent_source"] as? String == "row" && metaRow?["notice_source"] == nil,
               "引导那一行里自己打开的：start 带同意的文案版本，meta 带 consent_source row（\(metaRow ?? [:])）")
-        // 以前在同意窗口里同意的（版本 2）：start 带的是当时的版本
+        // Consented earlier in the consent window (version 2): start carries the version from then
         var v2 = d.dictionary(forKey: "contributeConsent") ?? [:]
         v2["user-us-nonotice"] = ["share": true, "version": 2, "at": 1_764_000_000.0]
         d.set(v2, forKey: "contributeConsent")
@@ -6974,7 +6960,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
         check(stub.sent("api/contrib/start").first?["consent_version"] as? Int == 2, "版本 2 的同意：start 带 2")
         Contribute.regionOverride = nil
         Contribute.accountChanged(to: "user-a")
-        // 401（令牌不认了）：留着，等重新登录；403（别的账号的）：拿掉，不丢（丢就把别人的删了）
+        // 401 (token no longer accepted): kept until signing in again; 403 (another account's): removed, not discarded (discarding would delete someone else's)
         record(a)
         stub.reset(["api/contrib/start": [.failure(Backend.Failure.http(401, #"{"error":"sign_in_required"}"#))]])
         await Contribute.flush()
@@ -6983,7 +6969,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
         await Contribute.flush()
         await pause(0.4)
         check(queued().isEmpty && stub.sent("api/contrib/finish").isEmpty && Contribute.abortsForTesting.isEmpty, "start 403：拿掉，不让后台丢")
-        // 以前传过一次（有 session），这次没开始传（比如这段里用过密码管理器了）：后台那一部分丢掉
+        // Uploaded once before (has a session), but didn't start this time (e.g. a password manager was used in this recording): the backend's part is discarded
         let pmDir = session("pm-later")
         record(pmDir)
         stub.reset(["api/contrib/start": [.failure(URLError(.timedOut))]])
@@ -6995,7 +6981,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
         await pause(0.4)
         check(triedSession != nil && stub.sent("api/contrib/start").isEmpty && stub.sent("api/contrib/finish").first?["session"] as? String == triedSession
               && stub.sent("api/contrib/finish").first?["abort"] as? Bool == true, "以前传过一次、这次不传了：后台那一部分丢掉")
-        // 删除时 5xx 再试之前换了账号：不用旧令牌再试
+        // Account changed before retrying a 5xx during deletion: don't retry with the old token
         stub.reset(["api/contrib/delete": [.failure(Backend.Failure.http(502, "{}")), .success(["done": true])]])
         Contribute.deleteRetryDelay = 0.3
         let retryTask = Task { try? await Contribute.deleteShared() }
@@ -7005,16 +6991,16 @@ if args.count >= 2, args[1] == "--contrib-check" {
         check(rRetry == .unfinished(deleted: 0) && stub.sent("api/contrib/delete").count == 1, "删除时 5xx、等着再试时换了账号：不用旧令牌再试")
         Contribute.deleteRetryDelay = 0.01
         Contribute.accountChanged(to: "user-a")
-        // “要丢掉”的单子：一边在丢、一边又加进来，加进来的不会被覆盖掉
+        // The to-discard list: items added while others are being discarded aren't overwritten
         record(a); record(b)
         stub.reset(["api/contrib/start": [.failure(URLError(.timedOut)), .failure(URLError(.timedOut))]])
         await Contribute.flush()
         stub.reset()
         Contribute.call = { path, body, token in
-            if path == "api/contrib/finish" { Thread.sleep(forTimeInterval: 0.2) }   // 丢得慢一点：让“加”和“改”撞在一起
+            if path == "api/contrib/finish" { Thread.sleep(forTimeInterval: 0.2) }   // Discard a bit slowly: make "add" and "modify" collide
             return try stub.answer(path, body, token)
         }
-        let firstAbort = Task { Contribute.choose(false) }   // 两段都开始过：都记进单子，开始丢
+        let firstAbort = Task { Contribute.choose(false) }   // Both recordings had started: both go on the list and discarding starts
         _ = await firstAbort.value
         await pause(0.25)
         Contribute.choose(true)
@@ -7022,14 +7008,14 @@ if args.count >= 2, args[1] == "--contrib-check" {
         stub.reset(["api/contrib/start": [.failure(URLError(.timedOut))]])
         await Contribute.flush()
         let cSession = queued().first?.session
-        Contribute.choose(false)   // 第三段：在前两段还在丢的时候加进来
+        Contribute.choose(false)   // The third: added while the first two are still being discarded
         await pause(1.2)
         Contribute.call = { try stub.answer($0, $1, $2) }
         let abortedSessions = Set(stub.sent("api/contrib/finish").compactMap { $0["session"] as? String })
         check(cSession != nil && abortedSessions.contains(cSession!) && abortedSessions.count == 3 && Contribute.abortsForTesting.isEmpty,
               "一边丢一边加：三段都丢了，单子清空（丢了 \(abortedSessions.count) 段，单子上还有 \(Contribute.abortsForTesting.count) 段）")
         Contribute.choose(true)
-        // 截图：传重新编码的副本（HEIC 0.5，编不了 HEIC 时 JPEG 0.6），本机的原图不动；meta 里记下怎么编码的
+        // Screenshots: upload re-encoded copies (HEIC 0.5, JPEG 0.6 when HEIC can't be encoded), leaving the local originals alone; meta records how they were encoded
         let shots = session("shots")
         func writeShot(_ name: String, _ w: Int, _ h: Int, in dir: URL? = nil) {
             let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
@@ -7054,7 +7040,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
               && !sentNames.contains("1.jpg") && sentTypes.contains("image/heic") && shotMeta == "heic-0.5"
               && origBefore != nil && (try? Data(contentsOf: shots.appendingPathComponent("1-full.jpg"))) == origBefore && copiesLeft().isEmpty,
               "截图传 HEIC 0.5 的副本，meta 记 heic-0.5，原图一个字节都不变，临时副本删掉（\(sentNames)，\(shotMeta ?? "nil")，留下 \(copiesLeft())）")
-        // 副本带上原图的 DPI（Retina 144）
+        // Copies keep the original's DPI (Retina 144)
         let hiDPI = tmp.appendingPathComponent("dpi144.jpg")
         if let dest = CGImageDestinationCreateWithURL(hiDPI as CFURL, "public.jpeg" as CFString, 1, nil) {
             let ctx = CGContext(data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
@@ -7066,7 +7052,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
         check(Contribute.dpi(hiDPI) == 144 && dpiCopies.count == 2 && dpiCopies.allSatisfy { Contribute.dpi($0.url) == 144 },
               "副本带上原图的 DPI（\(dpiCopies.map { "\($0.ext) \(Contribute.dpi($0.url) ?? 0)" })）")
         for c in dpiCopies { try? fm.removeItem(at: c.url) }
-        // 一张图坏了：传原图，meta 按真传了的记（heic-0.5,original）
+        // One broken image: upload the original, meta records what was actually uploaded (heic-0.5,original)
         try? Data("not a jpeg".utf8).write(to: shots.appendingPathComponent("2.jpg"))
         record(shots)
         stub.reset(["api/contrib/start": [.success(accept)]])
@@ -7075,7 +7061,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
         check(brokenNames.contains("2.jpg") && brokenNames.contains("1.heic")
               && (stub.sent("api/contrib/finish").first?["meta"] as? [String: Any])?["screenshot_encoding"] as? String == "heic-0.5,original",
               "坏图传原图，meta 记 heic-0.5,original（\(brokenNames)）")
-        // 录制、整理中：不编截图、不开始传，排着的留着；空闲了过一会儿自己再传
+        // While recording or cleaning up: don't encode screenshots or start uploading, keep the queue; once idle, upload again by itself a bit later
         Contribute.busyRetry = 0.3
         nonisolated(unsafe) var busyNow = true
         Contribute.busyOverride = { busyNow }
@@ -7085,12 +7071,12 @@ if args.count >= 2, args[1] == "--contrib-check" {
         let heldWhileBusy = stub.sent("api/contrib/start").isEmpty && queued().count == 1 && copiesLeft().isEmpty
         busyNow = false
         await waitFor { stub.sent("api/contrib/finish").count == 1 && queued().isEmpty }
-        Contribute.busyRetry = 1000   // 马上改回来：别让一次晚到的重试吃掉后面几项准备好的回答
+        Contribute.busyRetry = 1000   // Change it back right away: don't let a late retry eat the answers prepared for the next items
         check(heldWhileBusy && stub.sent("api/contrib/start").count == 1 && queued().isEmpty,
               "录制中不传、留着；空闲了自己再传（\(stub.sent("api/contrib/start").count) 次，还排着 \(queued().count) 段）")
-        // 编到一半开始录制：停下（还没开始传），副本删掉，留着；之后照常传
+        // Recording starts midway through encoding: stop (upload not started yet), delete the copies, keep the item; upload as usual afterwards
         nonisolated(unsafe) var asked = 0
-        Contribute.busyOverride = { asked += 1; return asked >= 3 }   // 第 1 次是开始传之前，第 2 次是第一张图之前，第 3 次（第二张图之前）开始录了
+        Contribute.busyOverride = { asked += 1; return asked >= 3 }   // The 1st time is before the upload starts, the 2nd before the first image, and by the 3rd (before the second image) recording has started
         Contribute.busyRetry = 1000
         record(shots)
         stub.reset(["api/contrib/start": [.success(accept)]])
@@ -7103,7 +7089,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
               "编截图时开始录制：停下、副本删掉、留着（还没问过后台，不记 session），之后照常传（问了 \(asked) 次）")
         Contribute.busyRetry = 60
         try? fm.removeItem(at: shots.appendingPathComponent("2.jpg"))
-        // 编不了 HEIC：JPEG 0.6
+        // HEIC can't be encoded: JPEG 0.6
         Contribute.heicOverride = false
         record(shots)
         stub.reset(["api/contrib/start": [.success(accept)]])
@@ -7113,7 +7099,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
               && (stub.sent("api/contrib/finish").first?["meta"] as? [String: Any])?["screenshot_encoding"] as? String == "jpeg-0.6",
               "编不了 HEIC：传 JPEG 0.6 的副本")
         Contribute.heicOverride = nil
-        // 后台还不认得 .heic（bad_files）：换成 JPEG 0.6 再试一次
+        // The backend doesn't know .heic yet (bad_files): retry once as JPEG 0.6
         record(shots)
         stub.reset(["api/contrib/start": [.failure(Backend.Failure.http(400, #"{"error":"bad_files"}"#)), .success(accept)]])
         await Contribute.flush()
@@ -7122,7 +7108,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
               && (stub.sent("api/contrib/finish").first?["meta"] as? [String: Any])?["screenshot_encoding"] as? String == "jpeg-0.6"
               && Contribute.heicRejected,
               "后台不收 .heic：换成 JPEG 再试（\(retryNames)）")
-        // 这次运行里之后的：直接编 JPEG，不先编 HEIC 再被拒
+        // Later in this run: encode JPEG directly instead of HEIC first and getting rejected
         record(shots)
         stub.reset(["api/contrib/start": [.success(accept)]])
         await Contribute.flush()
@@ -7130,7 +7116,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
         check(stub.sent("api/contrib/start").count == 1 && afterReject.contains("1.jpg") && !afterReject.contains("1.heic"),
               "后台拒过 .heic：之后直接传 JPEG（\(afterReject)）")
         Contribute.heicRejected = false
-        // .heic 和新加的文件都不收（换 JPEG、去掉新文件才收）：也记下不收 .heic，之后不用每段问三次
+        // Neither .heic nor the newly added files are accepted (only after switching to JPEG and dropping the new files): also note that .heic isn't accepted, so later recordings don't need three tries each
         record(shots)
         try? "{}".write(to: shots.appendingPathComponent(".screen-filter.json"), atomically: true, encoding: .utf8)
         stub.reset(["api/contrib/start": [.failure(Backend.Failure.http(400, #"{"error":"bad_files"}"#)),
@@ -7139,7 +7125,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
         check(stub.sent("api/contrib/start").count == 3 && Contribute.heicRejected, "两样都不收：也记下不收 .heic（问了 \(stub.sent("api/contrib/start").count) 次）")
         try? fm.removeItem(at: shots.appendingPathComponent(".screen-filter.json"))
         Contribute.heicRejected = false
-        // 换 JPEG 重试时混着坏图：坏图仍记 original（不因为重试改标签），换过的记 jpeg-0.6，不留 .heic
+        // A broken image mixed in when retrying as JPEG: the broken one is still recorded as original (the label doesn't change because of the retry), converted ones as jpeg-0.6, no .heic left behind
         try? Data("not a jpeg".utf8).write(to: shots.appendingPathComponent("2.jpg"))
         record(shots)
         stub.reset(["api/contrib/start": [.failure(Backend.Failure.http(400, #"{"error":"bad_files"}"#)), .success(accept)]])
@@ -7151,7 +7137,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
               "换 JPEG 重试：坏图仍记 original，换过的记 jpeg-0.6（\(mixedNames)）")
         Contribute.heicRejected = false
         try? fm.removeItem(at: shots.appendingPathComponent("2.jpg"))
-        // 时间线里的 "removed":"field" 是从 corrections.json 推出来的：它这次真的传了才带（后台不认得去掉了、截图多挤出了 60 个：不带）
+        // "removed":"field" in the timeline is inferred from corrections.json: included only when that file was really uploaded this time (dropped as unknown to the backend, or squeezed out by 60 more screenshots: not included)
         do {
             let fieldDir = session("field", events: #"{"id":3,"kind":"click","shown":true,"t":5.1,"x":1,"y":1}"# + "\n")
             CorrectionRecord.write(["version": 1, "confirmed": true, "before": "这里改一下\n\n> 点击 (00:05, Safari)\n\n发给 Agent",
@@ -7179,8 +7165,8 @@ if args.count >= 2, args[1] == "--contrib-check" {
                   "截图多、corrections.json 被挤出 60 个：时间线里也不带 field（传了 \(startNames().count) 个）")
             Contribute.heicRejected = false
         }
-        // 发过 finish（回答丢在半路）的那一段被丢掉：它的“要丢掉”不过期（后台可能已经收完了，清理任务不会删）；
-        // 没发过 finish 的 3 天后不要了
+        // A recording whose finish was sent (answer lost on the way) gets discarded: its "to discard" never expires (the backend may already have it all, and the cleanup job won't delete it);
+        // ones whose finish was never sent are dropped after 3 days
         Contribute.call = { _, _, _ in throw URLError(.notConnectedToInternet) }
         let fourDays = Date().timeIntervalSince1970 - 4 * 86_400
         d.set([["contributor": "c-old", "session": "s-old", "after": fourDays],
@@ -7188,7 +7174,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
         writeQueue([["dir": a.path, "at": 0, "contributor": "c-fin", "account": "x", "terms": Contribute.terms ?? "", "session": "s-fin", "finishing": true]])
         Contribute.choose(false)
         await waitFor { Contribute.abortsForTesting.contains { $0["session"] as? String == "s-fin" } }
-        await pause(0.2)   // 丢的那一遍（会失败）跑完
+        await pause(0.2)   // The discard pass (which will fail) has finished
         let keptAborts = Contribute.abortsForTesting
         check(Set(keptAborts.compactMap { $0["session"] as? String }) == ["s-keep", "s-fin"]
               && keptAborts.first { $0["session"] as? String == "s-fin" }?["keep"] as? Bool == true,
@@ -7196,7 +7182,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
         d.removeObject(forKey: "contributeAborts")
         Contribute.call = { try stub.answer($0, $1, $2) }
         Contribute.choose(true)
-        // 发 finish 之前在队列里记下 finishing
+        // Mark finishing in the queue before sending finish
         nonisolated(unsafe) var finishingSeen = false
         Contribute.call = { path, body, token in
             if path == "api/contrib/finish" { finishingSeen = (try? Data(contentsOf: queueFile)).flatMap { String(data: $0, encoding: .utf8) }?.contains("finishing") == true }
@@ -7207,7 +7193,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
         await Contribute.flush()
         check(finishingSeen && queued().isEmpty, "发 finish 之前，队列里这一段记着 finishing")
         Contribute.call = { try stub.answer($0, $1, $2) }
-        // 排满了（50 段）：最早的拿掉，开始传过的让后台丢掉
+        // Queue full (50 recordings): the oldest is removed, and if it had started uploading the backend is asked to discard it
         let capEntries: [[String: Any]] = (0..<50).map { i in
             var e: [String: Any] = ["dir": "/nonexistent/cap-\(i)", "at": Date().timeIntervalSince1970 + 9_999, "contributor": Contribute.contributorID,
                                     "account": "x", "terms": Contribute.terms ?? ""]
@@ -7222,11 +7208,11 @@ if args.count >= 2, args[1] == "--contrib-check" {
               && queued().count == 50 && !queued().contains { $0.dir == "/nonexistent/cap-0" } && queued().contains { $0.dir == a.path },
               "排满了：最早的拿掉，开始传过的让后台丢掉（还排着 \(queued().count) 段）")
         writeQueue([])
-        // 选了不分享：队列清掉、不再问
+        // Chose not to share: queue cleared, no more asking
         record(a)
         Contribute.choose(false)
         check(queued().isEmpty && Contribute.choice == false && !Contribute.switchOn, "选了不分享：关着、队列清掉")
-        // 首页“准备好了”卡片（带“帮助改进”新用户那一行）：说成 3 段或者过 3 天自己收起
+        // The "You're all set" card on Home (with the "Help improve Say Here" row for new users): goes away by itself after 3 recordings or 3 days
         let now = Date()
         func use(_ ago: Double, _ words: Int = 12) -> UsageEntry {
             UsageEntry(key: "k\(ago)", date: now.addingTimeInterval(-ago), words: words, typingSeconds: 10, duration: 3, shots: 0, points: 0)
@@ -7247,7 +7233,7 @@ if args.count >= 2, args[1] == "--contrib-check" {
     RunLoop.main.run()
 }
 
-// 调试：录屏里的声音原样拷出来（“帮助改进”上传的 audio.m4a）：大小、时长、码率、编码
+// Debug: copy the audio out of the screen recording as is (the audio.m4a "Help improve Say Here" uploads): size, duration, bitrate, codec
 //   SayHere --contrib-audio-check <rec.mp4>
 if args.count >= 3, args[1] == "--contrib-audio-check" {
     Task {
@@ -7271,8 +7257,8 @@ if args.count >= 3, args[1] == "--contrib-audio-check" {
     RunLoop.main.run()
 }
 
-// 调试：“帮助改进”上传一段录制（对着本地的模拟后台；不管开关和 3 分钟延迟）
-//   SAYHERE_API=http://127.0.0.1:8787 SayHere --contrib-test <会话目录>
+// Debug: "Help improve Say Here" uploads one recording (against the local mock backend; ignores the switch and the 3-minute delay)
+//   SAYHERE_API=http://127.0.0.1:8787 SayHere --contrib-test <session dir>
 if args.count >= 3, args[1] == "--contrib-test" {
     Task {
         do {
@@ -7287,8 +7273,8 @@ if args.count >= 3, args[1] == "--contrib-test" {
     RunLoop.main.run()
 }
 
-// 调试：把主窗口某一页按指定的窗口大小画成图片（查布局：内容溢出、被裁掉）
-//   SayHere --main-preview <页面，如 general / home> <输出.png> [宽 高] [dark]
+// Debug: render one page of the main window at a given window size as an image (to check layout: overflowing or clipped content)
+//   SayHere --main-preview <page, e.g. general / home> <output.png> [width height] [dark]
 if args.count >= 4, args[1] == "--main-preview" {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
@@ -7298,8 +7284,8 @@ if args.count >= 4, args[1] == "--main-preview" {
         nav.page = MainPage(rawValue: args[2]) ?? .general
         let w = args.count >= 6 ? Double(args[4]) ?? 1198 : 1198
         let h = args.count >= 6 ? Double(args[5]) ?? 793 : 793
-        // SAYHERE_PREVIEW_1X=1：按 1 倍像素画（查普通外接屏上的清晰度）。无边框窗口放在 1 倍屏左边缘外，只露 2pt；
-        // 有标题栏的窗口会被系统挪回屏幕里，所以用无边框
+        // SAYHERE_PREVIEW_1X=1: render at 1x pixels (to check sharpness on regular external displays). The borderless window sits off the left edge of the 1x screen, showing only 2pt;
+        // windows with a title bar get moved back onto the screen by the system, hence borderless
         let oneX = ProcessInfo.processInfo.environment["SAYHERE_PREVIEW_1X"] == "1" ? NSScreen.screens.first { $0.backingScaleFactor == 1 } : nil
         let win = NSWindow(contentRect: oneX.map { NSRect(x: $0.frame.minX - w + 2, y: $0.frame.minY + 40, width: w, height: h) }
                                ?? NSRect(x: -20000, y: -20000, width: w, height: h),
@@ -7308,20 +7294,20 @@ if args.count >= 4, args[1] == "--main-preview" {
         win.titlebarAppearsTransparent = true
         win.titleVisibility = .hidden
         if args.contains("dark") { win.appearance = NSAppearance(named: .darkAqua) }
-        // 页面写 fields：输入框各状态一览（平时 / 悬停 / 焦点，Fields.swift）；icons：图标一览（Icons.swift）；
-        // share：数据页的分享面板；cards：几张分享卡片（InsightsShare.swift）；menu：头像菜单和邀请卡片（AccountMenu.swift，弹出框截不到）
+        // Page fields: all input field states (idle / hover / focus, Fields.swift); icons: all icons (Icons.swift);
+        // share: the share panel on the stats page; cards: a few share cards (InsightsShare.swift); menu: the avatar menu and invite card (AccountMenu.swift; popovers can't be captured)
         let host = NSHostingView(rootView: args[2] == "fields" ? AnyView(FieldGallery())
                                  : args[2] == "icons" ? AnyView(IconGallery())
                                  : args[2] == "share" ? AnyView(SharePreview()) : args[2] == "cards" ? AnyView(SharePreview(cards: true))
                                  : args[2] == "menu" ? AnyView(AccountMenuPreview(nav: nav))
-                                 // SAYHERE_PREVIEW_SCROLL=1 / bottom：页面照常放在滚动区里（比窗口还长的页，比如“数据与隐私”，从顶上 / 最下面开始画；看 -shot.png）
+                                 // SAYHERE_PREVIEW_SCROLL=1 / bottom: the page sits in its scroll area as usual (pages taller than the window, like "Data and Privacy", are drawn from the top / bottom; see -shot.png)
                                  : AnyView(MainView(nav: nav).environment(\.staticPreview, ProcessInfo.processInfo.environment["SAYHERE_PREVIEW_SCROLL"] == nil)))
         win.contentView = host
         win.setContentSize(NSSize(width: w, height: h))
         win.orderFrontRegardless()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
             host.layoutSubtreeIfNeeded()
-            // SAYHERE_PREVIEW_SCROLL=bottom：先把页面滚到最下面再截（看 -shot.png）
+            // SAYHERE_PREVIEW_SCROLL=bottom: scroll the page to the bottom before capturing (see -shot.png)
             if ProcessInfo.processInfo.environment["SAYHERE_PREVIEW_SCROLL"] == "bottom" {
                 func all(_ v: NSView) -> [NSScrollView] { (v as? NSScrollView).map { [$0] } ?? [] + v.subviews.flatMap(all) }
                 if let sv = all(host).max(by: { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) }), let doc = sv.documentView {
@@ -7334,7 +7320,7 @@ if args.count >= 4, args[1] == "--main-preview" {
                 try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[3]))
                 print("ok", rep.pixelsWide, rep.pixelsHigh, "fitting", host.fittingSize)
             }
-            // 滚动区里的内容 cacheDisplay 画不出来：再用系统截图截一张这个窗口（-shot.png）
+            // cacheDisplay can't draw content inside a scroll area: also capture this window with the system screenshot tool (-shot.png)
             let shot = Process()
             shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
             shot.arguments = ["-x", "-o", "-l\(win.windowNumber)", args[3].replacingOccurrences(of: ".png", with: "-shot.png")]
@@ -7345,8 +7331,8 @@ if args.count >= 4, args[1] == "--main-preview" {
     app.run()
 }
 
-// 自检：录制中胶囊上记下的操作（相机 + 数、上方一句）：按录完时的筛法数、新的顶掉旧的、等名字、到时收起、
-// 停了不再管、新的一段从零数；胶囊不抢焦点、不在录屏里（层级比普通窗口高，录屏只留 Say Here 的普通窗口）
+// Self-check: actions noted on the pill while recording (camera + count, a line above): counted with the same filter as after recording, new ones replace old ones, waiting for names, going away on time,
+// ignoring everything after stopping, a new recording counting from zero; the pill doesn't take focus and isn't in the screen recording (its level is above regular windows, and the recording keeps only Say Here's regular windows)
 //   SayHere --capture-feedback-check
 if args.count >= 2, args[1] == "--capture-feedback-check" {
     MainActor.assumeIsolated {
@@ -7373,7 +7359,7 @@ if args.count >= 2, args[1] == "--capture-feedback-check" {
 
         pill.set(.recording)
         check(m.captures == 0 && m.captureCaption == nil, "开始录制：没有相机、没有那一句")
-        // 1) 指着说“Invalid email”：数到 1、跳一下，马上说（名字还没读出来：只有动作词），读出名字原地补上
+        // 1) Pointing at "Invalid email": counts to 1, bounces once, says it right away (name not read yet: only the action word), and fills in the name in place once it's read
         var list = [ev(.point, 1, t: 1, end: 2)]
         pill.captured(list, since: -.infinity, display: display)
         check(m.captures == 1 && m.capturePulse == 1, "指向：相机出现，数到 1，跳一下")
@@ -7382,21 +7368,21 @@ if args.count >= 2, args[1] == "--capture-feedback-check" {
         pill.captured(list, since: -.infinity, display: display)
         check(m.captureCaption == PillController.captionText(list[0]) && m.capturePulse == 1, "读出名字：原地补上“\(caption())”，不再跳")
         if zh { check(m.captureCaption == "指着「Invalid email」", "中文：“指着「Invalid email」”（前面是相机图标，不写“已记下”；引号前不留空格）") }
-        // 同一个又来一次（没有新东西）：不再跳、不重说
+        // The same one again (nothing new): no bounce, not said again
         pill.captured(list, since: -.infinity, display: display)
         check(m.captures == 1 && m.capturePulse == 1, "同一个操作再通知一次：不重复数、不再跳")
-        // 2) 指完 0.5 秒在旁边点了一下：录完只列点击（指向不列）——数还是 1，跳一下，马上原地换成说“点击”
+        // 2) A click nearby 0.5 seconds after pointing: after recording only the click is listed (not the point), so the count stays 1, it bounces once, and right away says "Click" in place
         list.append(ev(.click, 2, t: 2.5, element: "按钮「提交」"))
         pill.captured(list, since: -.infinity, display: display)
         check(m.captures == 1 && m.capturePulse == 2, "紧接着在旁边点击：顶掉指向，数还是 1（录完也只列点击），跳一下")
         check(m.captureCaption == PillController.captionText(list[1]), "马上原地换成“\(caption())”，不叠两句")
         if zh { check(m.captureCaption == "点击「提交」", "中文：“点击「提交」”") }
-        // 3) 1.5 秒后收起
+        // 3) Goes away after 1.5 seconds
         wait(1.3)
         check(m.captureCaption != nil, "1.3 秒时还在")
         wait(0.4)
         check(m.captureCaption == nil, "约 1.5 秒后收起（\(caption())）")
-        // 名字读得晚（快收起时才读出来）：补上之后至少再留 1 秒
+        // A name read late (just before going away): stays at least 1 more second after it's filled in
         list.append(ev(.click, 7, t: 4, x: 0.9, y: 0.1))
         pill.captured(list, since: -.infinity, display: display)
         wait(1.2)
@@ -7409,22 +7395,22 @@ if args.count >= 2, args[1] == "--capture-feedback-check" {
         list[list.count - 1].element = "按钮「更晚」"
         pill.captured(list, since: -.infinity, display: display)
         check(m.captureCaption == nil, "收起之后才读出来的：不再弹出来")
-        // 4) 远处划选一段很长、带换行的字：数到 2，那一句一行、截断
+        // 4) Selecting a very long text with line breaks far away: counts to 2, the line is one line, truncated
         let long = "第一行很长很长的一段文字，用来看截断是不是正常\n第二行"
         list.append(ev(.drag, 3, t: 6, end: 7, x: 0.1, y: 0.4, selected: long))
         pill.captured(list, since: -.infinity, display: display)
         check(m.captures == 3 && m.capturePulse == 4, "远处划选：数到 3")
         check(!(m.captureCaption ?? "\n").contains("\n") && (m.captureCaption ?? "").contains("…"), "划选很长的字：一行、截断（\(caption())）")
-        // 5) 不知道名字的：只有动作词“指向”；拖动没有选中字：“拖拽”
+        // 5) Name unknown: only the action word ("Pointing here"); a drag with no selected text: "Drag"
         check(PillController.captionText(ev(.point, 9, t: 1)) == L.t("act.pointPlain"), "不知道指着什么：只有动作词“\(L.t("act.pointPlain"))”")
         check(PillController.captionText(ev(.drag, 9, t: 1, selected: "")) == L.t("act.drag"), "拖动、没选中字：“\(L.t("act.drag"))”")
-        // 6) 新的一个马上被顶掉：原地换成最后那个
+        // 6) A new one replaced right away: switches in place to the last one
         list.append(ev(.click, 4, t: 9, x: 0.8, y: 0.8, element: "按钮「A」"))
         pill.captured(list, since: -.infinity, display: display)
         list.append(ev(.drag, 5, t: 9.6, end: 10, x: 0.8, y: 0.8, selected: "选中的字"))
         pill.captured(list, since: -.infinity, display: display)
         check(m.captures == 4 && m.captureCaption == PillController.captionText(list.last!), "单击后马上在原处划选：只数划选（4 个），马上换成“\(caption())”")
-        // 7) 停了：那一句收起，之后再来的不管；新的一段从零数
+        // 7) Stopped: the line goes away, anything after that is ignored; a new recording counts from zero
         pill.set(.processing("…"))
         check(m.captureCaption == nil, "停止录制：上方那一句收起")
         list.append(ev(.click, 6, t: 12, x: 0.2, y: 0.9))
@@ -7434,7 +7420,7 @@ if args.count >= 2, args[1] == "--capture-feedback-check" {
         pill.set(.starting)
         pill.set(.recording)
         check(m.captures == 0 && m.captureCaption == nil, "新的一段：从零数")
-        // 8) 只传最近几秒的（InputTracker.recentActions）：出了那几秒的按最后一次的结果定下来，接着数
+        // 8) Only the last few seconds are passed in (InputTracker.recentActions): what's outside those seconds is settled by its last result, and counting continues
         let a = ev(.click, 11, t: 1, x: 0.1, y: 0.1), b = ev(.click, 12, t: 20, x: 0.9, y: 0.9)
         pill.captured([a], since: -9, display: display)
         pill.captured([b], since: 10, display: display)
@@ -7445,7 +7431,7 @@ if args.count >= 2, args[1] == "--capture-feedback-check" {
         let k14 = ev(.click, 14, t: 31.5, x: 0.5, y: 0.5)
         pill.captured([k14], since: 30.5, display: display)
         check(m.captures == 3, "被顶掉的指向出了那几秒：不算（3 个：\(m.captures)）")
-        // 双击、三击：前一次单击被换掉（InputTracker.addClick 删掉它）——没出那几秒就不见了的是被拿掉的，不算
+        // Double and triple clicks: the preceding single click is replaced (InputTracker.addClick deletes it); one that vanished within those seconds was removed and doesn't count
         let c1 = ev(.click, 15, t: 40, x: 0.3, y: 0.3)
         var c2 = ev(.click, 16, t: 40.3, x: 0.3, y: 0.3, clicks: 2), c3 = ev(.click, 17, t: 40.6, x: 0.3, y: 0.3, clicks: 3)
         c2.selectedText = "word"; c3.selectedText = "a line"
@@ -7459,11 +7445,11 @@ if args.count >= 2, args[1] == "--capture-feedback-check" {
         pill.captured([ev(.click, 18, t: 70, x: 0.8, y: 0.1)], since: 60, display: display)
         check(m.captures == 5, "三击出了那几秒定下来算 1 个，再一个单击：5 个（\(m.captures)）")
         pill.set(.idle)
-        // 从后往前取：碰到早于那几秒的光标移动就停；按住很久才松手的点击（开始时间早、记下得晚）照算
+        // Taken from newest to oldest: stops at a cursor move older than those seconds; a click held for a long time before release (starts early, recorded late) still counts
         var trail: [InputEvent] = (0..<50).map { InputEvent(kind: .move, t: Double($0) / 10, x: 0, y: 0) }
-        trail.append(ev(.click, 21, t: 4.9))   // 早就定了的（记下之后又移动了 15 秒）
+        trail.append(ev(.click, 21, t: 4.9))   // Settled long ago (the cursor moved for 15 seconds after it was recorded)
         trail += (50..<200).map { InputEvent(kind: .move, t: Double($0) / 10, x: 0, y: 0) }
-        trail.append(ev(.click, 22, t: 2))   // 按住 18 秒才松手
+        trail.append(ev(.click, 22, t: 2))   // Held 18 seconds before release
         trail.append(ev(.point, 23, t: 19, end: 19.8))
         let ax: [Int: (text: String?, element: String?, stale: Bool)] = [22: (nil, "按钮「提交」", false), 23: ("", "按钮「好」", false)]
         let recent = InputTracker.recentActions(trail, ax: ax, now: 19.9, pressedAt: nil, axTrusted: true)
@@ -7474,8 +7460,8 @@ if args.count >= 2, args[1] == "--capture-feedback-check" {
         let reading = InputTracker.recentActions(trail, ax: [23: ("", "按钮「好」", false)], now: 19.9, pressedAt: nil, axTrusted: true)
         check(reading.events.map { $0.id ?? 0 } == [21, 22, 23], "还在读选中的字（22 号）：从它开始的时刻往前留，\(reading.events.map { $0.id ?? 0 })")
 
-        // 辅助功能卡住很久（每 8 秒点一下，名字一直读不出来）：往前推满几次后返回的 since 要是实际取的那个——
-        // 不然夹在中间、早就读完名字的单击会被当成“被双击换掉”丢掉，胶囊暂时少 1
+        // Accessibility stuck for a long time (a click every 8 seconds, names never read): after it has moved forward several times, the returned since must be the one actually used;
+        // otherwise a single click in between whose name was read long ago would be dropped as "replaced by a double click", and the pill would be 1 short for a while
         do {
             let video = PillController.videoSize(display)
             pill.set(.idle); pill.set(.starting); pill.set(.recording)
@@ -7504,12 +7490,12 @@ if args.count >= 2, args[1] == "--capture-feedback-check" {
             pill.set(.idle)
         }
 
-        // 9) 对拍：随机录一段（光标移动、指向、单击 / 双击 / 三击、长按、划选、长拖、名字和选中的字晚到），
-        //    每记下一个、每读出一个都像 InputTracker 那样告诉胶囊；录完胶囊上的数 == 录完列出来的数
+        // 9) Cross-check: a random recording (cursor moves, points, single / double / triple clicks / long presses (none recorded), selections, long drags, names and selected text arriving late),
+        //    telling the pill about each recorded event and each name read, as InputTracker does; afterwards the pill's count == the number listed after recording
         struct Rand { var s: UInt64; mutating func next() -> Double { s = s &* 6364136223846793005 &+ 1442695040888963407; return Double(s >> 11) / Double(1 << 53) } }
         let video = PillController.videoSize(display)
         let runs = args.count >= 3 ? Int(args[2]) ?? 3000 : 3000
-        let trace = args.count >= 4 && args[3] == "-trace" ? runs : -1   // 调试：--capture-feedback-check <seed> -trace 一步步打出来
+        let trace = args.count >= 4 && args[3] == "-trace" ? runs : -1   // Debug: --capture-feedback-check <seed> -trace prints it step by step
         var mismatches = 0, totalActions = 0
         for seed in 1...runs {
             var r = Rand(s: UInt64(seed) &* 0x9E3779B97F4A7C15)
@@ -7547,17 +7533,8 @@ if args.count >= 2, args[1] == "--capture-feedback-check" {
                         var e = InputEvent(kind: .drag, t: d.t, x: d.x, y: d.y); e.endT = t; e.endX = d.x + 0.05; e.endY = d.y
                         add(&e)
                         pending.append((t + 0.2 + r.next() * 3.4, nid, r.next() < 0.7 ? pick() : "", nil))
-                    } else {
-                        var count = 1
-                        if let i = events.lastIndex(where: { $0.kind != .move }), events[i].kind == .click, d.t - events[i].t < 1.0,
-                           abs(events[i].x - d.x) < 0.01, abs(events[i].y - d.y) < 0.01 {
-                            count = min((events[i].clickCount ?? 1) + 1, 3)
-                            events.remove(at: i)
-                        }
-                        var e = InputEvent(kind: .click, t: d.t, x: d.x, y: d.y); e.button = "left"; e.clickCount = count
-                        add(&e)
-                        pending.append((t + (count > 1 ? 0.2 + r.next() * 3.4 : r.next() * 0.3), nid, count > 1 ? pick() : nil, "按钮「\(pick())」"))
                     }
+                    // Released without dragging (single, double, triple click, long press): not recorded, as in InputTracker (only selections and wiggles are recorded)
                 } else if down == nil {
                     let x = r.next()
                     if x < 0.02 {
@@ -7568,7 +7545,7 @@ if args.count >= 2, args[1] == "--capture-feedback-check" {
                     } else if x < 0.07 {
                         if r.next() > 0.5 { spot = spots[Int(r.next() * 5) % 5] }
                         let drag = x >= 0.055
-                        // 指着说完紧接着按下（PointingTracker 在按下时把指向记下来）
+                        // Pressing right after pointing and talking (PointingTracker records the point at the press)
                         if r.next() < 0.3 { var e = InputEvent(kind: .point, t: t - 1, x: spot.0, y: spot.1); e.endT = t; add(&e); pending.append((t + 0.1, nid, nil, nil)) }
                         let hold = drag ? 0.3 + (r.next() < 0.2 ? 6 + r.next() * 6 : r.next() * 2) : (r.next() < 0.05 ? 6 + r.next() * 4 : 0.05 + r.next() * 0.2)
                         down = (t, spot.0, spot.1, drag, t + hold)
@@ -7593,8 +7570,8 @@ if args.count >= 2, args[1] == "--capture-feedback-check" {
     }
 }
 
-// 测速：录了很久（一小时：10Hz 的光标移动约 3.6 万条、上千个操作）时，每记下一个操作告诉胶囊要多久（主线程上）。
-// 以前：整段事件过一遍 + 全部操作两两比（importantEvents）；现在：只看最近 captureWindow 秒
+// Benchmark: after recording for a long time (an hour: about 36,000 cursor moves at 10 Hz, over a thousand actions), how long telling the pill about each recorded action takes (on the main thread).
+// Before: a pass over all events + comparing all actions pairwise (importantEvents); now: only the last captureWindow seconds
 //   SayHere --capture-bench
 if args.count >= 2, args[1] == "--capture-bench" {
     MainActor.assumeIsolated {
@@ -7603,7 +7580,7 @@ if args.count >= 2, args[1] == "--capture-bench" {
             var events: [InputEvent] = []
             let minutes = 60.0, step = minutes * 60 / Double(actions)
             var id = 0
-            for k in 0..<Int(minutes * 600) {   // 10Hz 的光标移动
+            for k in 0..<Int(minutes * 600) {   // Cursor moves at 10 Hz
                 let t = Double(k) / 10
                 events.append(InputEvent(kind: .move, t: t, x: Double(k % 97) / 97, y: Double(k % 89) / 89))
                 if id < actions, t >= (Double(id) + 0.5) * step {
@@ -7615,7 +7592,7 @@ if args.count >= 2, args[1] == "--capture-bench" {
                 }
             }
             let now = events.last!.t
-            // 以前的做法（每个操作约通知两次）
+            // The old way (about two notifications per action)
             var c = CACurrentMediaTime()
             let runs = 5
             for _ in 0..<runs {
@@ -7623,9 +7600,9 @@ if args.count >= 2, args[1] == "--capture-bench" {
                 _ = PostProcessor.importantEvents(list, W: 1920, H: 1247)
             }
             let old = (CACurrentMediaTime() - c) / Double(runs) * 1000
-            // 现在
+            // Now
             PillController.shared.set(.recording)
-            PillController.shared.captured([], since: 0, display: display)   // 先热一下（第一次找屏幕）
+            PillController.shared.captured([], since: 0, display: display)   // Warm up first (the first screen lookup)
             c = CACurrentMediaTime()
             for _ in 0..<runs {
                 let recent = InputTracker.recentActions(events, ax: [:], now: now, pressedAt: nil, axTrusted: false)
@@ -7639,8 +7616,8 @@ if args.count >= 2, args[1] == "--capture-bench" {
     exit(0)
 }
 
-// 调试：录制中胶囊记下操作时的几个样子画成一张图（底部、停在左边 / 右边）
-//   SayHere --capture-preview <输出.png>
+// Debug: render a few looks of the pill noting actions while recording into one image (bottom, docked left / right)
+//   SayHere --capture-preview <output.png>
 if args.count >= 3, args[1] == "--capture-preview" {
     MainActor.assumeIsolated {
         func pill(_ captures: Int, caption: String? = nil, dock: PillDock = .bottom) -> some View {
@@ -7664,7 +7641,7 @@ if args.count >= 3, args[1] == "--capture-preview" {
             }
             HStack(spacing: 0) {
                 pill(2, caption: PillController.captionText(point), dock: .left)
-                // 很长的一句（德语三击选中）：侧边窗口只有 380 宽，末尾变成“…”，不被切掉
+                // A very long line (a German triple-click selection): the side window is only 380 wide, so the end becomes "…" rather than being cut off
                 pill(1, caption: "Dreifachklick zum Auswählen von „Bitte geben Sie eine gültige E-Mail-Adresse ein, damit wir…“", dock: .right)
             }
             .background(Color.black.opacity(0.05))
@@ -7682,14 +7659,14 @@ if args.count >= 3, args[1] == "--capture-preview" {
     exit(0)
 }
 
-// 自检：学词的提示说清楚为什么问——“把 JRM 改成了 GLM，加进词表？”/“已加入词表：GLM（刚才认成了 JRM）”；
-// 说不清从什么改过来的（几个词、不知道原来的）照旧；32 种语言的文案都填得进两个词；结果卡片里改字走一遍（临时词表）
+// Self-check: the word-learning notices say why they ask: "You changed JRM to GLM. Add GLM to your dictionary?" / "Added to dictionary: GLM (was heard as JRM)";
+// when it's unclear what it was corrected from (several words, original unknown) the old wording stays; the text in all 32 languages fits both words; one pass of editing in the result card (temporary vocabulary)
 //   SayHere --learn-wording-check
 if args.count >= 2, args[1] == "--learn-wording-check" {
     MainActor.assumeIsolated {
         var failed = 0
         func check(_ ok: Bool, _ what: String) { print(ok ? "✓" : "✗", what); if !ok { failed += 1 } }
-        // 1) 每种语言：两句都有 %1$@ 和 %2$@、填得进去；“引号”有一个 %@，“已记下”那个键不用了
+        // 1) Every language: both sentences contain %1$@ and %2$@ and can be filled in; the "quote" one has one %@; the "noted" key is no longer used
         let dir = URL(fileURLWithPath: "Resources/i18n")
         let files = ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).filter { $0.hasSuffix(".json") }.sorted()
         var bad: [String] = []
@@ -7705,7 +7682,7 @@ if args.count >= 2, args[1] == "--learn-wording-check" {
             if d["learn.remember"] != nil { bad.append("\(f) learn.remember 不用了") }
         }
         check(files.count == 32 && bad.isEmpty, "\(files.count) 种语言的新文案都在、占位符对 \(bad)")
-        // 2) 什么时候说“从什么改过来”
+        // 2) When to say "what it was corrected from"
         let one = CorrectionLearner.fixPair(["Sophia"], from: ["Sophia": "Sofia"])
         check(one?.from == "Sofia" && one?.to == "Sophia", "一个词、知道原来是 Sofia：说改过来的")
         check(CorrectionLearner.fixPair(["Sophia", "GLM"], from: ["Sophia": "Sofia", "GLM": "JRM"]) == nil, "两个词：照旧（“把 Sophia、GLM 加入词表？”）")
@@ -7718,7 +7695,7 @@ if args.count >= 2, args[1] == "--learn-wording-check" {
         if L.code == "zh-Hans" {
             check(ask == "把 Sofia 改成了 Sophia，加进词表？" && added == "已加入词表：Sophia（刚才认成了 Sofia）", "中文：如实说（只是加进词表，不是替换规则）")
         }
-        // 汉字按字连起来的原来的（学词的键“这 目 前”不动）：显示时不留空格；拉丁字母的词之间照留
+        // Originals of Chinese characters joined per character (the learning key "这 目 前" stays as is): shown without spaces; Latin-script words keep their spaces
         check(CorrectionLearner.fixPair(["铮沐剑一"], from: ["铮沐剑一": "这 目 前"])?.from == "这目前", "读音相近的中文：显示“这目前”，不是“这 目 前”")
         check(CorrectionLearner.fixPair(["智谱"], from: ["智谱": "知 普"])?.from == "知普", "知 普 → 显示“知普”")
         check(CorrectionLearner.fixPair(["OpenAI"], from: ["OpenAI": "Open AI"])?.from == "Open AI", "拉丁字母的词之间照留空格（Open AI）")
@@ -7726,7 +7703,7 @@ if args.count >= 2, args[1] == "--learn-wording-check" {
         check(CorrectionLearner.askText(["A", "B"], from: [:]) == L.t("learn.ask", ["A", "B"].joined(separator: L.t("clip.listSep"))), "照旧的说法不变")
         check(CorrectionLearner.plainWording(added) == L.t("learn.added", "Sophia") && CorrectionLearner.plainWording(ask) == L.t("learn.ask", "Sophia")
               && CorrectionLearner.plainWording("别的提示") == "别的提示", "自测用的换回原来的说法：对得上")
-        // 3) 结果卡片里把 JRM 改成 GLM：自动加，说“已加入词表：GLM（刚才认成了 JRM）”；撤销后再改：问“把 JRM 改成了 GLM，加进词表？”+“加入”
+        // 3) Changing JRM to GLM in the result card: added automatically, saying "Added to dictionary: GLM (was heard as JRM)"; editing again after Undo asks "You changed JRM to GLM. Add GLM to your dictionary?" + "Add"
         let endTestVocabulary = useTestVocabulary()
         let pill = PillController.shared
         pill.dismissNotices()
@@ -7734,13 +7711,13 @@ if args.count >= 2, args[1] == "--learn-wording-check" {
         let before = "去看一下 JRM 的存档", after = "去看一下 GLM 的存档"
         CorrectionLearner.learn(baseline: before, final: after, speech: [before])
         check(Vocabulary.terms == ["GLM"] && shown() == L.t("learn.addedFix", "JRM", "GLM"), "改对了：加进词表，说“\(shown())”")
-        pill.model.onNoticeAction()   // 撤销
+        pill.model.onNoticeAction()   // Undo
         check(Vocabulary.terms.isEmpty && Vocabulary.wasRejected("GLM"), "点撤销：拿掉，记成撤销过的")
         pill.dismissNotices()
         CorrectionLearner.learn(baseline: before, final: after, speech: [before])
         check(shown() == L.t("learn.askFix", "JRM", "GLM") && pill.model.noticeAction == L.t("learn.add") && pill.model.noticeProminent,
               "撤销过的又改对：问“\(shown())”+“\(pill.model.noticeAction)”")
-        pill.model.onNoticeAction()   // 加入
+        pill.model.onNoticeAction()   // Add
         var done = ""
         if case .done(let t) = pill.model.phase { done = t }
         check(Vocabulary.terms == ["GLM"] && done == L.t("learn.addedFix", "JRM", "GLM"), "点了：加进词表，说“\(done)”")
@@ -7751,19 +7728,19 @@ if args.count >= 2, args[1] == "--learn-wording-check" {
     }
 }
 
-// 自检：操作行的写法（SessionWriter.actionDetail：“> 指着 … (00:07, Safari, 截图 `/…/1.jpg`)”）——32 种语言的“截图”都解析得出路径、
-// 去得干净；0.7.1 及以前的两种旧写法照样认；结果卡片、给人看的版本、“帮助改进”认行都不带“截图”两个字；
-// 第一次往 Agent 里粘出操作行时提示一次（ActionLineTip）
+// Self-check: how action lines are written (SessionWriter.actionDetail: "> Pointing at ... (00:07, Safari, screenshot `/…/1.jpg`)"): the "screenshot" label in all 32 languages yields the path when parsed
+// and strips cleanly; the two old formats from 0.7.1 and earlier are still recognized; the result card, the human-readable version and the "Help improve Say Here" line matching never include the word "screenshot";
+// a one-time tip the first time action lines are pasted into an agent (ActionLineTip)
 //   SayHere --action-line-check
 if args.count >= 2, args[1] == "--action-line-check" {
     MainActor.assumeIsolated {
         var failed = 0
         func check(_ ok: Bool, _ what: String) { print(ok ? "✓" : "✗", what); if !ok { failed += 1 } }
         let path = "/Users/John (Work)/.sayhere/x7w4/1.jpg"
-        // 1) 每种语言的“截图”：没有逗号、括号、反引号、斜杠，不太长；按它写出来的行解析得出路径、去得干净
+        // 1) The "screenshot" label in every language: no commas, parentheses, backticks or slashes, not too long; lines written with it parse back to the path and strip cleanly
         let dir = URL(fileURLWithPath: "Resources/i18n")
         let files = ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).filter { $0.hasSuffix(".json") }.sorted()
-        // 0.7.2 操作行里写的屏幕名（各语言的 act.screen，只有 0.7.2 写过，这一版不再写、键已删掉）：已经录好的行还要认得。表里没有的语言（以后新加的）只验不带屏幕名的
+        // Screen names written in 0.7.2 action lines (each language's act.screen; only 0.7.2 wrote them, this version doesn't and the key is gone): lines already recorded must still be recognized. Languages not in the table (added later) are only checked without a screen name
         let oldScreenLabels: [String: String] = [
             "ar.json": "الشاشة «%@»",
             "ca.json": "pantalla «%@»",
@@ -7809,7 +7786,7 @@ if args.count >= 2, args[1] == "--action-line-check" {
             }
             let screen = oldScreenLabels[f].map { String(format: $0, "DELL U2720Q (2)") }
             for action in [String(format: point, "button「Foo, Bar (beta)」"), plain] {
-                // 不带屏幕名的（这一版）和 0.7.2 带屏幕名的（做在别的屏幕上，多屏幕录制）都认
+                // Both without a screen name (this version) and 0.7.2's with a screen name (actions on another screen, multi-screen recording) are recognized
                 for extra in [""] + (screen.map { [$0 + ", "] } ?? []) {
                 let line = "> " + action + " (00:07-00:09, Foo (Beta), " + extra + String(format: shot, "`" + path + "`") + ")"
                 let l = Clipboard.parse(line).first?.first
@@ -7822,7 +7799,7 @@ if args.count >= 2, args[1] == "--action-line-check" {
             }
         }
         check(files.count == 32 && bad.isEmpty, "32 种语言写出来的操作行（和 0.7.2 带屏幕名的）：解析得出截图路径（路径里有括号、空格），“截图”两个字去干净、屏幕名留着，“帮助改进”认得出 \(bad)")
-        // 2) 这一版写出来的样子
+        // 2) How this version writes it
         var ev = InputEvent(kind: .point, t: 7, x: 0.5, y: 0.5); ev.endT = 9; ev.app = "Safari"; ev.element = "文本「Invalid email」"
         let frame = KeyFrame(eventIndex: 0, file: URL(fileURLWithPath: path), selectedText: nil, selectionFromOCR: false)
         let md = SessionWriter.markdown(dir: URL(fileURLWithPath: "/tmp/x7w4"), events: [ev], keep: [0], frames: [0: frame],
@@ -7833,14 +7810,14 @@ if args.count >= 2, args[1] == "--action-line-check" {
         check(md.hasPrefix(want + "\n\n"), "写出来：\(md.components(separatedBy: "\n").first ?? "")")
         if L.code == "zh-Hans" { check(want == "> 指着 文本「Invalid email」 (00:07-00:09, Safari, 截图：`\(path)`)", "中文：指着 …（…, 截图：`路径`）") }
         if L.code == "en" { check(want == "> Pointing at 文本「Invalid email」 (00:07-00:09, Safari, screenshot: `\(path)`)", "英文：Pointing at …, screenshot: `path`（元素名照系统给的写）") }
-        // 3) 旧写法照样认（0.7.1 及以前：路径带反引号、没有“截图”；更早：不带反引号；测试版里“截图”后面没有冒号）
+        // 3) Old formats still recognized (0.7.1 and earlier: path in backticks, no "screenshot"; earlier still: no backticks; in test builds no colon after "screenshot")
         for old in ["> 指着 文本「Invalid email」 (00:07, Safari, 截图 `\(path)`)", "> Pointing at text「Invalid email」 (00:07, Safari, screenshot `\(path)`)",
                     "> 指向 文本「Invalid email」 (00:07, Safari, `\(path)`)", "> 指向 文本「Invalid email」 (00:07, Safari, \(path))",
                     "> Point at text「Invalid email」 (00:07-00:09, Safari, `\(path)`)"] {
             let l = Clipboard.parse(old).first?.first
             check(l?.image?.path == path && l?.text.hasSuffix("(Safari)") == true && Contribute.actionKey(old).shot == 1, "旧写法：\(l?.text ?? "nil")")
         }
-        // 4) 结果卡片上的说明、给人看的版本：没有“截图”两个字、没有路径
+        // 4) The description on the result card and the human-readable version: no word "screenshot", no path
         let label = L.t("act.shot", "").trimmingCharacters(in: .whitespaces)
         let draft = ResultDraft(session: md, dir: URL(fileURLWithPath: "/tmp/x7w4"))
         let caption = draft.units.first { $0.kind == .action }?.caption ?? ""
@@ -7848,7 +7825,7 @@ if args.count >= 2, args[1] == "--action-line-check" {
               "结果卡片上的说明：“\(caption)”")
         let human = Clipboard.readableText(Clipboard.parse(md)), numbered = Clipboard.numberedText(Clipboard.parse(md))
         check(!human.contains(label) && !numbered.contains(label) && !numbered.contains("`"), "给人看的版本：\(human) / 标图号的：\(numbered)")
-        // 5) 第一次往 Agent 里粘出操作行：提示一次
+        // 5) The first time action lines are pasted into an agent: a one-time tip
         let mem = MemoryDefaults()
         ActionLineTip.settings = mem
         let pill = PillController.shared
@@ -7880,8 +7857,8 @@ if args.count >= 2, args[1] == "--action-line-check" {
     }
 }
 
-// 测时：录制中胶囊上方那一句比屏幕上的动作晚多少——晃一晃（120Hz 模拟光标，停手后搁着不动）从停手到记下（onGesture）、
-// 记下到那一句出现（PillController.captured 里同步设上）各是多少毫秒。判定逻辑不动，只量
+// Timing: how far the line above the pill lags behind the on-screen action while recording: for a wiggle (simulated 120 Hz cursor, resting still after stopping), milliseconds from stopping to being recorded (onGesture)
+// and from being recorded to the line appearing (set synchronously in PillController.captured). The detection logic is untouched, only measured
 //   SayHere --capture-timeline
 if args.count >= 2, args[1] == "--capture-timeline" {
     MainActor.assumeIsolated {
@@ -7910,7 +7887,7 @@ if args.count >= 2, args[1] == "--capture-timeline" {
                 pill.captured([e], since: -.infinity, display: display)
                 if pill.model.captureCaption != nil { captionAt = (CACurrentMediaTime() - c0) * 1000 }
             }
-            // 晃 seconds 秒，最后 0.15 秒收住（真人停手不是一下刹住），之后搁着不动（手抖 ±0.5pt）1.5 秒
+            // Wiggle for `seconds` seconds, easing off over the last 0.15 seconds (a real hand doesn't stop dead), then rest still (tremor ±0.5pt) for 1.5 seconds
             let stop = seconds
             var t = 0.0
             let end = f(stop)
@@ -7932,8 +7909,8 @@ if args.count >= 2, args[1] == "--capture-timeline" {
     exit(0)
 }
 
-// 调试：效果图——胶囊上的一次性提示（底部、停在右边），粘进 Claude 的文字新旧对比
-//   SayHere --action-line-preview <输出目录>
+// Debug: mockups: the pill's one-time tip (bottom, docked right), and old vs. new text pasted into Claude
+//   SayHere --action-line-preview <output dir>
 if args.count >= 3, args[1] == "--action-line-preview" {
     MainActor.assumeIsolated {
         let out = URL(fileURLWithPath: args[2])
@@ -7951,7 +7928,7 @@ if args.count >= 3, args[1] == "--action-line-preview" {
         }
         save(HStack(spacing: 20) { pill(.bottom); pill(.right).background(Color.black.opacity(0.05)) }.padding(20)
             .background(LinearGradient(colors: [Color(white: 0.93), Color(white: 0.78)], startPoint: .top, endPoint: .bottom)), "tip-\(L.code).png")
-        // 粘进 Claude 的文字：同一段录制，旧写法和新写法
+        // Text pasted into Claude: the same recording, old format and new format
         let p = "/Users/you/.sayhere/2026-12-01-1030-x7w4"
         let zh = L.code.hasPrefix("zh")
         let old = zh ? "> 指向 文本「Invalid email」 (00:07-00:09, Safari, `\(p)/1.jpg`)\n\n这个报错提示写错了，应该说邮箱格式不对。\n\n> 点击 按钮「提交」 (00:14, Safari, `\(p)/2.jpg`)"
@@ -7980,30 +7957,30 @@ if args.count >= 3, args[1] == "--action-line-preview" {
     exit(0)
 }
 
-// 自检：“帮助改进”上传的时间线里，结果卡片里删掉的操作带 "removed": true（见 Contribute.removedActions）
+// Self-check: in the timeline uploaded by "Help improve Say Here", actions deleted in the result card carry "removed": true (see Contribute.removedActions)
 //   SayHere --contrib-removed-check
 if args.count >= 2, args[1] == "--contrib-removed-check" {
     exit(Contribute.removedSelfCheck() ? 0 : 1)
 }
 
-// 调试：导入词表（--vocab-import-scan / -file / -preview，见 VocabularyImportSheet.swift 末尾）
+// Debug: vocabulary import (--vocab-import-scan / -file / -preview, see the end of VocabularyImportSheet.swift)
 VocabImportDebug.run(args)
-// 调试：fn 的拦截是不是排在最前面（--fn-priority-check，见 FnKey.swift 末尾）
+// Debug: whether the fn interception is first in line (--fn-priority-check, see the end of FnKey.swift)
 FnKeyDebug.run(args)
-// 自检：语气的 App 分类、例子、句末句号（--tone-check，见 Tone.swift 末尾）
+// Self-check: tone's app categories, examples, the period at sentence end (--tone-check, see the end of Tone.swift)
 ToneDebug.run(args)
 
-// 走到这里就要正常启动 App 了（装上 fn 的按键拦截、小胶囊……）。命令行里还有不认识的 --参数：多半是调试命令写错了，
-// 或者是还没有这个命令的旧版本（编译失败时跑到了上一次编出来的程序）。报错退出，不能当成正常启动——
-// 2026-11-24 出过一次：旧的调试版收到 --screen-filter-check 后起了整个 App，fn 的拦截排到了最前面，用户按 fn 不开始录制了
-// 看没去掉 --use-vocabulary 的原始参数：只给了它、没有别的调试命令时也不启动 App
+// Reaching here means launching the app normally (installing the fn key interception, the small pill...). If the command line still has an unknown --argument, most likely a debug command was mistyped,
+// or it's an old build that doesn't have this command yet (when compilation failed, the previously built binary ran). Report an error and exit; this mustn't be treated as a normal launch:
+// it happened on 2026-11-24, when an old debug build got --screen-filter-check, started the whole app and put its fn interception first in line, so the user's fn presses stopped starting recordings
+// Look at the raw arguments with --use-vocabulary still in: given only that, with no other debug command, don't launch the app either
 if let unknown = CommandLine.arguments.dropFirst().first(where: { $0.hasPrefix("--") && $0 != AppInstall.relaunchArgument && $0 != AppInstall.ejectArgument }) {
     FileHandle.standardError.write(Data("SayHere: 不认识的参数 \(unknown)，不启动 App（调试命令要在这之前处理完并退出）\n".utf8))
     exit(2)
 }
 
 let app = NSApplication.shared
-let delegate = MainActor.assumeIsolated { AppDelegate() }   // 程序入口本来就在主线程
+let delegate = MainActor.assumeIsolated { AppDelegate() }   // The program entry point is on the main thread anyway
 app.delegate = delegate
 app.setActivationPolicy(.accessory)
 app.run()

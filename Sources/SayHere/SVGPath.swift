@@ -1,26 +1,26 @@
 import SwiftUI
 
-/// 极简的 SVG 路径（`<path d="…">`）解析，只用来画第三方的标志（Discord），自己的图标照旧在 Icons.swift 里手画。
-/// 支持 M L H V C S Q T A Z（大小写都行，小写是相对坐标），数字可以紧挨着写（“.0741.0741”“0 00-4.88”）
+/// A minimal SVG path (`<path d="…">`) parser, only for drawing third-party logos (Discord); our own icons are still hand-drawn in Icons.swift.
+/// Supports M L H V C S Q T A Z (either case, lowercase is relative), numbers may be packed together (".0741.0741", "0 00-4.88")
 enum SVGPath {
     static func parse(_ d: String) -> Path {
         var s = Scanner(Array(d.utf8))
         var path = Path()
         var cur = CGPoint.zero, start = CGPoint.zero
-        var lastCtrl: CGPoint?          // 上一段三次曲线的第二个控制点（S 用）
-        var lastQuad: CGPoint?          // 上一段二次曲线的控制点（T 用）
+        var lastCtrl: CGPoint?          // second control point of the previous cubic curve (for S)
+        var lastQuad: CGPoint?          // control point of the previous quadratic curve (for T)
         var cmd: UInt8 = 0
         while true {
             s.skipSeparators()
             guard let c = s.peek() else { break }
             if Self.isCommand(c) { cmd = c; s.advance() } else if cmd == 0 { break }
-            let rel = cmd >= 97   // 小写
+            let rel = cmd >= 97   // lowercase
             func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { rel ? CGPoint(x: cur.x + x, y: cur.y + y) : CGPoint(x: x, y: y) }
-            switch cmd | 0x20 {   // 转成小写比较
+            switch cmd | 0x20 {   // compare as lowercase
             case UInt8(ascii: "m"):
                 guard let x = s.number(), let y = s.number() else { return path }
                 cur = p(x, y); start = cur; path.move(to: cur)
-                cmd = rel ? UInt8(ascii: "l") : UInt8(ascii: "L")   // M 后面接着的坐标对按 L 算
+                cmd = rel ? UInt8(ascii: "l") : UInt8(ascii: "L")   // coordinate pairs following M count as L
                 lastCtrl = nil; lastQuad = nil
             case UInt8(ascii: "l"):
                 guard let x = s.number(), let y = s.number() else { return path }
@@ -68,7 +68,7 @@ enum SVGPath {
 
     private static func isCommand(_ c: UInt8) -> Bool { "MmLlHhVvCcSsQqTtAaZz".utf8.contains(c) }
 
-    /// SVG 的椭圆弧（端点写法）换成几段三次曲线（SVG 规范附录 B.2.4 的换算）
+    /// Converts an SVG elliptical arc (endpoint notation) into a few cubic curves (the conversion from appendix B.2.4 of the SVG spec)
     private static func arc(_ path: inout Path, from p0: CGPoint, to p1: CGPoint, rx rx0: CGFloat, ry ry0: CGFloat,
                             rotation deg: CGFloat, large: Bool, sweep: Bool) {
         guard p0 != p1 else { return }
@@ -113,7 +113,7 @@ enum SVGPath {
         }
     }
 
-    /// 按字节读路径字符串：数字、弧线里的 0/1 标志、分隔符（空格、逗号）
+    /// Reads the path string byte by byte: numbers, the 0/1 flags in arcs, separators (spaces, commas)
     private struct Scanner {
         let b: [UInt8]
         var i = 0
@@ -136,7 +136,7 @@ enum SVGPath {
             var digits = false, dot = false
             while let c = peek() {
                 if c >= 48 && c <= 57 { digits = true; i += 1 }
-                else if c == 46, !dot { dot = true; i += 1 }   // 第二个小数点是下一个数的开头
+                else if c == 46, !dot { dot = true; i += 1 }   // a second decimal point starts the next number
                 else { break }
             }
             if digits, let c = peek(), c == 101 || c == 69 {   // e / E

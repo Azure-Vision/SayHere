@@ -1,7 +1,8 @@
-# 生成带安装引导底图的 DMG：python make_dmg.py <Say Here.app> <底图.png> <输出.dmg> [卷名]
-# 用 dmgbuild（build.sh 会装进 build/.dmgvenv），但不写它的 pBBk 书签：
-# 实测 macOS 26 的 Finder 遇到 dmgbuild 写的 pBBk 就不显示底图，只留旧式别名 backgroundImageAlias 就正常（Wispr Flow 的安装包也只有别名）。
-# 注意卷名：挂载时如果已经有同名的卷，新卷会变成“Say Here 1”，别名对不上，底图也不显示
+# Makes the DMG with the install-guide background: python make_dmg.py <Say Here.app> <background.png> <output.dmg> [volume name]
+# Uses dmgbuild (build.sh installs it into build/.dmgvenv) but doesn't write its pBBk bookmark:
+# measured on macOS 26, Finder shows no background when it meets the pBBk dmgbuild writes; keeping only the old-style alias backgroundImageAlias works
+# (Wispr Flow's installer has only the alias too).
+# Mind the volume name: if a volume with the same name is already mounted, the new one becomes "Say Here 1", the alias no longer matches and there's no background
 import os
 import sys
 

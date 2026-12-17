@@ -1,14 +1,20 @@
 import Foundation
 
-/// 认不出的网页能不能贴截图，按网站记在本机（Clipboard.webTargetName / webTryTargetName / webTextTargetName 怎么挑，见 PasteController.matches）。
-/// 能不能贴事先看不出来（textarea 和 contenteditable 在辅助功能里都是 AXTextArea），只能贴了再看（PasteController.verifyWebImages）：
-/// - 第一次在这个网站贴（没记过）：先贴不标“图N”的文字（结尾也不说附了截图），再一张张贴截图，贴完核对；
-/// - 看出贴进去了 → 记“能”：以后文字里标“图N”，照样一张张贴；
-/// - 三次都没看到 → 记“不能”：以后只贴文字，不再试着贴图，胶囊上说截图没贴、按钮在访达里选中截图；
-/// - 读不准的（焦点换了、读超时、中途作废）不记。
-/// 只记域名、结果、什么时候记的（不记网址路径、内容，不联网），最多 300 个网站。“能”60 天、“不能”7 天后忘掉，到时再试一次：
-/// 记了“不能”的网站不再贴图，也就不会再核对，记错了（预览出来得特别慢、离输入框太远没看到）只能等它过期。
-/// 存在 ~/Library/Application Support/SayHere/web-images.json
+/// Whether unrecognized web pages take pasted screenshots, remembered locally per site (how
+/// Clipboard.webTargetName / webTryTargetName / webTextTargetName are picked: see PasteController.matches).
+/// It can't be told in advance (textarea and contenteditable are both AXTextArea to
+/// Accessibility), only by pasting and looking (PasteController.verifyWebImages):
+/// - First paste on a site (nothing recorded): paste the text without "image N" (and without
+///   a closing line about attached screenshots), then the screenshots one by one, then check;
+/// - Seen going in → record "yes": from then on the text is labelled "image N", still pasted one by one;
+/// - Not seen in all three looks → record "no": from then on text only, no more image attempts;
+///   the pill says the screenshots weren't pasted, with a button that selects them in Finder;
+/// - Unreliable reads (focus changed, read timeout, voided midway) aren't recorded.
+/// Only the domain, the result and when it was recorded (no URL paths or content, no network),
+/// at most 300 sites. "Yes" is forgotten after 60 days, "no" after 7, then tried again:
+/// a site recorded as "no" no longer gets images and so is never checked again; a wrong record
+/// (preview very slow to appear, too far from the field to be seen) has to wait to expire.
+/// Stored in ~/Library/Application Support/SayHere/web-images.json
 enum WebImageMemory {
     struct Entry: Codable, Equatable {
         var ok: Bool
@@ -20,27 +26,28 @@ enum WebImageMemory {
     static let maxAgeNo: TimeInterval = 7 * 86_400
     static func age(_ e: Entry) -> TimeInterval { e.ok ? maxAge : maxAgeNo }
 
-    /// 存哪（自检换成临时文件）
+    /// Where it's stored (self-checks swap in a temp file)
     nonisolated(unsafe) static var fileURL = Storage.modelsRoot.deletingLastPathComponent().appendingPathComponent("web-images.json")
-    /// 读进内存的（第一次用时从文件读；只在主线程读写）
+    /// What's loaded in memory (read from the file on first use; read and written on the main thread only)
     nonisolated(unsafe) private static var cache: [String: Entry]?
     private static let writeQueue = DispatchQueue(label: "sayhere.webimages", qos: .utility)
 
-    /// 记的是哪个名字：域名小写、去掉开头的 www.（www.example.com 和 example.com 是同一个网站）
+    /// The name it's recorded under: the domain lowercased with a leading www. removed (www.example.com and example.com are the same site)
     static func key(_ host: String) -> String {
         let h = host.lowercased()
         return h.hasPrefix("www.") ? String(h.dropFirst(4)) : h
     }
 
-    /// 这个网站上次贴截图的结果：能 true、不能 false、没记过（或者太久以前记的）nil
+    /// This site's last screenshot paste result: yes true, no false, not recorded (or recorded too long ago) nil
     static func lookup(_ host: String) -> Bool? {
         guard let e = entries()[key(host)], Date().timeIntervalSince(e.at) < age(e) else { return nil }
         return e.ok
     }
 
-    /// 记下这次的结果（以最近一次为准）。太旧的、超出条数的（最久没记的先去掉）一起清掉，在后台写文件
+    /// Records this result (the latest wins). Clears out entries that are too old or
+    /// over the limit (least recently recorded first), writes the file in the background
     static func record(_ host: String, ok: Bool, now: Date = Date()) {
-        // 先读一次文件再合并（测试版和正式版同时开着时，两边都在记，不把对方刚记的覆盖掉）
+        // Read the file once more before merging (when the test and release builds are both running, both record; don't overwrite what the other just recorded)
         var all = load().merging(entries()) { disk, mine in disk.at > mine.at ? disk : mine }
         all[key(host)] = Entry(ok: ok, at: now)
         all = pruned(all, now: now)
@@ -53,7 +60,7 @@ enum WebImageMemory {
         }
     }
 
-    /// 去掉太旧的（maxAge 以前记的）；还多于 maxEntries 就去掉最久没记的
+    /// Drops entries that are too old (recorded before maxAge); if still more than maxEntries, drops the least recently recorded
     static func pruned(_ all: [String: Entry], now: Date) -> [String: Entry] {
         var fresh = all.filter { now.timeIntervalSince($0.value.at) < age($0.value) }
         if fresh.count > maxEntries {
@@ -73,16 +80,17 @@ enum WebImageMemory {
         (try? Data(contentsOf: fileURL)).flatMap { try? JSONDecoder.webImages.decode([String: Entry].self, from: $0) } ?? [:]
     }
 
-    /// 放进有截图的新内容时先读进内存（主线程上，很小）：粘贴时对方等着要内容，那时不读文件
+    /// Loads into memory when new content with screenshots is set (on the main thread, it's
+    /// small): at paste time the other app is waiting for content, so no file reads then
     static func preload() { _ = entries() }
 
-    /// 自检用：换一个文件、清掉内存里的（下次从文件读）
+    /// For self-checks: switch to another file and clear memory (read from the file next time)
     static func testUse(_ url: URL) {
-        writeQueue.sync {}   // 等上一次的写完
+        writeQueue.sync {}   // wait for the previous write to finish
         fileURL = url
         cache = nil
     }
-    /// 自检用：等后台写完
+    /// For self-checks: wait for background writes to finish
     static func testFlush() { writeQueue.sync {} }
 }
 

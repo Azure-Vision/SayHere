@@ -2,29 +2,35 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-// MARK: - 分享面板（数据页右上角“分享”）
-// 一组方形的分享卡片，左右切换，每张只讲一件事（没有数据的卡不出现）：说话速度、说了多少字、省下的打字时间、边说边指、连续天数、在哪些 App 里说。
-// 这一版：每张卡一种自己的浓底色（信号红、墨黑、钴蓝、琥珀、纸色），
-// 背后一道很大的“光迹”——鼠标指示画出的那种绕一圈的线，末尾一颗点——同色系、只做装饰；
-// 一句大标题（第一人称）、数字放在白色圆角块里；能换算成好懂的说法时给一句（几页纸），换算的依据写在卡上，不编数据。
-// 不做“前 x%”这类需要全体用户数据的说法；卡上只有数字，没有说过的内容。底部是标志和 say.here。
-// 能做的：复制图片、存成图片、发到 X / LinkedIn、系统分享（信息、邮件、隔空投送……）。
-// X 和 LinkedIn 在 macOS 上没有内置的分享服务：先把图片复制到剪贴板，再打开它们网页版的发帖页（预填一句话和 say.here 链接），
-// 面板里提示“按 ⌘V 粘贴图片”。以后有了账户，可以在卡片底部加个人邀请链接。
+// MARK: - Share panel ("Share" at the top right of the Insights page)
+// A set of square share cards, switched left and right, each telling one thing (cards without data don't appear):
+// speaking speed, words spoken, typing time saved,
+// pointing while talking, streak, which apps you talk in.
+// This version: each card has its own rich background color
+// (signal red, ink black, cobalt, amber, paper),
+// with a very large "light trail" behind it (the kind of loop the mouse pointer indicator draws, with a dot at the end), same color family, purely decorative;
+// one big headline (first person), numbers in white rounded blocks; where a number converts into something easy to grasp,
+// one line says so (how many pages), with the basis written on the card, no made-up data.
+// No claims like "top x%" that need data from all users; cards only have numbers, nothing that was said. At the bottom: the logo and say.here.
+// Actions: copy image, save image, post to X / LinkedIn, system share (Messages, Mail, AirDrop…).
+// X and LinkedIn have no built-in share service on macOS: copy the image to the clipboard first,
+// then open their web compose page (prefilled with a sentence and the say.here link),
+// and the panel says "press ⌘V to paste the image". Once there are accounts, a personal invite link could go at the bottom of the card.
 
 enum ShareCardKind: String, CaseIterable, Identifiable {
     case speed, words, saved, pointing, streak, apps
     var id: String { rawValue }
 }
 
-/// 一张卡的配色：底色、上面的字和标志、光迹（同色系的装饰）和光迹末尾那颗点。导出成图片，不跟着窗口深浅色变
+/// A card's colors: background, the text and logo on it, the light trail (decoration in the same color family) and the dot at its end. Exported as
+/// an image, so it doesn't follow the window's light/dark mode
 struct CardStyle {
     var bg: Color
-    var fg: Color          // 底上的大标题、标志
-    var trail: Color       // 背后的大光迹
-    var dot: Color         // 光迹末尾的点、标志里的点
-    var variant: Int       // 光迹的位置、角度（每张卡不一样）
-    var showDot = true     // 边说边指那张：卡上另画一圈真正的指示光迹，背景的点就不要了
+    var fg: Color          // big headline and logo on the background
+    var trail: Color       // the big light trail behind
+    var dot: Color         // dot at the end of the light trail, dot in the logo
+    var variant: Int       // position and angle of the light trail (different on each card)
+    var showDot = true     // the pointing card: it draws a real pointer trail loop on the card, so the background dot is dropped
 
     static func rgb(_ v: UInt32, _ a: Double = 1) -> Color {
         Color(.sRGB, red: Double((v >> 16) & 0xFF) / 255, green: Double((v >> 8) & 0xFF) / 255, blue: Double(v & 0xFF) / 255, opacity: a)
@@ -49,7 +55,7 @@ struct CardStyle {
 }
 
 extension InsightStats {
-    /// 有数据的卡片（至少一张）
+    /// Cards that have data (at least one)
     var shareKinds: [ShareCardKind] {
         var k: [ShareCardKind] = []
         if wpm != nil { k.append(.speed) }
@@ -61,11 +67,11 @@ extension InsightStats {
         return k.isEmpty ? [.words] : k
     }
 
-    /// 说了多少字相当于几页纸：按每页 500 字（词）算，卡上写明
+    /// How many pages of paper the spoken words make: 500 words per page, stated on the card
     var pages: Double { Double(words) / 500 }
 }
 
-// MARK: - 卡片
+// MARK: - Cards
 
 struct ShareCard: View {
     static let side: CGFloat = 540
@@ -111,7 +117,7 @@ struct ShareCard: View {
         }
     }
 
-    /// 右上角：哪段时间（连续天数卡写今天的日期）
+    /// Top right: which period (the streak card shows today's date)
     private var corner: String {
         kind == .streak ? InsightFmt.longDate(Date()) : L.t(s.range == .week ? "ins.card.week" : "ins.card.all")
     }
@@ -127,9 +133,9 @@ struct ShareCard: View {
         }
     }
 
-    // MARK: 各张卡
+    // MARK: The cards
 
-    /// 说话速度：大数字 + 半圆表（红色走到我的速度，灰色刻度是打字），下面一颗白色胶囊“比打字快 x 倍”
+    /// Speaking speed: big number + half-circle gauge (red goes up to my speed, the gray tick is typing), below it a white pill "x× faster than typing"
     @ViewBuilder private var speed: some View {
         let wpm = s.wpm ?? 0
         VStack(alignment: .leading, spacing: 14) {
@@ -169,7 +175,7 @@ struct ShareCard: View {
         }
     }
 
-    /// 说了多少字：大数字 +“字，一个都没打”，下面换算成几页纸（每页按 500 字算，卡上写明），一排小纸页
+    /// Words spoken: big number + "words, not one typed", below it converted into pages (500 words per page, stated on the card), a row of small pages
     @ViewBuilder private var words: some View {
         Tile {
             VStack(alignment: .leading, spacing: 0) {
@@ -189,7 +195,7 @@ struct ShareCard: View {
         }
     }
 
-    /// 省下的打字时间：不到两小时写分钟，否则写小时（一位小数）；换算依据写在下面
+    /// Typing time saved: minutes under two hours, otherwise hours (one decimal); the basis for the conversion is written below
     @ViewBuilder private var saved: some View {
         let minutes = s.savedSeconds / 60
         Tile {
@@ -209,7 +215,7 @@ struct ShareCard: View {
         }
     }
 
-    /// 边说边指：两块白色数字（指了几处、截了几张图）+ 一句话
+    /// Pointing while talking: two white number blocks (places pointed at, screenshots taken) + one sentence
     @ViewBuilder private var pointing: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 14) {
@@ -217,7 +223,7 @@ struct ShareCard: View {
                 Tile(padding: 24) { small(s.shots, L.t("ins.point.shots")) }
             }
             .fixedSize(horizontal: false, vertical: true)
-            .overlay { PointerLoop() }   // 像录制时鼠标指示那样，一圈光迹把两个数字圈起来
+            .overlay { PointerLoop() }   // a light trail loops around the two numbers, the way the mouse pointer indicator does while recording
             .padding(.vertical, 14)
             Text(L.t("ins.card.pointCaption")).font(.system(size: 22, weight: .semibold)).foregroundStyle(st.fg).lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
@@ -233,7 +239,7 @@ struct ShareCard: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    /// 连续天数（不到 2 天时换成用了几天）+ 最近 20 周的格子 + 一共说了多少字
+    /// Streak (days used instead when under 2 days) + grid of the last 20 weeks + total words spoken
     @ViewBuilder private var streak: some View {
         let inRow = s.streak >= 2
         Tile {
@@ -249,7 +255,7 @@ struct ShareCard: View {
         }
     }
 
-    /// 在哪些 App 里说：图标、名字、横条、次数（最多 5 个）
+    /// Which apps you talk in: icon, name, bar, count (at most 5)
     @ViewBuilder private var apps: some View {
         let top = Array(s.apps.prefix(5))
         let peak = max(1, top.first?.count ?? 1)
@@ -280,7 +286,7 @@ struct ShareCard: View {
     }
 }
 
-/// 白色圆角块（数字都放在这里面）
+/// White rounded block (all numbers go in one)
 private struct Tile<C: View>: View {
     var padding: CGFloat = 28
     @ViewBuilder var content: C
@@ -292,7 +298,7 @@ private struct Tile<C: View>: View {
     }
 }
 
-/// 白块里的大数字（墨色、紧一点的字距）
+/// Big number inside a white block (ink color, slightly tighter letter spacing)
 private struct Number: View {
     var text: String
     var size: CGFloat
@@ -303,8 +309,9 @@ private struct Number: View {
     }
 }
 
-/// 背后的大光迹：鼠标指示画出来的那种线，绕一圈多一点，末尾一颗点停在卡片边上（露出半颗，不压到字）。
-/// 每张卡停的位置、大小、角度不同；同色系，只做装饰
+/// The big light trail behind: the kind of line the mouse pointer indicator draws, a little more than one loop,
+/// its end dot resting on the card edge (half showing, not over the text).
+/// Each card has a different position, size and angle; same color family, purely decorative
 private struct TrailBackground: View {
     var style: CardStyle
     var body: some View {
@@ -321,16 +328,16 @@ private struct TrailBackground: View {
         .environment(\.layoutDirection, .leftToRight)
     }
 
-    /// 略往外扩的椭圆螺线（转 1.1 圈），整体挪到末尾正好落在指定的卡片边上
+    /// A slightly outward-growing elliptical spiral (1.1 turns), shifted so its end lands exactly on the given card edge
     static func trail(_ variant: Int, _ size: CGSize) -> (Path, CGPoint) {
-        // (末尾落点 x, y（按边长）, 末尾朝哪个方向离开圆心（度，0 = 右、90 = 下）, 半径 x, y, 旋转角度)
+        // (end point x, y (relative to the side length), direction the end leaves the center (degrees, 0 = right, 90 = down), radius x, y, rotation)
         let v: [(CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat)] = [
-            (1.00, 0.80, 0, 0.54, 0.38, -12),     // 说话速度：右边偏下
-            (0.56, 1.00, 90, 0.50, 0.40, 16),     // 字数：底边
-            (0.00, 0.80, 180, 0.50, 0.38, 18),    // 省下的时间：左边偏下
-            (0.64, 0.00, 270, 0.52, 0.36, -10),   // 边说边指：顶边
-            (1.00, 0.42, 0, 0.46, 0.46, 8),       // 连续天数：右边
-            (0.30, 0.00, 270, 0.50, 0.36, 14),    // App：顶边
+            (1.00, 0.80, 0, 0.54, 0.38, -12),     // speaking speed: right side, lower
+            (0.56, 1.00, 90, 0.50, 0.40, 16),     // words: bottom edge
+            (0.00, 0.80, 180, 0.50, 0.38, 18),    // time saved: left side, lower
+            (0.64, 0.00, 270, 0.52, 0.36, -10),   // pointing: top edge
+            (1.00, 0.42, 0, 0.46, 0.46, 8),       // streak: right side
+            (0.30, 0.00, 270, 0.50, 0.36, 14),    // apps: top edge
         ]
         let (tx, ty, dir, rx, ry, rot) = v[variant % v.count]
         let w = size.width, h = size.height
@@ -355,7 +362,8 @@ private struct TrailBackground: View {
     }
 }
 
-/// 边说边指那张卡上的“指示光迹”：贴着两块数字外面绕一圈多一点（方圆形，不压到数字），白线、红色的头，和录制时鼠标指示一样
+/// The "pointer trail" on the pointing card: a little more than one loop just outside the two number blocks (squircle, not over the numbers),
+/// white line, red head, same as the mouse pointer indicator while recording
 private struct PointerLoop: View {
     var body: some View {
         GeometryReader { g in
@@ -363,12 +371,12 @@ private struct PointerLoop: View {
             let c = CGPoint(x: w / 2, y: h / 2)
             let rx = w / 2 + 16, ry = h / 2 + 15
             let turn: CGFloat = 2.25 * .pi
-            let aEnd: CGFloat = -0.2 * .pi   // 收在右上角往外
+            let aEnd: CGFloat = -0.2 * .pi   // ends at the top right heading outward
             let pts: [CGPoint] = (0...220).map { i in
                 let t = CGFloat(i) / 220
                 let a = aEnd - turn + t * turn
                 let k = 0.985 + 0.07 * t
-                // 超椭圆（n = 5）：贴着圆角矩形走
+                // Superellipse (n = 5): follows a rounded rectangle
                 let cx = cos(a), cy = sin(a)
                 let x = rx * k * (cx < 0 ? -1 : 1) * pow(abs(cx), 0.4)
                 let y = ry * k * (cy < 0 ? -1 : 1) * pow(abs(cy), 0.4)
@@ -389,7 +397,7 @@ private struct PointerLoop: View {
     }
 }
 
-/// 速度表：半圆刻度，红色走到我的速度（末尾一颗红点），灰色短刻度是打字的速度
+/// Speed gauge: half-circle scale, red goes up to my speed (a red dot at its end), the short gray tick is typing speed
 private struct SpeedGauge: View {
     var speak: Double
     var typing: Double
@@ -418,7 +426,7 @@ private struct SpeedGauge: View {
     }
 }
 
-/// 一叠小纸页：说了几页就画几张（最多 8 张，多了就叠起来）
+/// A stack of small pages: one per page spoken (at most 8, more get stacked)
 private struct PageStack: View {
     var count: Int
     var body: some View {
@@ -445,7 +453,7 @@ private struct PageStack: View {
     }
 }
 
-/// 卡片底部的标志：声线 + 点 + Say Here（颜色跟着卡片）
+/// The logo at the bottom of the card: voice line + dot + Say Here (colors follow the card)
 private struct CardLogo: View {
     var fg: Color
     var dot: Color
@@ -463,11 +471,11 @@ private struct CardLogo: View {
             }
             Text("Say Here").font(.system(size: 21, weight: .bold)).kerning(-0.4).foregroundStyle(fg)
         }
-        .environment(\.layoutDirection, .leftToRight)   // 标志不跟着从右往左排
+        .environment(\.layoutDirection, .leftToRight)   // the logo doesn't flip right-to-left
     }
 }
 
-/// 卡片里的活跃格子（没有月份、星期，格子更大）
+/// The activity grid on the card (no months or weekdays, bigger cells)
 private struct CardGrid: View {
     var perDay: [Date: Int]
     var weeks: Int
@@ -493,12 +501,12 @@ private struct CardGrid: View {
                 }
             }
         }
-        .frame(height: 139)   // 卡片里白块内宽 404：20 列，格子约 16.4，7 行 + 6 个间隔
+        .frame(height: 139)   // white block inner width on the card is 404: 20 columns, cells about 16.4, 7 rows + 6 gaps
         .environment(\.layoutDirection, .leftToRight)
     }
 }
 
-// MARK: - 面板
+// MARK: - Panel
 
 struct SharePanel: View {
     var stats: InsightStats
@@ -576,12 +584,12 @@ struct SharePanel: View {
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
-        // 从右往左的语言里面板是镜像的（“上一张”在右边）：方向键跟着按钮的位置走
+        // In right-to-left languages the panel is mirrored ("previous" on the right): arrow keys follow the buttons' positions
         .keyboardShortcut((icon == .prev) != L.isRightToLeft ? .leftArrow : .rightArrow, modifiers: [])
         .help(L.t(icon == .prev ? "ins.share.prev" : "ins.share.next"))
     }
 
-    // MARK: 操作
+    // MARK: Actions
 
     private var actions: some View {
         ViewThatFits(in: .horizontal) {
@@ -662,7 +670,8 @@ struct SharePanel: View {
         ShareExport.copy(r)
         ShareExport.open(site, text: ShareExport.text(kind, stats))
         note = L.t("ins.share.pasteHint")
-        // 发帖页一打开，浏览器就把这个面板挡住了：屏幕顶上再浮一句（不写进帖子正文，免得用户忘了删就发出去）
+        // Once the compose page opens, the browser covers this panel: float a line at the top of the screen too (not in the post text,
+        // so the user can't forget to delete it and post it)
         ShareHint.shared.show(L.t("ins.share.pasteToast"))
     }
 
@@ -673,9 +682,10 @@ struct SharePanel: View {
     }
 }
 
-/// 打开 X / LinkedIn 发帖页时屏幕顶上浮的一句“图片已复制 · 在帖子里按 ⌘V 粘贴”，4.5 秒后淡出。
-/// 浮在浏览器上面（状态栏那一层），不接鼠标、不抢焦点（不影响在网页里按 ⌘V），切到别的 App 也不藏起来；
-/// 出现在鼠标所在的屏幕（刚在这块屏幕上点了按钮，浏览器多半也开在这里）
+/// The line floated at the top of the screen when opening the X / LinkedIn compose page, "Image copied · press ⌘V in your post to add it";
+/// fades out after 4.5 seconds.
+/// Floats above the browser (the status bar level), ignores the mouse, doesn't take focus (⌘V in the web page still works), doesn't hide when switching apps;
+/// shows on the screen the mouse is on (the button was just clicked on that screen, so the browser most likely opened there too)
 @MainActor
 final class ShareHint {
     static let shared = ShareHint()
@@ -709,10 +719,10 @@ final class ShareHint {
         let p = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         p.isOpaque = false
         p.backgroundColor = .clear
-        p.hasShadow = false            // 影子在 SwiftUI 里画（四周留了空）
+        p.hasShadow = false            // shadow drawn in SwiftUI (space left around it)
         p.level = .statusBar
         p.ignoresMouseEvents = true
-        p.hidesOnDeactivate = false    // 面板默认在 App 失去焦点时藏起来，而浏览器一打开我们就失去焦点了
+        p.hidesOnDeactivate = false    // panels hide by default when the app loses focus, and we lose focus as soon as the browser opens
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
         p.isReleasedWhenClosed = false
         return p
@@ -731,13 +741,13 @@ private struct ShareHintView: View {
         .background(Capsule().fill(CardStyle.rgb(0x141414, 0.94)))
         .overlay(Capsule().strokeBorder(CardStyle.white.opacity(0.12), lineWidth: 1))
         .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
-        .padding(18)   // 给影子留地方
+        .padding(18)   // room for the shadow
         .fixedSize()
         .environment(\.layoutDirection, L.isRightToLeft ? .rightToLeft : .leftToRight)
     }
 }
 
-/// 系统分享菜单要挂在一个 NSView 上：拿“更多”按钮背后的这个空视图
+/// The system share menu has to attach to an NSView: use this empty view behind the "More" button
 final class ShareAnchor {
     weak var view: NSView?
 }
@@ -752,7 +762,7 @@ private struct ShareAnchorView: NSViewRepresentable {
     func updateNSView(_ v: NSView, context: Context) { anchor.view = v }
 }
 
-// MARK: - 导出
+// MARK: - Export
 
 @MainActor
 enum ShareExport {
@@ -765,7 +775,7 @@ enum ShareExport {
 
     enum Site { case x, linkedIn }
 
-    /// 卡片画成 1080×1080 的 PNG
+    /// Render the card as a 1080×1080 PNG
     static func render(_ kind: ShareCardKind, _ s: InsightStats) -> Rendered? {
         let r = ImageRenderer(content: ShareCard(kind: kind, s: s))
         r.scale = 2
@@ -778,7 +788,7 @@ enum ShareExport {
         return Rendered(image: img, png: png)
     }
 
-    /// 图片放进剪贴板（PNG + TIFF，各 App 都能粘）
+    /// Put the image on the clipboard (PNG + TIFF, so every app can paste it)
     static func copy(_ r: Rendered) {
         let pb = NSPasteboard.general
         pb.clearContents()
@@ -795,7 +805,7 @@ enum ShareExport {
         return "Say Here " + f.string(from: Date()) + ".png"
     }
 
-    /// 系统分享用：写到临时目录（隔空投送、邮件附件拿到的是这个文件名）
+    /// For system share: write to a temp folder (AirDrop and mail attachments get this file name)
     static func tempFile(_ png: Data) -> URL? {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("SayHere-Share", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -803,19 +813,20 @@ enum ShareExport {
         return (try? png.write(to: url, options: .atomic)) != nil ? url : nil
     }
 
-    /// 预填的帖子（跟界面语言）：第一行是“我”的成绩，空一行说 Say Here 是什么、邀请对方试试并附链接，最后一个话题标签。
-    /// 看到帖子的人多半没听说过 Say Here，所以第二段要一句话讲清楚它干什么，而不只是“你也来试试”
+    /// The prefilled post (in the UI language): first line is "my" result, then after a blank line what Say Here is,
+    /// inviting the reader to try it with the link, and a hashtag at the end.
+    /// Most people who see the post have never heard of Say Here, so the second paragraph needs one sentence on what it does, not just "try it too"
     static func text(_ kind: ShareCardKind, _ s: InsightStats) -> String {
         headline(kind, s) + "\n\n" + L.t("ins.share.cta", link) + "\n\n#SayHere"
     }
 
     private static func headline(_ kind: ShareCardKind, _ s: InsightStats) -> String {
         switch kind {
-        case .speed, .words, .saved, .apps:   // 说话速度、字数、省下的时间、App：都用“说了多少字、比打字快几倍”这一句
+        case .speed, .words, .saved, .apps:   // speaking speed, words, time saved, apps: all use the "words spoken, times faster than typing" sentence
             if let x = s.speedup, x >= 1.05 {
                 return L.t(s.range == .week ? "ins.share.textWeek" : "ins.share.textAll", Fmt.number(s.words), InsightFmt.ratio(x))
             }
-            // 卡片上写着“近 7 天”时，帖子也要说是最近 7 天，别读成一共
+            // When the card says "Last 7 days", the post must say the last 7 days too, so it isn't read as a total
             return L.t(s.range == .week ? "ins.share.textWordsWeek" : "ins.share.textWords", Fmt.number(s.words))
         case .pointing:
             return L.t(s.range == .week ? "ins.share.textPointWeek" : "ins.share.textPoint", Fmt.number(s.points))
@@ -824,11 +835,11 @@ enum ShareExport {
         }
     }
 
-    /// 打开 X / LinkedIn 网页版的发帖页，预填一句话和链接（图片要用户自己粘贴）
+    /// Open the X / LinkedIn web compose page, prefilled with a sentence and the link (the user pastes the image themselves)
     static func open(_ site: Site, text: String) {
         let url: String
         switch site {
-        case .x: url = "https://x.com/intent/post?text=" + enc(text)   // 链接已经在正文里，不再用 url 参数（那样会接在最后、排在话题标签后面）
+        case .x: url = "https://x.com/intent/post?text=" + enc(text)   // the link is already in the text, so no url parameter (that would append it at the end, after the hashtag)
         case .linkedIn: url = "https://www.linkedin.com/feed/?shareActive=true&text=" + enc(text)
         }
         if let u = URL(string: url) { NSWorkspace.shared.open(u) }
@@ -841,7 +852,7 @@ enum ShareExport {
     }
 }
 
-// MARK: - 预览（--main-preview share / cards，截图核对用）
+// MARK: - Preview (--main-preview share / cards, for checking screenshots)
 
 struct SharePreview: View {
     var cards = false
@@ -849,7 +860,7 @@ struct SharePreview: View {
         let range = InsightRange(rawValue: UserDefaults.standard.string(forKey: "insightsRange") ?? "") ?? .week
         let s = InsightStats.make(History.shared.usage, range: range)
         if cards {
-            // 一行三张，按导出的样子缩到 0.6
+            // Three per row, scaled to 0.6 of the exported size
             let rows = stride(from: 0, to: s.shareKinds.count, by: 3).map { Array(s.shareKinds[$0..<min($0 + 3, s.shareKinds.count)]) }
             VStack(alignment: .leading, spacing: 24) {
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
@@ -865,7 +876,7 @@ struct SharePreview: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(MP.chrome)
             .onAppear {
-                // 环境变量 SAYHERE_CARD_EXPORT=前缀：把每张卡按导出的样子（ImageRenderer）写成 PNG
+                // Environment variable SAYHERE_CARD_EXPORT=prefix: write each card as a PNG the way it's exported (ImageRenderer)
                 guard let prefix = ProcessInfo.processInfo.environment["SAYHERE_CARD_EXPORT"] else { return }
                 for k in s.shareKinds {
                     try? ShareExport.render(k, s)?.png.write(to: URL(fileURLWithPath: "\(prefix)-\(k.rawValue).png"))
@@ -874,7 +885,7 @@ struct SharePreview: View {
         } else {
             SharePanel(stats: s, close: {}).frame(maxWidth: .infinity, maxHeight: .infinity).background(MP.chrome)
                 .onAppear {
-                    // 环境变量 SAYHERE_TOAST_SHOT=路径：真的浮出那句提示，只截这个提示窗口
+                    // Environment variable SAYHERE_TOAST_SHOT=path: actually float that hint and capture only the hint window
                     guard let path = ProcessInfo.processInfo.environment["SAYHERE_TOAST_SHOT"] else { return }
                     ShareHint.shared.show(L.t("ins.share.pasteToast"), seconds: 2)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {

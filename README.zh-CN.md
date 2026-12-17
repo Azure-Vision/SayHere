@@ -22,24 +22,41 @@
 </p>
 
 <p align="center">
-  <img src="assets/demo.gif" width="800" alt="按住 fn，一边说“这个按钮比另外两个低，帮我对齐”，一边用红色激光笔圈住那个按钮；松开后，文字和标好位置的截图一起贴进 Claude，Claude 随即改好了 CSS。">
+  <a href="https://say.here/zh-Hans/#film"><img src="assets/launch-poster.zh-CN.png" width="720" alt="播放 52 秒的 Say Here 短片（英文原声，中文字幕）：“How do you show AI this?”"></a>
 </p>
 
 按住 <kbd>fn</kbd> 说话；光靠嘴说不清的时候，晃一晃鼠标，激光笔就亮起来，Say Here 会把你指的地方截下来。松开 fn，整理好的文字连同标了位置的截图，直接贴进你正在用的 App：AI 对话框、Claude Code、Slack、微信、邮件都行。
 
 Say Here 是一个常驻顶栏的原生小工具，目前在公测（Beta）。这个仓库就是 Mac 版 App 的完整源码。
 
+<p align="center">
+  <a href="https://say.here/download"><b>下载 Mac 版</b></a> · <a href="#从源码编译">从源码编译</a> · <a href="https://say.here/zh-Hans/">官网</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Azure-Vision/SayHere/stargazers">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/star-dark.zh-CN.png">
+      <img src="assets/star-light.zh-CN.png" width="720" alt="如果 Say Here 帮你省下了时间，欢迎在 GitHub 上点个 Star。Star 能让更多 Mac 用户发现它。">
+    </picture>
+  </a>
+</p>
+
 ## 为什么做它
 
 坐在同事旁边，你只要指着屏幕说一句“这个，跟另外两个对齐”。换成跟 AI 说，就得打一长串：“定价页中间那张 Pro 卡片上的 Choose 按钮，比左右两个低了大约 12 像素……”
 
-Say Here 让你像跟同事说话一样跟 AI 说话：它把你说的话，和你说话时指过、点过、划选过的每一处截图，按时间对齐交给对方。大多数 Agent 看不了视频，一口气塞十几张图又费 token，所以给 Agent 的版本以文字为主，截图只写文件路径，文字说不清时它再去打开。
+Say Here 让你像跟同事说话一样跟 AI 说话：它把你说的话，和你说话时指过、划选过的每一处截图，按时间对齐交给对方。大多数 Agent 看不了视频，一口气塞十几张图又费 token，所以给 Agent 的版本以文字为主，截图只写文件路径，文字说不清时它再去打开。
+
+<p align="center">
+  <img src="assets/demo.gif" width="800" alt="按住 fn，一边说“这个按钮比另外两个低，帮我对齐”，一边用红色激光笔圈住那个按钮；松开后，文字和标好位置的截图一起贴进 Claude，Claude 随即改好了 CSS。">
+</p>
 
 ## 功能
 
 - **按住说话**：默认 <kbd>fn</kbd>，也可以换成单个修饰键（比如右 <kbd>⌥</kbd>）、组合键或鼠标按键。可以按住说、松开停，也可以按一下开始、再按一下结束。
 - **激光笔**：说话时晃一晃或绕个圈就是“指”。能认出打勾、打叉和箭头。想指得更准，也可以改成按住某个键时才算“指”。
-- **点击、拖拽、划选都会记下来**：每个操作一张局部截图和一张全屏截图，标出位置。划选的文字通过系统辅助功能逐字读取，读不到时用 OCR。多块屏幕也支持。
+- **划选也会记下来**：边说边拖动划选，划选的地方会有一张局部截图和一张全屏截图，标出位置。划选的文字通过系统辅助功能逐字读取，读不到时用 OCR。单纯的点击不记。多块屏幕也支持。
 - **云端或本机转写**：云端是边说边转，松开后约 0.2 秒出字；本机转写用 [WhisperKit](https://github.com/argmaxinc/WhisperKit) 跑 Whisper，声音不出这台 Mac。
 - **可选的整理**：去掉“嗯”“那个”和说错重来的部分，参照屏幕上的文字改正听错的人名和术语，保留你说话的风格。原文一直保留。
 - **按目标 App 贴不同的版本**：Agent、终端、代码编辑器拿到带绝对路径的 Markdown；微信、iMessage、飞书这类聊天软件拿到图文混排；Slack、ChatGPT 拿到文字和附件。光标不在输入框里时，结果放在剪贴板，并弹出一张可以修改的卡片。
@@ -55,10 +72,10 @@ Say Here 让你像跟同事说话一样跟 AI 说话：它把你说的话，和�
              │                    云端或本机   可选     到你正在用的 App
              ├─ 声音（麦克风）
              ├─ 屏幕（ScreenCaptureKit）
-             └─ 点击、拖拽、划选、激光笔
+             └─ 划选、激光笔
 ```
 
-1. **录制**：按住期间录下你的声音和光标所在的那块屏幕，并记下点击、拖拽、划选和“指”的动作。截图在每个动作发生的那一刻实时截取。
+1. **录制**：按住期间录下你的声音和光标所在的那块屏幕，并记下划选（拖动）和“指”的动作，点击不记。截图在每个动作发生的那一刻实时截取。
 2. **转写**：每个词都带时间戳，所以每个动作都能对到你当时正在说的那句话。
 3. **整理（可选）**：去掉口头禅，对照屏幕上的文字改正听错的词。
 4. **生成笔记**：以你说的话为主线，每个动作单独一行、以 `>` 开头，写在它所属的那段话上面。界面语言是中文时，动作描述也是中文：
@@ -81,7 +98,7 @@ Say Here 让你像跟同事说话一样跟 AI 说话：它把你说的话，和�
 ├── 1.jpg  1-full.jpg  1.txt   第 1 个动作的局部截图、全屏截图、全屏 OCR 文字
 ├── rec.mp4           完整录屏（默认保留 1 天）
 ├── transcript.json   带时间戳的转写（含整理前的原文）
-└── events.jsonl      每行一条鼠标事件
+└── events.jsonl      每行一条记下的鼠标动作（移动、划选、指示）
 ```
 
 给 Agent 看的读法说明是 [`Resources/AGENT_GUIDE.md`](Resources/AGENT_GUIDE.md)（线上地址 [say.here/agent.md](https://say.here/agent.md)），每个对话里读一遍就够了。
@@ -236,7 +253,7 @@ Sources/SayHere/       App 源码
 
 ## 参与贡献
 
-欢迎报告问题、提建议和提交 Pull Request。编译、运行内置自检和代码风格见 [CONTRIBUTING.md](CONTRIBUTING.md)（英文）。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
+欢迎报告问题、提建议和提交 Pull Request。代码注释统一用英文。编译、运行内置自检和代码风格见 [CONTRIBUTING.md](CONTRIBUTING.md)（英文）。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
 
 ## 许可证
 
@@ -248,3 +265,9 @@ Sources/SayHere/       App 源码
 - [Sparkle](https://sparkle-project.org)：自动更新
 - [Inter](https://rsms.me/inter/)（SIL Open Font License）：用于安装包界面
 - 感谢 [ztlllll](https://github.com/ztlllll) 对 Say Here 的贡献
+
+---
+
+<p align="center">
+  如果 Say Here 对你有用，<a href="https://github.com/Azure-Vision/SayHere/stargazers">在 GitHub 上点个 ★</a>，能让更多人发现它。谢谢！
+</p>

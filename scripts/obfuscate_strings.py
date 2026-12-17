@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""把有价值的字符串（目标 App 的 bundle id、AX 属性名等）混淆成 base64，
-让装出去的二进制里 strings 看不到明文。算法和 Sources/SayHere/Obf.swift 一致：
-  obf[i] = plain[i] ^ KEY[i % len(KEY)] ^ (i & 0xFF)   然后 base64
-XOR 可逆，解码是同一步。不是加密，只是抬高静态逆向的门槛。
+"""Obfuscates valuable strings (target apps' bundle ids, AX attribute names, etc.) into base64,
+so `strings` on the shipped binary doesn't show them in plain text. Same algorithm as Sources/SayHere/Obf.swift:
+  obf[i] = plain[i] ^ KEY[i % len(KEY)] ^ (i & 0xFF)   then base64
+XOR is reversible: decoding is the same step. Not encryption, just a higher bar for static reverse engineering.
 
-用法：
-  scripts/obfuscate_strings.py swift com.a.b com.c.d   # 打印 Obf.s("…") /* 明文 */，粘进 swift
-  scripts/obfuscate_strings.py encode <明文...>          # 只打印 base64
-  scripts/obfuscate_strings.py decode <base64...>        # 解回明文（核对 swift 里的 blob）
-  scripts/obfuscate_strings.py selftest                  # 自测算法可逆
+Usage:
+  scripts/obfuscate_strings.py swift com.a.b com.c.d   # prints Obf.s("…") /* plaintext */ to paste into Swift
+  scripts/obfuscate_strings.py encode <plaintext...>     # prints only the base64
+  scripts/obfuscate_strings.py decode <base64...>        # decodes back to plaintext (to check a blob in Swift)
+  scripts/obfuscate_strings.py selftest                  # self-test: the algorithm round-trips
 
-换 KEY 要同时改 Obf.swift 并重新生成所有 blob。"""
+Changing KEY means changing Obf.swift too and regenerating every blob."""
 import sys
 import base64
 

@@ -1,7 +1,7 @@
 import AppKit
 import QuartzCore
 
-/// 激光笔和标记可选的颜色
+/// Colors available for the laser pointer and marks
 enum PointerColor: String, CaseIterable {
     case red, orange, yellow, green, blue, purple, pink
 
@@ -22,12 +22,12 @@ enum PointerColor: String, CaseIterable {
         }
     }
 
-    /// 光迹中间的芯：同色、偏白
+    /// The trail's core: the same color, toward white
     var core: NSColor { color.blended(withFraction: 0.78, of: .white) ?? .white }
 
     var name: String { L.t("color." + rawValue) }
 
-    /// 菜单里的小色块
+    /// The small color swatch in the menu
     var swatch: NSImage {
         let c = color
         let img = NSImage(size: NSSize(width: 12, height: 12), flipped: false) { r in
@@ -39,22 +39,22 @@ enum PointerColor: String, CaseIterable {
     }
 }
 
-/// 晃动指示的灵敏度。滑杆上是 0（最不灵敏，要用力来回晃）~ 1（最灵敏），默认在正中间 0.5。
-/// 滑杆的 0~1 对应内部强度 0~1.5：2026-11 把上限往灵敏的一头加长了一截（用户反馈原来的最大值都还嫌不够灵敏），
-/// 原来的最大值在现在滑杆的 2/3 处；默认从原来的 0.5 调到 0.75（滑杆正中）。
-/// 各项阈值在四个参考点（强度 0 / 0.5 / 1 / 1.5）之间线性插值。
+/// Wiggle-to-point sensitivity. The slider goes from 0 (least sensitive, needs a vigorous back-and-forth) to 1 (most sensitive), default in the middle at 0.5.
+/// Slider 0–1 maps to internal strength 0–1.5: in 2026-11 the range was extended at the sensitive end (feedback: even the old maximum wasn't sensitive enough),
+/// so the old maximum now sits at 2/3 of the slider; the default went from the old 0.5 to 0.75 (the slider's middle).
+/// Each threshold is linearly interpolated between four reference points (strength 0 / 0.5 / 1 / 1.5).
 enum PointerSensitivity {
     static let maxStrength = 1.5
     static let defaultValue = 0.5
 
-    /// 滑杆上的值 0~1
+    /// Slider value 0–1
     static var value: Double {
         get {
             let d = UserDefaults.standard
             if let v = d.object(forKey: "pointerSensitivity2") as? Double { return min(1, max(0, v)) }
-            // 旧版本存的（强度 0~1）：换算到新滑杆上，用户调好的手感不变
+            // Saved by older versions (strength 0–1): converted to the new slider so the feel the user tuned stays the same
             if let v = d.object(forKey: "pointerSensitivity") as? Double { return min(1, max(0, v)) / maxStrength }
-            switch d.string(forKey: "pointerSensitivity") {   // 更早的版本存的是三档
+            switch d.string(forKey: "pointerSensitivity") {   // Even older versions saved one of three levels
             case "low": return 0
             case "medium": return 0.5 / maxStrength
             case "high": return 1 / maxStrength
@@ -64,10 +64,10 @@ enum PointerSensitivity {
         set { UserDefaults.standard.set(min(1, max(0, newValue)), forKey: "pointerSensitivity2") }
     }
 
-    /// 滑杆值 → 内部强度 0~1.5
+    /// Slider value → internal strength 0–1.5
     static func strength(_ v: Double) -> Double { min(1, max(0, v)) * maxStrength }
 
-    /// 给人看的档位名
+    /// Level name shown to people
     static func label(_ v: Double) -> String {
         switch v {
         case ..<0.2: return L.t("sensitivity.l0")
@@ -79,20 +79,20 @@ enum PointerSensitivity {
     }
 
     struct Params {
-        var activity: ClosedRange<Double>    // 1.2 秒内走的路程（pt）：从开始有反应到满
-        var passes: ClosedRange<Double>      // 路程 ÷ 轨迹范围：在同一块地方来回经过几遍（直线移动 = 1）；范围大时靠这个判断
-        var reversals: ClosedRange<Double>   // 方向反转次数
-        var wiggleExponent: Double           // “原地打转比例”的指数，越大越严格
+        var activity: ClosedRange<Double>    // Distance moved in 1.2 s (pt): from first response to full
+        var passes: ClosedRange<Double>      // Distance ÷ trail extent: how many times it passed over the same spot (straight move = 1); decides it when the extent is large
+        var reversals: ClosedRange<Double>   // Direction reversals
+        var wiggleExponent: Double           // Exponent of the "circling in place" ratio; larger is stricter
     }
 
     private static let anchors: [Params] = [
-        Params(activity: 80...450, passes: 2.2...3.2, reversals: 1.5...3.5, wiggleExponent: 2),     // 强度 0
+        Params(activity: 80...450, passes: 2.2...3.2, reversals: 1.5...3.5, wiggleExponent: 2),     // Strength 0
         Params(activity: 30...220, passes: 1.6...2.4, reversals: 0.5...2.5, wiggleExponent: 1.5),   // 0.5
-        Params(activity: 20...150, passes: 1.3...1.9, reversals: 0.3...1.8, wiggleExponent: 1),     // 1（原来的最大值）
+        Params(activity: 20...150, passes: 1.3...1.9, reversals: 0.3...1.8, wiggleExponent: 1),     // 1 (the old maximum)
         Params(activity: 12...100, passes: 1.25...1.75, reversals: 0.2...1.5, wiggleExponent: 0.8),  // 1.5
     ]
 
-    /// 内部强度（0~1.5，见 strength）→ 各项阈值
+    /// Internal strength (0–1.5, see strength) → thresholds
     static func params(_ s: Double) -> Params {
         let x = min(maxStrength, max(0, s)) * 2
         let i = min(anchors.count - 2, Int(x)), f = x - Double(i)
@@ -106,102 +106,103 @@ enum PointerSensitivity {
     }
 }
 
-/// “用鼠标指”的手势：一边说话一边在某处来回晃动或绕圈。
+/// The "point with the mouse" gesture: wiggling or circling somewhere while talking.
 ///
-/// 每帧采样一次光标位置，看最近 1.2 秒的轨迹：
-/// - 走了多少路（路程），越多越明显；
-/// - 来回程度：路程里有多少是在原地打转（1 - 起点到终点的距离 / 路程），直线移动接近 0；
-/// - 方向反转次数（带 10pt 回差，手抖不算）；
-/// - 集中在一处：范围小，或者范围大但在同一块地方来回经过了好几遍（路程 ÷ 范围）——用力大幅晃、大幅慢慢来回扫、
-///   绕大圈也算，只有横扫大半个屏幕（> 900pt）才逐渐不算；
-/// - 来回对称：两个方向差不多快（逐行扫读是慢慢往右、一下甩回，不算）。
-/// 几项相乘得到 0~1 的强度（阈值随灵敏度变化），再平滑（起来快、退得慢）；已经亮起时按更灵敏的标准维持。
-/// 强度够高就算“在指这里”（激光笔亮起）；停手（0.25 秒内几乎不动）或强度退下去时记一个“指向”事件（之后会截图）。
-/// 停手后从头开始判断，再晃马上又能亮。
-/// 截图和激光笔一一对应：只有激光笔亮过的那次指示才记“指向”，从亮起的那一刻算起，截图的那一刻也还亮着（见 laserOn）。
-/// 用户反馈（ndt3）：轻轻晃了一下，强度要等移过来的那段滑出窗口才够，判定亮起的同一帧又判定停手，激光笔一帧都没画，却照样截了图
+/// Samples the pointer position every frame and looks at the last 1.2 s of trail:
+/// - how far it moved (distance): the more, the clearer;
+/// - back-and-forth: how much of the distance was circling in place (1 - start-to-end distance / distance); a straight move is close to 0;
+/// - direction reversals (with 10 pt hysteresis, so hand tremor doesn't count);
+/// - concentrated in one spot: a small extent, or a large one passed over several times in the same place (distance ÷ extent): vigorous wide wiggles, slow wide
+///   back-and-forth sweeps and big circles count too; only sweeping across most of the screen (> 900 pt) gradually stops counting;
+/// - symmetric back-and-forth: both directions about equally fast (reading line by line moves slowly right and flicks back, which doesn't count).
+/// Multiplied together they give a strength of 0–1 (thresholds depend on sensitivity), then smoothed (quick to rise, slow to fall); once lit it's kept by a more sensitive standard.
+/// High enough strength counts as "pointing here" (the laser lights up); stopping (barely moving within 0.25 s) or the strength falling records a "pointing" event (a screenshot follows).
+/// After stopping, judging starts over, so wiggling again lights it right away.
+/// Screenshots and the laser match one to one: only a gesture where the laser lit up records "pointing", counted from the moment it lit, and it's still lit at the moment of the screenshot (see laserOn).
+/// Feedback (ndt3): after a light wiggle, the strength only got high enough once the move-in part slid out of the window; it was judged lit and stopped in the same frame,
+/// so the laser never drew a single frame, yet a screenshot was taken anyway
 final class PointingTracker {
     struct Sample { var t: Double; var p: CGPoint }
 
-    /// 平滑后的强度 0~1
+    /// Smoothed strength 0–1
     private(set) var level: Double = 0
-    /// 是否已判定为“在指这里”（会截图）
+    /// Whether it's judged as "pointing here" (a screenshot will be taken)
     private(set) var isPointing = false
-    /// 在指，并且最近 0.3 秒内轨迹仍然像在指（变成移向别处时立刻熄灭，不等强度慢慢退下去）
+    /// Pointing, and the trail still looked like pointing within the last 0.3 s (goes dark immediately once it turns into moving elsewhere, without waiting for the strength to fall)
     var isShowing: Bool { isPointing && (lastT ?? 0) - lastStrongT < 0.3 }
-    /// 激光笔该不该亮着：提示层（录制时、设置里的试验区）只按这个画，“指向”也只从它亮过的指示里记——
-    /// 用户看到激光笔就知道这里会截图，没看到就不会。每帧 step 之后读。
-    /// isShowing，或者这次亮起还不到 minShown 秒（指示已经结束了也接着亮完：只闪一两帧用户注意不到，图却截了）。
-    /// 按下鼠标（点击、拖拽）、录制结束时马上熄掉（reset(final:)）
+    /// Whether the laser should be lit: the overlay (while recording, and the try area in Settings) draws only by this, and "pointing" is recorded only from gestures where it lit up:
+    /// if the user sees the laser, they know a screenshot will be taken here, and if not, none will be. Read after step every frame.
+    /// isShowing, or this lighting started less than minShown seconds ago (finishes lighting even if the gesture already ended: a flash of one or two frames goes unnoticed, yet the screenshot would be taken).
+    /// Goes dark at once on mouse-down (click, drag) or when recording ends (reset(final:))
     var laserOn: Bool { isShowing || (lastT ?? 0) < holdUntil }
-    /// 激光笔一旦亮起，至少亮这么久（秒）
+    /// Once lit, the laser stays lit at least this long (seconds)
     static let minShown = 0.4
-    /// 够上阈值时手已经停下这么久（秒）的不算（见 step）
+    /// If the hand had already stopped this long (seconds) when the threshold was reached, it doesn't count (see step)
     static let staleOnset = 0.15
-    /// 激光笔马上熄掉的时候（录制结束提示层关掉、按下了鼠标）没法接着亮完 minShown：至少已经亮了这么久（淡入到九成五）才记
+    /// When the laser has to go dark immediately (overlay closed at recording end, mouse pressed) it can't finish minShown: record only if it was lit at least this long (faded in to 95%)
     static let minShownAtEnd = 0.15
     var sensitivity = PointerSensitivity.value
 
     private var samples: [Sample] = []
-    /// 最近 traceSpan 秒的光标位置：只用来认“刚甩过来”（见 Approach）。不随 reset 清空——光标从别的屏幕甩过来时，
-    /// 甩的那段在没录的屏幕上（每帧都 reset），要看得到
+    /// Pointer positions of the last traceSpan seconds: only for recognizing "just flung here" (see Approach). Not cleared by reset: when the pointer is flung over from another screen,
+    /// the fling happens on a screen that isn't recorded (reset every frame), and must still be visible
     private var trace: [Sample] = []
     static let traceSpan = 3.5
-    /// 最近一次“甩过来”：几百 pt 的快速长距离移动（甩到另一块屏幕、屏幕另一头）停下的地方。
-    /// 用户访谈：甩过去时往往冲过头，在目标附近来回修正几下，这几下看起来像在晃——以前会亮起激光笔、截一张图。
-    /// 甩完之后的一会儿（approachGate）：判断只看甩完以后的轨迹（甩的那段不算进路程），而且要明显接着在晃才亮
-    /// （来回 3 次以上、每趟差不多大，或者一直朝一个方向画圈，见 keepsWiggling）；修正几下、一下比一下小的不亮。
-    /// 光标从别的屏幕进来、或者一帧里跳了很远（被 App 挪了光标），也当成刚甩过来：从头判断
-    /// start：甩开始的时刻；speed：甩的平均速度（pt/s，最快那一段；判断“停下来”用）
+    /// The most recent "fling": where a fast long move of a few hundred pt (to another screen, to the other side of the screen) stopped.
+    /// User interviews: a fling often overshoots, then corrects back and forth near the target a few times, and those corrections look like wiggling; this used to light the laser and take a screenshot.
+    /// For a while after a fling (approachGate): judging only looks at the trail after the fling (the fling itself isn't counted in the distance), and lights up only if it clearly keeps wiggling
+    /// (back and forth 3+ times with each pass about the same size, or circling steadily in one direction, see keepsWiggling); a few corrections, each smaller than the last, don't light it.
+    /// The pointer coming in from another screen, or jumping far in one frame (an app moved the pointer), also counts as just flung: judging starts over
+    /// start: when the fling began; speed: the fling's average speed (pt/s, over its fastest part; used to judge "stopped")
     struct Approach { var end: Double; var p: CGPoint; var length: Double; var dir: CGVector; var start: Double = 0; var speed: CGFloat = 0 }
     private(set) var approach: Approach?
-    /// 最近一次直线快移（还没确认停下来）：认甩和确认停下分开——慢慢减速的移动（触控板惯性、缓出），
-    /// 减到平均速度的 30% 以下时最近 0.5 秒里早已走不满 250pt，同一帧里既要“0.5 秒直线 250pt”又要“已经停下”就永远认不出来。
-    /// 记住它（最后一次看到后 settleSpan 秒内有效），停下或掉头时再把落点定成 approach
+    /// The latest fast straight move (not yet confirmed as stopped): recognizing the fling and confirming the stop are separate. For a move that slows gradually (trackpad inertia, ease-out),
+    /// by the time it's below 30% of the average speed the last 0.5 s no longer covers 250 pt, so requiring both "250 pt straight in 0.5 s" and "already stopped" in the same frame would never match.
+    /// Remember it (valid for settleSpan seconds after it was last seen), and pin its landing point as approach once it stops or turns back
     private var candidate: Approach?
     private var candidateSeen = -Double.infinity
     static let settleSpan = 1.0
-    private var liftedApproachEnd = -Double.infinity   // 已经不算“刚甩过来”的那次（不再被同一段甩认回来）
-    private var shadowLevel: Double = 0   // approachGate 期间按整个窗口算的强度（见 step）
+    private var liftedApproachEnd = -Double.infinity   // The fling that no longer counts as "just flung" (the same fling isn't recognized again)
+    private var shadowLevel: Double = 0   // Strength computed over the whole window during approachGate (see step)
     private var wasGated = false
-    private var afterApproach = false   // 这次指示是甩过来以后亮起的：轨迹从甩完的地方开始，开头不用再去掉“移过来的那段”
+    private var afterApproach = false   // This gesture lit up after a fling: the trail starts where the fling ended, so there's no "move-in part" at the start to remove
     private var wasOffDisplay = false
-    /// 甩：0.5 秒内直线走了 250pt 以上（起点到终点 ≥ 路程的 95%：画圈、大幅绕圈的弦不算）
+    /// Fling: moved 250 pt or more in a straight line within 0.5 s (start-to-end ≥ 95% of the distance: chords of circles and wide loops don't count)
     static let runMin: CGFloat = 250
     static let runWindow = 0.5
     static let runStraightness: CGFloat = 0.95
-    /// 一帧里跳了这么远、而且快过 jumpSpeed（pt/s）：不是手移过去的（App 挪了光标、换了屏幕）。卡了一下的那一帧（间隔长）不算
+    /// Jumped this far in one frame and faster than jumpSpeed (pt/s): not moved by hand (an app moved the pointer, a screen switch). A stalled frame (long interval) doesn't count
     static let jumpMin: CGFloat = 150
     static let jumpSpeed: CGFloat = 15000
-    /// 甩完之后多久内按更严的标准（之后窗口里早就没有甩的那段了）
+    /// How long after a fling the stricter standard applies (after that the fling is long gone from the window)
     static let approachGateSpan = 2.0
-    /// 自检、重跑录制时对比用：false = 不认“刚甩过来”（改动前的判断）
+    /// For self-tests and comparing re-run recordings: false = don't recognize "just flung" (the behavior before this change)
     static var approachGuard = true
     private var gesture: [(t: Double, p: CGPoint, w: Double)] = []
-    /// gesture 从第一个点到每个点的累计路程：判断“慢下来”时每帧只看最近一段，不用每帧把整段轨迹重算一遍
+    /// Cumulative distance of gesture from the first point to each point: when judging "slowed down", each frame looks only at the latest stretch instead of recomputing the whole trail
     private var gestureLen: [Double] = []
     private var gestureStart: Double = 0
     private var lastT: Double?
-    private var armed = true          // 一次指示结束后，强度退下去（或换了地方）才能开始下一次
+    private var armed = true          // After a gesture ends, the next can start only once the strength falls (or the place changes)
     private var lastCenter: CGPoint?
-    private var lastStrongT: Double = 0   // 最近一次轨迹明显像在指的时间
-    private var strongBox: CGRect?        // 这次指示（明显像在指的那些时刻）光标到过的范围
-    private var leavingSince: Double?     // 从什么时候起看起来在移向别处（持续 0.2 秒才算真的移走）
-    private var slowSince: Double?        // 从什么时候起慢下来了（持续 0.1 秒才算：从用力晃换成轻轻晃的那一下，平均会带进前面的大幅晃动）
-    /// 调试用：最近一次判定开始的时间
+    private var lastStrongT: Double = 0   // The last time the trail clearly looked like pointing
+    private var strongBox: CGRect?        // The area the pointer covered during this gesture (at the moments it clearly looked like pointing)
+    private var leavingSince: Double?     // Since when it seems to be moving elsewhere (only counts as really moved away after 0.2 s)
+    private var slowSince: Double?        // Since when it has slowed down (only counts after 0.1 s: right when vigorous wiggling turns gentle, the average still carries the earlier wide wiggles)
+    /// For debugging: when the last onset was judged
     private(set) var lastOnsetT: Double?
-    private var shown: [ClosedRange<Double>] = []  // 这次指示激光笔亮着（isShowing）的几段（还没亮过是空的；中间可能熄过一会儿）
+    private var shown: [ClosedRange<Double>] = []  // The stretches of this gesture when the laser was lit (isShowing) (empty if never lit; it may have gone dark for a while in between)
     private var wasShowing = false
-    private var holdUntil = -Double.infinity      // 激光笔至少亮到什么时候（亮起后 minShown 秒）
-    /// 调试、自检用：越过了阈值、激光笔却没亮（手已经停了、判定开始的同一帧就结束），或者录制结束时还没亮够的指示，不记。
-    /// 参数是这次动作的开始、结束时间
+    private var holdUntil = -Double.infinity      // The laser stays lit at least until this time (minShown seconds after lighting up)
+    /// For debugging and self-tests: gestures that crossed the threshold but whose laser never lit (the hand had already stopped, ending in the same frame as the onset),
+    /// or that hadn't been lit long enough when recording ended; these aren't recorded. Arguments are the gesture's start and end times
     var onUnshown: ((_ start: Double, _ end: Double) -> Void)?
-    /// 自己结束（停手、移走……）时激光笔才亮了不到 minShownAtEnd 的那次：先不记，激光笔接着亮完 minShown、亮够 minShownAtEnd 时再记；
-    /// 这之前按下鼠标、录制结束（激光笔马上熄掉）就不记了——亮了没多久就熄掉的，用户注意不到
+    /// A gesture that ended by itself (stopped, moved away…) with the laser lit for less than minShownAtEnd: not recorded yet; the laser goes on to finish minShown, and it's recorded once lit for minShownAtEnd;
+    /// if the mouse is pressed or recording ends before that (the laser goes dark at once), it isn't recorded: a laser that goes dark after a moment goes unnoticed by the user
     private var pending: Gesture?
-    /// 一次记下的“指向”。at：记成指向的位置（截图中心、读界面元素的地方）——一般是 center，画的是箭头时是箭尖
+    /// One recorded "pointing". at: where it's recorded as pointing (screenshot center, where UI elements are read); usually center, the arrow tip when an arrow was drawn
     struct Gesture { var start: Double; var end: Double; var center: CGPoint; var path: [[Double]]; var shape: GestureShape?; var at: CGPoint }
-    /// 和 onGesture 同时调用，多带画的形状（勾、叉、箭头，认不出是 nil）和该记的位置
+    /// Called together with onGesture, additionally carrying the drawn shape (check, cross, arrow; nil if unrecognized) and the position to record
     var onPoint: ((Gesture) -> Void)?
     private func emit(_ g: Gesture) {
         onGesture?(g.start, g.end, g.center, g.path)
@@ -209,23 +210,23 @@ final class PointingTracker {
     }
 
     let window = 1.2
-    /// 慢而大的来回（每趟 0.6 秒左右）在 1.2 秒里只有两趟，再看最近 2 秒
+    /// Slow, wide back-and-forth (about 0.6 s per pass) only has two passes in 1.2 s, so also look at the last 2 s
     let longWindow = 2.0
     let onThreshold = 0.4
     let offThreshold = 0.15
 
-    /// 一次“指向”结束：开始/结束时间、中心（加权）、轨迹 [[t, x, y]]（全局坐标，单位 point）
+    /// One "pointing" ended: start/end time, (weighted) center, trail [[t, x, y]] (global coordinates, in points)
     var onGesture: ((_ start: Double, _ end: Double, _ center: CGPoint, _ path: [[Double]]) -> Void)?
 
-    /// 清空轨迹（点击、滚动、按住鼠标时）：正在进行的指示就此结束并记下；激光笔接着亮完 minShown 再淡出。
-    /// hard：连强度一起清零（开始录制时）；final：激光笔马上熄掉（录制结束提示层关掉；按下鼠标——点击、拖拽时激光笔不该还跟着），
-    /// 这时还没亮够 minShownAtEnd 的不记
+    /// Clear the trail (on click, scroll, mouse held): a gesture in progress ends here and is recorded; the laser finishes minShown and then fades out.
+    /// hard: also reset the strength (when recording starts); final: the laser goes dark at once (overlay closed at recording end; mouse pressed: the laser shouldn't keep
+    /// following during a click or drag), and gestures not yet lit for minShownAtEnd aren't recorded
     func reset(hard: Bool = false, final: Bool = false) {
         samples = []
         if isPointing { finishGesture(at: lastT ?? 0, final: final) }
         if final || hard {
             holdUntil = -.infinity
-            if let p = pending { pending = nil; onUnshown?(p.start, p.end) }   // 还没亮够就熄掉了：不记
+            if let p = pending { pending = nil; onUnshown?(p.start, p.end) }   // Went dark before it was lit long enough: not recorded
         }
         if hard {
             level = 0; lastT = nil; shown = []; wasShowing = false
@@ -234,7 +235,7 @@ final class PointingTracker {
         }
     }
 
-    /// 每帧调用一次。onDisplay：光标在不在被录制的屏幕上（不在时不判断、不亮：亮了也不会截图；回到这块屏幕时从头判断，见 Approach）
+    /// Called once per frame. onDisplay: whether the pointer is on the display being recorded (if not, no judging and no lighting: it wouldn't make a screenshot anyway; back on this display, judging starts over, see Approach)
     func step(_ p: CGPoint, t: Double, onDisplay: Bool = true) {
         let jump = trace.last.map { q -> Bool in
             let d = hypot(p.x - q.p.x, p.y - q.p.y), gap = t - q.t
@@ -247,7 +248,7 @@ final class PointingTracker {
             reset()
             wasOffDisplay = true
         } else if Self.approachGuard, wasOffDisplay || jump {
-            // 从别的屏幕进来、一帧里跳了很远：前面的轨迹不算（跳的那一下也不算进正在进行的指示），从这里从头判断
+            // Came in from another screen or jumped far in one frame: the earlier trail doesn't count (nor does the jump count toward the gesture in progress); judging starts over from here
             if isPointing { finishGesture(at: lastT ?? t) }
             samples = []
             level = 0
@@ -257,18 +258,18 @@ final class PointingTracker {
             approach = Approach(end: t, p: p, length: Double(max(Self.runMin, from.map { hypot(p.x - $0.x, p.y - $0.y) } ?? 0)),
                                 dir: Self.unit(d))
         }
-        // 刚甩过来：记下甩完停在哪（甩的过程中每帧都更新到最远的那一点）
+        // Just flung here: note where the fling stopped (updated to the farthest point every frame during the fling)
         if Self.approachGuard {
             if let run = Self.ballisticRun(trace) {
-                // 同一次甩（开始时刻一样）：留着最快时的速度
+                // The same fling (same start time): keep its fastest speed
                 if let c = candidate, abs(c.start - run.start) < 1e-9 { var r = run; r.speed = max(r.speed, c.speed); candidate = r } else { candidate = run }
                 candidateSeen = t
             }
             if let c = candidate {
                 if t - candidateSeen > Self.settleSpan { candidate = nil }
                 else if let a = Self.settled(c, trace), a.end > liftedApproachEnd, a.end >= (approach?.end ?? -.infinity) {
-                    // 同一次甩已经定过落点的：往前又挪了 30pt 以上（减速的尾巴还在往前滑）才挪落点；
-                    // 晃动里顺着甩的方向的那点分量会让“最远点”一直往后变，每变一次门控就从头数来回，轻晃永远数不够（审查实测）
+                    // For a fling whose landing point is already pinned: only move the landing point if it advanced another 30 pt or more (the decelerating tail is still sliding forward);
+                    // the component of a wiggle along the fling direction would keep moving the "farthest point", each move restarting the gate's back-and-forth count, so a gentle wiggle could never count enough (measured in review)
                     let same = approach.map { abs($0.start - c.start) < 1e-9 } ?? false
                     let ahead = approach.map { (a.p.x - $0.p.x) * c.dir.dx + (a.p.y - $0.p.y) * c.dir.dy } ?? 0
                     if !same || ahead > 30 { approach = a }
@@ -279,31 +280,31 @@ final class PointingTracker {
         lastT = t
         samples.append(Sample(t: t, p: p))
         while let first = samples.first, t - first.t > longWindow { samples.removeFirst() }
-        // 刚甩过来（approachGate）：甩的那段不算进来，只看甩完以后的。不从 samples 里删：
-        // 甩完接着大幅来回扫的（approachGate 马上不算了），前面那几趟照样算
+        // Just flung here (approachGate): the fling isn't counted, only what came after. Not removed from samples:
+        // for wide sweeps right after the fling (approachGate stops applying at once), the earlier passes still count
         let gate = isPointing ? nil : approachGate(t)
         let view = gate.map { g in samples.filter { $0.t >= g.end } } ?? samples
         let recent = Array(view.drop { t - $0.t > window })
 
-        // 已经亮起来时按更灵敏的标准维持：人晃一会儿动作往往变大、变慢，不能因此突然断掉
-        // （强度 1 以内和原来一样：+0.3、最多到 1；更高的档本身已经够宽松，按原值维持）
+        // Once lit, keep it by a more sensitive standard: people's motions tend to get bigger and slower after wiggling for a while, and it mustn't suddenly cut out because of that
+        // (up to strength 1 as before: +0.3, capped at 1; the higher levels are loose enough already and keep their values)
         let s = PointerSensitivity.strength(sensitivity)
         let k = PointerSensitivity.params(isPointing ? max(s, min(1, s + 0.3)) : s)
         let rawShort = Self.rawIntensity(recent, k)
         let raw = max(rawShort, Self.rawIntensity(view, k, scale: longWindow / window))
-        // “最近还像在指”只看 1.2 秒窗口：2 秒窗口里残留的晃动会让移向别处的那一段也显得像在指
+        // "Still looked like pointing recently" uses only the 1.2 s window: leftover wiggles in the 2 s window would make the move elsewhere look like pointing too
         let leaving = isLeaving(t)
         leavingSince = leaving ? (leavingSince ?? t) : nil
         if isPointing, rawShort >= 0.2, !leaving {
             lastStrongT = t
-            // 走直线的时候不扩大范围，否则范围会一路追着移走的光标，永远判断不出“已经离开”
+            // Don't grow the area during a straight run, or it would keep chasing the departing pointer and never judge "left"
             if !isStraightRun(t) { strongBox = strongBox?.union(CGRect(origin: p, size: .zero)) }
         }
         let tau = raw > level ? 0.08 : 0.3
         level += (raw - level) * (1 - exp(-dt / tau))
         if level < 0.002 { level = 0 }
-        // 不算甩的那段时，另按整个窗口（改动前的算法）算一份强度：甩完接着大幅来回扫的，approachGate 一不算了就接上它，
-        // 不因为前面那一会儿只看了甩完以后的就晚亮
+        // While the fling isn't counted, also compute a strength over the whole window (the algorithm before this change): for wide sweeps right after a fling it takes over as soon as approachGate
+        // stops applying, so it doesn't light up late just because it briefly looked only at what came after the fling
         if gate != nil {
             let full = max(Self.rawIntensity(Array(samples.drop { t - $0.t > window }), k), Self.rawIntensity(samples, k, scale: longWindow / window))
             shadowLevel += (full - shadowLevel) * (1 - exp(-dt / (full > shadowLevel ? 0.08 : 0.3)))
@@ -314,13 +315,13 @@ final class PointingTracker {
         wasGated = gate != nil
 
         if !armed, level < 0.3 || (lastCenter.map { hypot($0.x - p.x, $0.y - p.y) > 150 } ?? true) { armed = true }
-        // 刚甩过来、甩完只修正了几下：不亮（level 照样算，接着晃够了马上就亮）
+        // Just flung here and only a few corrections after: don't light up (level is still computed, so it lights as soon as the wiggling is enough)
         if !isPointing, armed, level >= onThreshold, gate?.wiggling() ?? true {
-            // 轨迹从真正开始动的地方算起（窗口开头可能有一段停着没动）
+            // The trail starts where it really began moving (the start of the window may have a still stretch)
             let s0 = recent.firstIndex { hypot($0.p.x - recent[0].p.x, $0.p.y - recent[0].p.y) > 3 }.map { max(0, $0 - 1) } ?? 0
-            // 够上阈值时手已经停了（最近 0.15 秒光标几乎没动），或者早就慢下来、不再来回（超过 staleOnset 秒）：不亮、不记，
-            // 和停手一样从头判断。强度够上阈值有时是因为前面快速移过来的那段滑出了窗口，剩下的一小下显得“集中在一处”（ndt3）：
-            // 这时亮起来，激光笔是在手停下之后才出现的，用户不会觉得自己在指
+            // When the threshold was reached the hand had already stopped (the pointer barely moved in the last 0.15 s), or had slowed down long ago and stopped going back and forth (over staleOnset
+            // seconds): don't light, don't record, start over as after a stop. Sometimes the strength reaches the threshold because the fast move-in part slid out of the window, and the small remainder
+            // looks "concentrated in one spot" (ndt3): lighting up then would show the laser after the hand stopped, and the user wouldn't feel they were pointing
             let now = recent.drop { t - $0.t > 0.15 }
             let movingNow = zip(now, now.dropFirst()).reduce(CGFloat(0)) { $0 + hypot($1.1.p.x - $1.0.p.x, $1.1.p.y - $1.0.p.y) } >= 4
             let cut = Self.endOfMotion(recent[s0...].map { ($0.t, $0.p, 0.5) })
@@ -333,7 +334,7 @@ final class PointingTracker {
             isPointing = true
             armed = false
             lastOnsetT = t
-            // 甩过来以后亮起的：甩的那段从此不算（亮着时强度按整个窗口算，带上甩的那段会显得“在移动”，指示被断成两次）
+            // Lit up after a fling: the fling no longer counts from here on (while lit, strength is over the whole window, and including the fling would look like "moving", splitting the gesture in two)
             if let g = gate { samples.removeAll { $0.t < g.end } }
             afterApproach = gate != nil
             gestureStart = recent[s0].t
@@ -348,12 +349,12 @@ final class PointingTracker {
             if let prev = gesture.last { gestureLen.append((gestureLen.last ?? 0) + Double(hypot(p.x - prev.p.x, p.y - prev.p.y))) }
             else { gestureLen.append(0) }
             gesture.append((t, p, level))
-            // 停手：最近 0.25 秒几乎没动
+            // Stopped: barely moved in the last 0.25 s
             let still = samples.filter { t - $0.t <= 0.25 }
             let moved = zip(still, still.dropFirst()).map { hypot($1.p.x - $0.p.x, $1.p.y - $0.p.y) }.reduce(0, +)
-            // 停手、或者移向别处，都是一次指示的分界：清空窗口重新判断，
-            // 否则窗口里残留的晃动会让强度迟迟退不下去（再晃也亮不起来，或者移走的那段也亮着）
-            // 移走要持续 0.2 秒才算：用力晃时偶尔一下甩出原来的范围、马上又甩回来，不算
+            // Stopping or moving elsewhere both end a gesture: clear the window and start judging again,
+            // otherwise leftover wiggles in the window keep the strength from falling (wiggling again won't light it, or the move away stays lit too)
+            // Moving away only counts after 0.2 s: during vigorous wiggles, an occasional swing out of the area that comes straight back doesn't count
             slowSince = isSlowedDown(t) ? (slowSince ?? t) : nil
             if (t - gestureStart > 0.5 && still.count >= 10 && moved < 6) || (leavingSince.map { t - $0 >= 0.2 } ?? false)
                 || (slowSince.map { t - $0 >= 0.1 } ?? false) {
@@ -365,28 +366,28 @@ final class PointingTracker {
                 finishGesture(at: t)
             }
         }
-        // 这一帧激光笔亮不亮（提示层在 step 之后按 laserOn 画）。判定开始的同一帧就判定结束了的，到这里已经不在指：一帧都不亮
+        // Whether the laser is lit this frame (the overlay draws by laserOn after step). If the gesture ended in the same frame it started, it's no longer pointing here: not lit for a single frame
         if isShowing {
             if shown.isEmpty { holdUntil = t + Self.minShown }
-            // 时间往回跳（试验区以前用墙上时钟）也不能崩：结尾不早于开头
+            // Time jumping back (the try area used the wall clock before) mustn't crash: the end is never before the start
             if wasShowing, let r = shown.last { shown[shown.count - 1] = r.lowerBound...max(r.lowerBound, t) } else { shown.append(t...t) }
         }
         wasShowing = isShowing
-        // 先不记的那次亮够了（这一帧激光笔还接着亮着）：记下
+        // The gesture held back earlier has now been lit long enough (the laser is still lit this frame): record it
         if let p = pending, t - p.start >= Self.minShownAtEnd {
             pending = nil
             emit(p)
         }
     }
 
-    /// 移向别处：最近 0.3 秒基本是直线、走了 120pt 以上，而且已经出了这次指示的范围（大幅来回扫的一趟在范围里，不算）
+    /// Moving elsewhere: the last 0.3 s was basically straight, covered 120 pt or more, and has left this gesture's area (a pass of a wide sweep stays inside it and doesn't count)
     private func isLeaving(_ t: Double) -> Bool {
         guard isPointing, let box = strongBox, let p = samples.last?.p, isStraightRun(t) else { return false }
         let margin = max(60, 0.25 * max(box.width, box.height))
         return !box.insetBy(dx: -margin, dy: -margin).contains(p)
     }
 
-    /// 最近 0.3 秒基本是直线、走了 120pt 以上
+    /// The last 0.3 s was basically straight and covered 120 pt or more
     private func isStraightRun(_ t: Double) -> Bool {
         let last = samples.drop { t - $0.t > 0.3 }
         guard let a = last.first, let b = last.last else { return false }
@@ -395,12 +396,12 @@ final class PointingTracker {
         return net > 120 && net > 0.85 * length
     }
 
-    /// 甩过来以后还在“只算甩完以后的轨迹、要明显接着晃才亮”的那一会儿：返回甩完的时刻，和甩完以后是不是已经明显在晃。
-    /// 甩完以后走出了修正的范围（max(150pt, 甩的距离的 60%)：沿原路大幅来回扫、接着往别处移），或者过了 approachGateSpan 秒，就不算了
-    /// wiggling 只在够上阈值、要判断亮不亮时才算（每帧都算太费：甩完以后的轨迹最多 2 秒、240 个点）
+    /// The period after a fling where only the post-fling trail counts and it must clearly keep wiggling to light up: returns when the fling ended, and whether it's clearly wiggling since.
+    /// It ends once the pointer leaves the correction range after the fling (max(150 pt, 60% of the fling distance): wide sweeps back along the path, moving on elsewhere), or after approachGateSpan seconds
+    /// wiggling is computed only when the threshold is reached and lighting has to be decided (every frame would be too costly: up to 2 s, 240 points after the fling)
     private func approachGate(_ t: Double) -> (end: Double, wiggling: () -> Bool)? {
         guard let a = approach else { return nil }
-        // 不算了：这次甩的候选也一起扔掉（不然接着动、落点往前挪一点，又被认成刚甩过来）
+        // No longer applies: drop this fling's candidate too (otherwise continued movement nudging the landing point forward would be recognized as just flung again)
         func lift() -> (end: Double, wiggling: () -> Bool)? {
             liftedApproachEnd = a.end; approach = nil
             if let c = candidate, abs(c.start - a.start) < 1e-9 { candidate = nil }
@@ -420,24 +421,24 @@ final class PointingTracker {
         return (a.end, { Self.keepsWiggling(post.map(\.p), along: dir) })
     }
 
-    /// 甩完以后是不是明显在接着晃（不是冲过头修正几下）：沿甩的方向、垂直方向各看来回（10pt 回差），
-    /// 修正是一下比一下小（每下差不多只剩前一下的一半），晃动每趟差不多大。只看走完的各趟（最后一趟还在走）：
-    /// - 某个方向来回 3 次以上，最后走完的一趟不小于前一趟的 85%（第一趟是冲过头往回拉的那下，不拿来比）；
-    /// - 或者在画圈：一直朝一个方向转，转了 3/4 圈以上（修正时拐来拐去，转向一会儿正一会儿负，加起来很少；
-    ///   冲过头往回拉的那一下掉头最多算半圈）。h2s7：从下面移上来马上圈了一圈正文，要在圈完之前亮。
-    /// 修正多半是沿甩的方向往回拉一两下；斜着甩时 x、y 会一起反转，所以不按 x、y 看
+    /// Whether it clearly keeps wiggling after the fling (not just a few overshoot corrections): looks at back-and-forth along the fling direction and perpendicular to it (10 pt hysteresis);
+    /// corrections get smaller each time (each about half the previous one), while wiggle passes are about the same size. Only completed passes count (the last one is still in progress):
+    /// - 3+ back-and-forths in one direction, with the last completed pass at least 85% of the one before (the first pass is the pull-back from the overshoot and isn't compared);
+    /// - or circling: turning steadily in one direction for more than 3/4 of a turn (corrections zigzag, turning positive then negative, adding up to little;
+    ///   the pull-back turn after an overshoot counts as half a turn at most). h2s7: moved up from below and immediately circled the body text; it must light up before the circle is done.
+    /// Corrections are mostly one or two pull-backs along the fling direction; a diagonal fling reverses x and y together, so it doesn't go by x and y
     static func keepsWiggling(_ post: [CGPoint], along d: CGVector) -> Bool {
         let u = post.map { $0.x * d.dx + $0.y * d.dy }, v = post.map { -$0.x * d.dy + $0.y * d.dx }
-        let eu = Array(excursions(u).dropLast()), ev = Array(excursions(v).dropLast())   // 走完的各趟；每两趟之间一次反转
+        let eu = Array(excursions(u).dropLast()), ev = Array(excursions(v).dropLast())   // Completed passes; one reversal between every two
         func steady(_ e: [CGFloat]) -> Bool {
             if e.count == 2 { return e[1] >= 0.6 * e[0] }
-            // 比最后两趟：修正每下只剩前一下的 45%~80%；晃动每趟差不多大（慢慢变小的轻晃，每趟也只小一点点）
+            // Compare the last two passes: corrections shrink to 45%–80% of the previous one each time; wiggle passes are about the same size (a gentle wiggle that gradually shrinks only shrinks a little each pass)
             guard e.count >= 3 else { return false }
             return e[e.count - 1] >= 0.85 * e[e.count - 2]
         }
         if eu.count >= 3, steady(eu) { return true }
         if ev.count >= 3, steady(ev) { return true }
-        // 斜着晃（和甩的方向成 45° 左右）：投到两个方向上各只剩七成，小幅轻晃数不出来——再沿晃动的主方向看一遍
+        // Diagonal wiggles (about 45° to the fling direction): projected on each axis only ~70% is left, too little to count for small gentle wiggles, so look again along the wiggle's principal direction
         if let a = principalAxis(post) {
             let ep = Array(excursions(post.map { $0.x * a.dx + $0.y * a.dy }).dropLast())
             if ep.count >= 3, steady(ep) { return true }
@@ -445,7 +446,7 @@ final class PointingTracker {
         return abs(turning(post)) >= 1.5 * .pi
     }
 
-    /// 一串点的主方向（协方差最大的方向）；点太少返回 nil
+    /// The principal direction of a set of points (the direction of maximum covariance); nil with too few points
     static func principalAxis(_ p: [CGPoint]) -> CGVector? {
         guard p.count >= 3 else { return nil }
         let n = CGFloat(p.count)
@@ -456,7 +457,7 @@ final class PointingTracker {
         return CGVector(dx: cos(ang), dy: sin(ang))
     }
 
-    /// 一路转了多少（带正负，弧度）：每走 4pt 取一次方向，累加相邻两次的转角；掉头（150° 以上）不算
+    /// How much it turned overall (signed, radians): sample the direction every 4 pt and add up the angles between neighbors; U-turns (over 150°) don't count
     static func turning(_ p: [CGPoint]) -> CGFloat {
         var q: [CGPoint] = []
         for x in p where q.last.map({ hypot(x.x - $0.x, x.y - $0.y) >= 4 }) ?? true { q.append(x) }
@@ -473,7 +474,7 @@ final class PointingTracker {
         return sum
     }
 
-    /// 一维序列每一趟走了多远（反向超过 10pt 才算换一趟；最后一趟算到目前为止）。来回不到 10pt 时为空
+    /// How far each pass of a 1-D sequence went (a new pass only after reversing more than 10 pt; the last pass is counted so far). Empty when the back-and-forth is under 10 pt
     static func excursions(_ v: [CGFloat], hysteresis h: CGFloat = 10) -> [CGFloat] {
         guard let first = v.first else { return [] }
         var dir: CGFloat = 0, extreme = first, start = first
@@ -481,8 +482,8 @@ final class PointingTracker {
         var out: [CGFloat] = []
         for x in v.dropFirst() {
             if dir == 0 {
-                // 还没定方向：按到过的最低、最高点算（从中间开始轻轻晃 ±8pt，离起点总不到 10pt，但来回有 16pt），
-                // 第一趟从另一头算起
+                // No direction yet: use the lowest and highest points reached (a gentle ±8 pt wiggle from the middle never gets 10 pt from the start, but its back-and-forth spans 16 pt),
+                // and the first pass counts from the other end
                 lo = min(lo, x); hi = max(hi, x)
                 if hi - lo > h {
                     dir = x >= hi ? 1 : -1
@@ -505,9 +506,10 @@ final class PointingTracker {
         return l > 1e-6 ? CGVector(dx: v.dx / l, dy: v.dy / l) : CGVector(dx: 1, dy: 0)
     }
 
-    /// 以最后一个点结尾的一次“甩”：runWindow 秒内直线走了 runMin 以上，而且甩到了新的地方（终点离起点之前 2 秒光标到过的地方都远：
-    /// 大幅来回晃、两头停一下的慢慢来回扫，每一趟都回到刚到过的地方，不算），甩之前一刻也没有刚朝反方向走了一大段（大幅来回晃的头一两趟）。
-    /// 终点取这段里离起点最远的点（冲过头再往回拉的那几下不算）。这只是“候选”：要停下来或者掉头才定成 approach（见 settled）
+    /// A "fling" ending at the last point: moved more than runMin in a straight line within runWindow seconds, and reached a new place (the end is far from everywhere the pointer was in the
+    /// 2 s before the start: wide wiggles and slow back-and-forth sweeps pausing at each end return to recently visited places on every pass and don't count), and right before it there
+    /// wasn't a long move the opposite way (the first pass or two of a wide wiggle).
+    /// The end is the point farthest from the start in this stretch (the pull-backs after an overshoot don't count). This is only a "candidate": it becomes approach once it stops or turns back (see settled)
     static func ballisticRun(_ s: [Sample]) -> Approach? {
         guard let last = s.last, s.count >= 2 else { return nil }
         var len: CGFloat = 0, best: Int?
@@ -524,8 +526,8 @@ final class PointingTracker {
             let d = hypot(s[k].p.x - s[a].p.x, s[k].p.y - s[a].p.y)
             if d > fd { fd = d; far = k }
         }
-        // 甩之前一刻刚朝反方向快速走了一大段（大幅来回晃、来回扫的每一趟：前一趟刚掉头）：不算甩过来。
-        // 只看“刚往反方向走了一大段”：在 A 处晃着指、然后甩去 B 的，甩之前是小幅晃动，照样算甩过来
+        // Right before the fling there was a long fast move the opposite way (each pass of a wide wiggle or sweep: it just turned around): not a fling.
+        // Only "just moved a long way the opposite way" counts here: wiggling to point at A and then flinging to B has small wiggles before the fling, so it's still a fling
         var j = a
         while j > 0, s[a].t - s[j - 1].t <= 0.3 { j -= 1 }
         let px = s[a].p.x - s[j].p.x, py = s[a].p.y - s[j].p.y, pl = hypot(px, py)
@@ -542,11 +544,11 @@ final class PointingTracker {
                         start: s[a].t, speed: fd / CGFloat(max(0.05, s[far].t - s[a].t)))
     }
 
-    /// 这次甩停下来了没有：最近 0.05 秒走的路不到甩的平均速度的 30%（掉头往回拉时也会慢到这个程度）。
-    /// 停下了就返回落点：从甩的起点算起最远到过的地方（慢慢减速的尾巴、冲过头的那一下都算进去，往回拉的不算）。
-    /// 画大圈（半径 240pt 以上）时 0.5 秒里的那段弧也“直线走了 250pt”、第一圈的终点都是新地方，但画圈一直在动、不减速，
-    /// 也就一直不算停下（审查实测：以前每帧都被重新认成“刚甩过来”，r250 0.8 圈/秒的圈不亮了）；
-    /// 画到一半慢下来的，从甩的起点到落点转了 60° 以上（在拐弯），也不算
+    /// Whether this fling has stopped: the distance moved in the last 0.05 s is below 30% of the fling's average speed (pulling back after turning around also gets this slow).
+    /// Once stopped, returns the landing point: the farthest place reached from the fling's start (the slowly decelerating tail and the overshoot count, the pull-back doesn't).
+    /// When drawing big circles (radius 240 pt or more), the arc covered in 0.5 s also "moves 250 pt straight" and the first lap always ends somewhere new, but circling keeps moving without slowing,
+    /// so it never counts as stopped (measured in review: every frame used to be recognized as "just flung" again, and circles of r250 at 0.8 turns/s no longer lit up);
+    /// one that slows down halfway through has turned 60° or more from the fling start to the landing point (it's turning), and doesn't count either
     static func settled(_ c: Approach, _ s: [Sample]) -> Approach? {
         guard let last = s.last, let i0 = s.lastIndex(where: { $0.t <= c.start }) else { return nil }
         var m = s.count - 1, tail: CGFloat = 0
@@ -556,7 +558,7 @@ final class PointingTracker {
         }
         let span = last.t - s[m].t
         guard span > 0, tail / CGFloat(span) < 0.3 * c.speed else { return nil }
-        // 落点：沿甩的方向走得最远的那一点（往回拉、掉头甩回去的都不算）
+        // Landing point: the farthest point along the fling direction (pulling back, or flinging back after a U-turn, doesn't count)
         let a = s[i0].p
         var far = i0, best: CGFloat = 0
         for k in i0..<s.count {
@@ -571,14 +573,15 @@ final class PointingTracker {
         return r
     }
 
-    /// 慢下来了：最近 0.4 秒的速度不到这次指示此前平均速度的 15%（最多按 100pt/s 算），而且没有来回。
-    /// 画完圈把光标搁在旁边、边说边慢慢挪，不能再算“在指”：手没完全停（“停手”要 0.25 秒内不到 6pt）、
-    /// 1.2 秒的窗口里又还留着刚才的圈，以前这段会一直算进去，把中心拖到旁边的按钮上（h2s7：圈的是正文，认成了下面的“标记为章节”）。
-    /// 还在来回（用力晃完改成轻轻晃）的不算慢下来；亮起不到 0.4 秒的也不算（不然灵敏度低时可能亮起的同一帧就结束，激光笔一次都没亮）
+    /// Slowed down: speed over the last 0.4 s is under 15% of this gesture's earlier average speed (taken as 100 pt/s at most), with no back-and-forth.
+    /// After drawing a circle, parking the pointer beside it and nudging it slowly while talking must stop counting as "pointing": the hand hasn't fully stopped ("stopped" needs under 6 pt in 0.25 s),
+    /// and the 1.2 s window still holds the circle just drawn, so this stretch used to keep counting and dragged the center onto the button next to it (h2s7: circled the body text, but it was
+    /// recognized as "标记为章节" (Mark as chapter) below). Still going back and forth (switched from vigorous to gentle wiggling) doesn't count as slowing down; neither does being lit for less
+    /// than 0.4 s (otherwise at low sensitivity it could end in the same frame it lit, with the laser never shown)
     private func isSlowedDown(_ t: Double) -> Bool {
         guard t - gestureStart > 0.8, let onset = lastOnsetT, t - onset >= 0.4,
               gesture.count == gestureLen.count, gesture.count >= 12 else { return false }
-        // 最近 0.4 秒从第 k 个点开始
+        // The last 0.4 s starts at the k-th point
         var k = gesture.count - 1
         while k > 0, t - gesture[k - 1].t <= 0.4 { k -= 1 }
         let n = gesture.count - 1
@@ -591,12 +594,12 @@ final class PointingTracker {
         return !Self.isBackAndForth(gesture, from: k)
     }
 
-    /// 这一段还在来回（轻轻晃）：先按 0.1 秒做滑动平均，再看是不是走了 16pt 以上、起点到终点却不到路程的一半。
-    /// 手搁着时的抖动多在 5~11Hz，0.1 秒平均后几乎没有路程；轻轻晃（2Hz 左右、±8pt 以上）平均后还在来回。
-    /// 不先平均的话，2pt 的抖动 0.4 秒也能走出 16pt，会被当成还在晃，圈完搁在按钮上就一直结束不了。
-    /// 也不能按来回的幅度判断：0.4 秒里只有不到一个来回，幅度量出来随相位变，和抖动分不开。
-    /// 不用 countReversals：不到一个来回时第一段不算反转，数出来是 0
-    /// g[from...] 这一段；平均时用到它前面 0.1 秒的点（只在段内平均的话，段首几个点平均得不够，起点会偏，量出来的“起点到终点”不准）
+    /// This stretch is still going back and forth (gentle wiggling): first apply a 0.1 s moving average, then check that it moved 16 pt or more while start-to-end is under half the distance.
+    /// Tremor while the hand rests is mostly 5–11 Hz and leaves almost no distance after 0.1 s averaging; a gentle wiggle (around 2 Hz, ±8 pt or more) still goes back and forth after averaging.
+    /// Without averaging first, a 2 pt tremor also covers 16 pt in 0.4 s and would count as still wiggling, so a circle finished and parked on a button would never end.
+    /// Nor can it go by the amplitude of the back-and-forth: 0.4 s holds less than one round trip, so the measured amplitude varies with phase and can't be told apart from tremor.
+    /// Not countReversals: with less than one round trip the first leg isn't a reversal, so it counts 0
+    /// The stretch g[from...]; averaging uses the points of the 0.1 s before it (averaging only within the stretch under-averages its first few points, skewing the start and making the measured "start to end" wrong)
     static func isBackAndForth(_ g: [(t: Double, p: CGPoint, w: Double)], from: Int) -> Bool {
         guard from >= 0, g.count - from >= 3 else { return false }
         var j = from
@@ -617,7 +620,7 @@ final class PointingTracker {
         return len >= 16 && net < 0.5 * len
     }
 
-    /// 比这个速度慢就算“慢下来了”（pt/s）
+    /// Slower than this counts as "slowed down" (pt/s)
     static func slowSpeed(mean: Double) -> Double { min(100, 0.15 * mean) }
 
     private static func length(_ g: [(t: Double, p: CGPoint, w: Double)]) -> Double {
@@ -633,40 +636,40 @@ final class PointingTracker {
         let lit = shown
         shown = []
         defer { gesture = []; gestureLen = [] }
-        // 结束在最后一次明显像在指的时候：之后移向别处（比如去点顶栏的停止按钮）的那段不算，截图也不截在那里
+        // End at the last moment it clearly looked like pointing: the move elsewhere afterwards (e.g. to click the stop button in the menu bar) doesn't count, and the screenshot isn't taken there
         var t = min(now, lastStrongT + 0.15)
         gesture.removeAll { $0.t > t }
         let kept = gesture
-        // 再去掉结尾慢下来的那段（画完圈停在旁边、边说边慢慢挪）：截图截在还在画的时候，不截到悬停弹出的提示框
+        // Also cut the slowed-down stretch at the end (parked beside the finished circle, nudging slowly while talking): the screenshot is taken while still drawing, without catching a hover tooltip
         if let cut = Self.endOfMotion(gesture), cut - gestureStart >= 0.4 {
             t = min(t, cut)
             gesture.removeAll { $0.t > t }
         }
-        // 激光笔没亮过（判定开始的同一帧就判定结束），或者录制结束时还没亮够：不记（用户没看到，就不该截图）。
-        // 亮过的照记，不再按“从开始动算起不到 0.4 秒”丢掉：激光笔已经亮了（至少 minShown），看到了却没截图也对不上
+        // The laser never lit (onset and end judged in the same frame), or hadn't been lit long enough when recording ended: not recorded (the user didn't see it, so no screenshot).
+        // Lit ones are always recorded, no longer dropped for "under 0.4 s since it started moving": the laser has already lit (for at least minShown), and seeing it without a screenshot wouldn't match
         guard let since = lit.first?.lowerBound, let lastLit = lit.last?.upperBound, !(final && lastLit - since < Self.minShownAtEnd) else {
-            if t - gestureStart >= 0.4 { onUnshown?(gestureStart, t) }   // 以前会记成的那次（以前不满 0.4 秒的本来就不记）
+            if t - gestureStart >= 0.4 { onUnshown?(gestureStart, t) }   // The one that would have been recorded before (anything under 0.4 s wasn't recorded before anyway)
             return
         }
-        guard !gesture.isEmpty else { return }   // 不会发生：判定开始那一帧就有点，结束时间不早于开始动的时刻
-        // 中心按移动的路程加权：在哪里动得多，就是在指哪里；停着、慢慢挪的地方几乎不占分量。
-        // 以前按强度加权，强度退得慢（0.3 秒），停在旁边的那段分量反而大
-        // 开头从别处直线移过来的那段（超过 120pt）也不算：先移到正文上再画圈，移过来的路不是在指
+        guard !gesture.isEmpty else { return }   // Can't happen: the onset frame has a point, and the end isn't before the moment it started moving
+        // The center is weighted by distance moved: where it moved most is where it points; places where it paused or drifted slowly carry almost no weight.
+        // It used to be weighted by strength, which falls slowly (0.3 s), so the stretch parked beside it got even more weight
+        // The straight move-in from elsewhere at the start (over 120 pt) doesn't count either: moving onto the body text and then circling, the path getting there isn't pointing
         var lead = 0, run: CGFloat = 0
-        // 甩过来以后亮起的：甩的那段已经不在轨迹里了，紧接着画的圈开头那段弧不能再当成“移过来的路”（h2s7 中心会偏 25pt）
+        // Lit up after a fling: the fling is already out of the trail, so the opening arc of the circle drawn right after must not be taken as the "move-in path" (in h2s7 the center would shift 25 pt)
         for k in 1..<max(1, afterApproach ? 1 : gesture.count) {
             run += hypot(gesture[k].p.x - gesture[k - 1].p.x, gesture[k].p.y - gesture[k - 1].p.y)
             let net = hypot(gesture[k].p.x - gesture[0].p.x, gesture[k].p.y - gesture[0].p.y)
             if net < 0.9 * run { break }
             if run >= 120 { lead = k }
         }
-        // 结尾同理：晃完快速移走（去点顶栏、移到别的窗口），判定“已经移走”之前的那一小段还留在轨迹里，
-        // 又因为快，按路程算分量很大（晃 ±15pt 后横移 1200pt，中心会被拖出去 100 多 pt）。
-        // 结尾一路远离这次指示的中心、终点明显出了前面那段的范围的，这段不算，结束时间也提前到移走之前（见 trailingExit）
-        // 剪完可能不到 0.4 秒（短促用力晃一下就甩走）：照剪，最短时长上面已经按整段判过；不剪的话移走那段会算进中心
+        // Likewise at the end: wiggling and then quickly moving away (to click the menu bar, to another window), the bit before "moved away" is judged still stays in the trail,
+        // and being fast it weighs a lot by distance (wiggle ±15 pt, then move sideways 1200 pt, and the center gets dragged out by 100+ pt).
+        // If the end keeps moving away from this gesture's center and ends clearly outside the earlier stretch's area, that part doesn't count and the end time moves to before the move-away (see trailingExit)
+        // After cutting it may be under 0.4 s (a short vigorous wiggle, then a fling away): cut anyway, the minimum duration was already checked on the whole stretch above; uncut, the move-away would count toward the center
         let exit = Self.trailingExit(gesture, after: lead)
         if exit < gesture.count - 1 {
-            // 结束时间至少留 0.2 秒（移走前只晃了一两下时，不能记成只有两帧的指示）
+            // Keep at least 0.2 s for the end time (with only a wiggle or two before moving away, it mustn't be recorded as a two-frame gesture)
             t = max(gesture[exit].t, min(t, gestureStart + 0.2))
             gesture.removeSubrange((exit + 1)...)
         }
@@ -676,17 +679,17 @@ final class PointingTracker {
             let w = Double(hypot(b.p.x - a.p.x, b.p.y - a.p.y)) * (a.w + b.w) / 2
             wsum += w; cx += w * Double(a.p.x + b.p.x) / 2; cy += w * Double(a.p.y + b.p.y) / 2
         }
-        if wsum < 1e-6 {   // 几乎没动（不该发生）：退回按强度加权
+        if wsum < 1e-6 {   // Barely moved (shouldn't happen): fall back to weighting by strength
             wsum = gesture.map(\.w).reduce(0, +)
             cx = gesture.map { Double($0.p.x) * $0.w }.reduce(0, +)
             cy = gesture.map { Double($0.p.y) * $0.w }.reduce(0, +)
         }
         let c = CGPoint(x: cx / wsum, y: cy / wsum)
-        // 画的是勾、叉、箭头：按剪掉移走那段以后的认（不按没剪的认：晃完甩走的那一长笔会让晃的几下像勾的头一笔）；
-        // 认出来的那段整个留在轨迹里（下面按“移走”“慢下来”剪的可能剪掉箭杆、勾的长笔，截图要盖住整个形状）
+        // A check, cross or arrow drawn: recognize it after cutting the move-away part (not before: the long stroke of flinging away after wiggling would make the wiggles look like a check's first stroke);
+        // the recognized stretch stays in the trail whole (the cuts below for "moved away" and "slowed down" might cut off an arrow's shaft or a check's long stroke, and the screenshot must cover the whole shape)
         let shape = GestureShape.classify(kept.map(\.p))
         let drawn = shape != nil ? kept : gesture
-        // 轨迹每 0.05 秒留一个点（最后一个点总是留着：形状的最后一笔不能少一截）
+        // Keep one trail point every 0.05 s (always keep the last one: the shape's last stroke mustn't come up short)
         var path: [[Double]] = []
         var lastKept = -Double.infinity
         for (i, g) in drawn.enumerated() where g.t - lastKept >= 0.05 || (shape != nil && i == drawn.count - 1) {
@@ -694,29 +697,30 @@ final class PointingTracker {
             lastKept = g.t
         }
         lastCenter = c
-        // 时间和激光笔对上：从亮起的那一刻开始；结束（截图的那一刻）落在激光笔亮着的时候——
-        // 不早于亮起（判定开始时手已经慢下来了的，结束会剪到亮起之前）；亮起后 minShown 秒内一直亮着
-        // （录制结束时只亮到最后一帧）；再往后落在中间熄灭的那一会儿里的，挪到这之前最后亮着的时刻
+        // Match the times to the laser: start at the moment it lit; the end (the moment of the screenshot) falls while the laser is lit:
+        // not before it lit (if the hand had already slowed down at onset, the end gets cut to before lighting); lit throughout the minShown seconds after lighting
+        // (when recording ends, only up to the last frame); anything later that falls into a stretch where it went dark in between moves to the last lit moment before that
         var end = max(t, since)
         let held = final ? min(holdUntil, now) : holdUntil
         if end > held, !lit.contains(where: { $0.contains(end) }) {
             end = max(held, lit.last { $0.lowerBound <= end }?.upperBound ?? since)
         }
-        // 上一次先不记的还挂着（它的激光笔一直接着亮到了现在）：先把它记下，次序不乱
+        // The previously held-back gesture is still pending (its laser kept lighting until now): record it first, so the order stays right
         if let p = pending { pending = nil; emit(p) }
         let g = Gesture(start: since, end: end, center: c, path: path, shape: shape?.shape, at: shape?.anchor ?? c)
-        // 激光笔才亮了不到 minShownAtEnd 就自己结束了：先不记，等它接着亮够了再记（见 pending）
+        // The laser lit for less than minShownAtEnd before it ended by itself: hold off, and record it once it has stayed lit long enough (see pending)
         if !final, now - since < Self.minShownAtEnd { pending = g; return }
         emit(g)
     }
 
-    /// 结尾移向别处的那段从第几个点开始（没有就返回最后一个点）。
-    /// 以这次指示的中心为准（取中位数：移走那段快、点数少，带不偏它），从结尾往前，只要越往后离中心越远就算在移走，
-    /// 一直找到离中心最近的地方；再看终点是不是明显出了前面那段的范围（往外放 max(20pt, 范围的一半)），移走的路程至少 40pt。
-    /// 不看“是不是直线”：斜着甩到屏幕边会沿边再滑一段，甩的路线也常带弧度，手抖、坐标取整会让直线判断断在半路；
-    /// 而晃动、绕圈的轨迹离中心时远时近，往前找到折返处就停了，吃不进去。
-    /// 中心第一遍按整段取中位数；找到移走的起点后，再用前面那段的平均位置算两遍（短促晃一下就甩走时，移走那段点数不少；
-    /// 圆弧上各点的中位数落在弧上，平均位置才在圈里面）
+    /// Which point the move elsewhere at the end starts from (the last point if none).
+    /// Relative to this gesture's center (the median of x and y: the move-away part is fast with few points and can't skew it), walking back from the end, it's moving away as long as
+    /// later points are farther from the center, up to the point nearest the center; then the end must be clearly outside the earlier stretch's area (expanded by max(20 pt, half the extent)),
+    /// and the move-away must be at least 40 pt.
+    /// Doesn't check "straight": a diagonal fling to the screen edge slides along the edge for a bit, fling paths are often curved, and tremor and coordinate rounding break straightness checks midway;
+    /// while wiggle and circle trails get nearer to and farther from the center, so walking back stops at a turnaround and swallows nothing.
+    /// The first pass takes the center as the median of the whole stretch; once the start of the move-away is found, two more passes use the mean position of the earlier stretch
+    /// (with a short wiggle and a fling away, the move-away has quite a few points; the median of points on an arc lies on the arc, while the mean is inside the circle)
     static func trailingExit(_ g: [(t: Double, p: CGPoint, w: Double)], after lead: Int) -> Int {
         let n = g.count - 1
         guard n - lead >= 3 else { return n }
@@ -731,8 +735,8 @@ final class PointingTracker {
                 let m = CGFloat(body.count)
                 c = CGPoint(x: body.map(\.p.x).reduce(0, +) / m, y: body.map(\.p.y).reduce(0, +) / m)
             }
-            // 往前走到比目前最近的还远 3pt（手抖）为止；移走从离中心最近（3pt 以内）的点里最靠后的那个算起
-            // （绕小圈后沿切线移走时，圈上各点离中心差不多远，取最近的那个会退到圈里很早的地方）
+            // Walk back until 3 pt farther than the nearest so far (tremor); the move-away counts from the latest of the points nearest the center (within 3 pt)
+            // (moving off along a tangent after a small circle, the points on the circle are all about equally far from the center, and taking the very nearest would go back too early into the circle)
             var i = n, rmin = r(n)
             while i - 1 > lead, r(i - 1) <= rmin + 3 {
                 i -= 1
@@ -745,13 +749,13 @@ final class PointingTracker {
         var reach: CGFloat = 0
         for i in lead...k { reach = max(reach, r(i)) }
         guard r(n) > reach + max(20, 0.5 * reach) else { return n }
-        // 移走是径直往外的，下面两条都从出了前面那段范围的那一点（a）算起
-        // （k 是离中心最近的点，从 k 算会带上晃动的最后半趟，路程比被顶高）
+        // Moving away goes straight out; both checks below count from the point (a) where it left the earlier stretch's area
+        // (k is the point nearest the center; counting from k would include the last half pass of the wiggle, pushing the distance up)
         var a = k
         while a < n, r(a) <= reach { a += 1 }
-        // 1. 往外的速度不能一阵快一阵慢：在别处边晃边挪（顺着挪的方向晃时路程几乎不多），离中心也是越来越远，但还在指。
-        //    每 0.05 秒往外走了多少；中间（前后都有快的）出现过两次以上不到中位数三成的低谷，算还在晃。
-        //    不按时长、平均速度判断：慢慢移走（300pt/s）的时候追踪器要过很久才判出“移走”，留在轨迹里的那段很长
+        // 1. The outward speed mustn't alternate fast and slow: wiggling while drifting elsewhere (wiggling along the drift adds hardly any distance) also gets farther and farther from the center,
+        //    but is still pointing. How far it moved outward per 0.05 s; two or more dips below 30% of the median in the middle (with fast ones before and after) count as still wiggling.
+        //    Not by duration or average speed: when moving away slowly (300 pt/s) the tracker takes a long time to judge "moved away", leaving a long stretch in the trail
         var dr: [CGFloat] = []
         var q0 = a
         for q in a...n where q > q0 {
@@ -774,19 +778,19 @@ final class PointingTracker {
             }
             if dips >= 2 { return n }
         }
-        // 2. 路程不超过起点到终点直线距离的 1.25 倍（边晃边挪、横着晃的路程多）；往外最快到过 400pt/s 以上的放宽到 1.4 倍：
-        //    带弧度甩到屏幕边、再沿边滑，路程会多出一截（沿边滑得慢，所以看最快的时候，不看平均）。
-        //    不和“离中心远了多少”比：从晃动的一端垂直移走时，刚开始离中心的距离几乎不变
+        // 2. The distance is at most 1.25× the straight start-to-end distance (wiggling while drifting, or sideways wiggles, add distance); relaxed to 1.4× if the outward speed ever exceeded 400 pt/s:
+        //    a curved fling to the screen edge that then slides along the edge adds some distance (sliding along the edge is slow, hence the peak, not the average).
+        //    Not compared with "how much farther from the center": moving away perpendicular from one end of the wiggle barely changes the distance to the center at first
         var exitLen: CGFloat = 0
         for q in a..<n { exitLen += hypot(g[q + 1].p.x - g[q].p.x, g[q + 1].p.y - g[q].p.y) }
         let fast = (dr.max() ?? 0) >= 400
         let chord = hypot(g[n].p.x - g[a].p.x, g[n].p.y - g[a].p.y)
         guard exitLen <= (fast ? 1.4 : 1.25) * chord else { return n }
-        // 一路在转弯的是在画圈、画椭圆，不是移走：从静止画 3/4 圈时，开头那段被当成移入剔掉，最后那段弧离剩下的中心越来越远。
-        // 斜着甩到屏幕边再沿边滑也会拐弯（最多 90° 左右），但只在撞边那一下拐；画圈是一路均匀地转。
-        // 所以：转了 120° 以上，或者转了 60° 以上、而且转得分散（单个 0.03 秒内的转角不到总数的 40%），算画圈，不剪。
-        // 按每 0.03 秒的位移方向累加转角（带正负，手抖互相抵消）；从出了前面那段的范围之后算起
-        // （之前可能还有晃动的最后半趟，接着掉头移走，那一下掉头不算）
+        // Turning all the way is drawing a circle or ellipse, not moving away: drawing 3/4 of a circle from rest, the opening is removed as move-in, and the final arc gets farther and farther from the remaining center.
+        // A diagonal fling to the screen edge then sliding along it also turns (up to about 90°), but only at the moment it hits the edge; circling turns evenly all the way.
+        // So: turning 120° or more, or 60° or more spread out (no single 0.03 s turn over 40% of the total), counts as circling and isn't cut.
+        // Turning angles add up from the displacement direction every 0.03 s (signed, so tremor cancels out); counted from after it left the earlier stretch's area
+        // (before that there may be the last half pass of a wiggle followed by a U-turn to move away, and that U-turn doesn't count)
         var turn: CGFloat = 0, sharpest: CGFloat = 0, prev: CGFloat?, i = a
         while i < n {
             var j = i + 1
@@ -798,7 +802,7 @@ final class PointingTracker {
                     var d = ang - q
                     while d > .pi { d -= 2 * .pi }
                     while d < -.pi { d += 2 * .pi }
-                    // 掉头（150° 以上）不计：正负号取决于浮点误差，算进去会让总转角在 90° 和 270° 之间来回翻
+                    // U-turns (over 150°) aren't counted: their sign depends on floating-point error, and counting them would make the total flip between 90° and 270°
                     if abs(d) < .pi * 5 / 6 {
                         turn += d
                         sharpest = max(sharpest, abs(d))
@@ -812,11 +816,11 @@ final class PointingTracker {
         return drawing ? n : k
     }
 
-    /// 结尾慢下来的那段从什么时候开始：从后往前找最后一个还在正常移动的时刻（按往前 0.1 秒的路程算速度，滤掉单帧跳动）。
-    /// 结尾本来就在动时返回 nil
+    /// When the slowed-down stretch at the end begins: search backward for the last moment of normal movement (speed from the distance over the preceding 0.1 s, filtering single-frame jumps).
+    /// nil when it's still moving at the end
     static func endOfMotion(_ g: [(t: Double, p: CGPoint, w: Double)]) -> Double? {
         guard let first = g.first, let last = g.last, last.t - first.t > 0.3 else { return nil }
-        // 每个点往前 0.1 秒的速度
+        // Speed at each point over the preceding 0.1 s
         var speeds: [Double?] = Array(repeating: nil, count: g.count)
         for i in 1..<g.count {
             var j = i
@@ -824,18 +828,18 @@ final class PointingTracker {
             let span = g[i].t - g[j].t
             if span > 0.05 { speeds[i] = length(Array(g[j...i])) / span }
         }
-        // 参考速度取正常移动时的速度（第 75 百分位），不用整段平均：结尾那段慢的会把平均拉低
+        // The reference speed is the normal-movement speed (75th percentile), not the whole-stretch average: the slow stretch at the end would pull the average down
         let sorted = speeds.compactMap { $0 }.sorted()
         guard !sorted.isEmpty else { return nil }
         let slow = slowSpeed(mean: sorted[min(sorted.count - 1, sorted.count * 3 / 4)])
         guard let i = speeds.lastIndex(where: { ($0 ?? 0) >= slow }), i < g.count - 1 else { return nil }
-        // 慢下来的那段还在来回（改成轻轻晃了）：还在指，不截
+        // The slowed-down stretch is still going back and forth (switched to gentle wiggling): still pointing, don't cut
         if isBackAndForth(g, from: i) { return nil }
         return g[i].t
     }
 
-    /// 最近一段轨迹“像在指”的程度 0~1（未平滑）
-    /// scale：窗口比 1.2 秒长几倍，路程和反转次数的阈值跟着放大（“经过几遍”不放大：来回晃的遍数随时间增加，直线移动始终是 1 遍）
+    /// How much the recent trail "looks like pointing", 0–1 (unsmoothed)
+    /// scale: how many times longer than 1.2 s the window is; the distance and reversal thresholds scale with it ("passes" doesn't: back-and-forth passes grow with time, a straight move is always 1 pass)
     static func rawIntensity(_ s: [Sample], _ k: PointerSensitivity.Params, scale f: Double = 1) -> Double {
         guard s.count >= 6 else { return 0 }
         var length: CGFloat = 0
@@ -850,20 +854,20 @@ final class PointingTracker {
         let reversals = countReversals(s.map(\.p.x)) + countReversals(s.map(\.p.y))
         let span = max(maxX - minX, maxY - minY)
 
-        let wiggle = Double(1 - net / length)                                         // 原地打转的比例
-        let activity = smoothstep(k.activity.lowerBound * f, k.activity.upperBound * f, Double(length))  // 动得够多
-        // 集中在一处：范围小（< 200~380pt），或者范围大但在同一块地方来回经过了好几遍（用力大幅晃、绕大圈）；
-        // 横扫大半个屏幕不算
+        let wiggle = Double(1 - net / length)                                         // Ratio of circling in place
+        let activity = smoothstep(k.activity.lowerBound * f, k.activity.upperBound * f, Double(length))  // Moved enough
+        // Concentrated in one spot: a small extent (< 200–380 pt), or a large one passed over several times in the same place (vigorous wide wiggles, big circles);
+        // sweeping across most of the screen doesn't count
         let passes = Double(length / max(span, 12))
         let local = max(1 - smoothstep(200, 380, Double(span)), smoothstep(k.passes.lowerBound, k.passes.upperBound, passes))
             * (1 - smoothstep(900, 1500, Double(span)))
-        let back = smoothstep(k.reversals.lowerBound * f, k.reversals.upperBound * f, Double(reversals)) // 有来回
-        // 来回要对称：逐行扫读是慢慢往右、一下甩回（两个方向速度差好几倍），晃动、绕圈两个方向差不多快
+        let back = smoothstep(k.reversals.lowerBound * f, k.reversals.upperBound * f, Double(reversals)) // Has back-and-forth
+        // Back-and-forth must be symmetric: reading line by line moves slowly right and flicks back (speeds differ several times over), while wiggles and circles are about equally fast both ways
         let sym = smoothstep(0.18, 0.38, symmetry(s, horizontal: maxX - minX >= maxY - minY))
         return pow(max(0, wiggle), k.wiggleExponent) * activity * local * back * sym
     }
 
-    /// 主方向上正、反两个方向的最大速度之比（0~1）。速度按相隔 3 帧算，滤掉单帧的跳动；几乎不动时返回 1
+    /// Ratio of the maximum speeds in the two directions along the principal axis (0–1). Speed is taken 3 frames apart to filter single-frame jumps; 1 when barely moving
     static func symmetry(_ s: [Sample], horizontal: Bool) -> Double {
         let k = 3
         guard s.count > k else { return 1 }
@@ -879,7 +883,7 @@ final class PointingTracker {
         return Double(min(pos, neg) / hi)
     }
 
-    /// 一维序列的方向反转次数；反向超过 10pt 才算（滤掉手抖）
+    /// Number of direction reversals in a 1-D sequence; only counts after reversing more than 10 pt (filters tremor)
     static func countReversals(_ v: [CGFloat], hysteresis h: CGFloat = 10) -> Int {
         guard let first = v.first else { return 0 }
         var dir: CGFloat = 0, extreme = first, count = 0
@@ -902,38 +906,38 @@ final class PointingTracker {
 }
 
 
-/// 录制时屏幕上的提示：让用户知道操作被记下了，样子和截图里的标记一致。
-/// - 激光笔：判定在指（在一处晃动 / 绕圈 / 来回移动）时，光标后面拖一条短而细的光迹，头部最粗，往后渐细；
-///   亮起和熄灭都是平滑淡入淡出，指的过程中亮度稳定，只随移动快慢略有变化（不会忽明忽暗）。
-///   每帧按屏幕刷新率更新；光迹是样条曲线外扩成的形状，交给 GPU 画（不在主线程逐像素绘制，不掉帧）。
-/// - 点击：红圈 + 红点，淡出；拖拽：半透明红线跟着走，松手处一个空心圈，淡出。
-/// 覆盖整块被录制的屏幕，不接收鼠标、不抢焦点；录屏时整个 App 被排除在画面外（见 ScreenRecorder）。
+/// On-screen feedback while recording: lets the user know actions were captured, looking the same as the marks in screenshots.
+/// - Laser pointer: when judged as pointing (wiggling / circling / moving back and forth in one place), a short thin trail follows the pointer, thickest at the head and tapering behind;
+///   it fades in and out smoothly, and while pointing its brightness is steady, varying only slightly with speed (no flicker).
+///   Updated every frame at the display's refresh rate; the trail is a shape grown out from a spline and drawn by the GPU (no per-pixel drawing on the main thread, no dropped frames).
+/// - Drag (selection): a translucent red line follows, with a hollow circle where it's released, then fades. Clicks aren't recorded, and no mark is drawn for them.
+/// Covers the whole recorded display, takes no mouse events and no focus; the whole app is excluded from the screen recording (see ScreenRecorder).
 final class PointerOverlay {
     static var enabled: Bool {
         get { UserDefaults.standard.object(forKey: "pointerEffect") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "pointerEffect") }
     }
-    /// 激光笔、点击和拖拽标记的颜色（右键菜单 → 鼠标指示 → 颜色，默认红色）；截图里的标记用同一个颜色
+    /// Color of the laser and drag marks (right-click menu → Mouse Pointing → Color, red by default); marks in screenshots use the same color
     static var laser: NSColor { PointerColor.current.color }
-    static var laserCore: NSColor { PointerColor.current.core }   // 光迹头部中间偏白的芯
+    static var laserCore: NSColor { PointerColor.current.core }   // The whitish core at the trail's head
     static var mark: NSColor { PointerColor.current.color.withAlphaComponent(0.95) }
 
-    private let bounds: CGRect          // 被录制显示器，CG 全局坐标
+    private let bounds: CGRect          // The recorded display, in CG global coordinates
     private let panel: NSPanel
     private let root = CALayer()
     private let laserGroup = CALayer()
-    private let beamGlow = CAShapeLayer()   // 外面一圈宽而淡的光晕
-    private let beam = CAShapeLayer()       // 红色光迹
-    private let beamCore = CAShapeLayer()   // 头部中间偏白的芯
+    private let beamGlow = CAShapeLayer()   // A wide, faint glow around the outside
+    private let beam = CAShapeLayer()       // The red trail
+    private let beamCore = CAShapeLayer()   // The whitish core at the head
     private var trailPoints: [(t: Double, p: CGPoint)] = []
-    private var presence: Double = 0        // 0~1：激光笔亮起的程度（淡入淡出）
-    private var speed: Double = 0           // 光标速度 pt/s（平滑过）
+    private var presence: Double = 0        // 0–1: how lit the laser is (fade in / out)
+    private var speed: Double = 0           // Pointer speed in pt/s (smoothed)
     private var lastCursor: CGPoint?
     private var lastNow: Double?
     private var drag: (group: CALayer, line: CAShapeLayer, path: CGMutablePath)?
-    private let trailLife = 0.25                    // 光迹最长保留多久（秒）
-    private let trailMaxLength: CGFloat = 240       // 光迹最长多少 pt：用力大幅晃时也不会拖得很长
-    /// 关掉“显示激光笔和点击标记”时只是隐藏（窗口仍在，录屏的排除设置才一直有效）
+    private let trailLife = 0.25                    // How long the trail is kept at most (seconds)
+    private let trailMaxLength: CGFloat = 240       // Maximum trail length in pt: stays short even with vigorous wide wiggles
+    /// Turning off "Show laser pointer and click marks" only hides it (the window stays, so the screen recording exclusion stays in effect)
     var isActive = true {
         didSet {
             root.isHidden = !isActive
@@ -962,7 +966,7 @@ final class PointerOverlay {
         panel.contentView = view
 
         laserGroup.frame = root.bounds
-        // 三层都是普通的填充形状，不用图层阴影：阴影的模糊是另算的，快速移动时会和光迹本身对不上（出现淡色重影）
+        // All three layers are plain filled shapes, no layer shadows: shadow blur is computed separately and drifts from the trail itself during fast moves (faint ghosting)
         for l in [beamGlow, beam, beamCore] {
             l.frame = root.bounds
             l.contentsScale = scale
@@ -976,7 +980,7 @@ final class PointerOverlay {
 
     func close() { panel.orderOut(nil) }
 
-    /// 按当前选的颜色上色（录制中在菜单里换了颜色也立即生效）
+    /// Apply the currently chosen color (changing the color in the menu while recording takes effect immediately)
     func applyColors() {
         CATransaction.begin(); CATransaction.setDisableActions(true)
         beamGlow.fillColor = Self.laser.withAlphaComponent(0.13).cgColor
@@ -985,12 +989,12 @@ final class PointerOverlay {
         CATransaction.commit()
     }
 
-    /// CG 全局坐标 → 本窗口图层坐标（左下原点）
+    /// CG global coordinates → this window's layer coordinates (bottom-left origin)
     private func local(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x - bounds.minX, y: bounds.maxY - p.y) }
 
-    // MARK: 激光笔
+    // MARK: Laser pointer
 
-    /// 每帧调用：cursor 为光标位置（CG 全局坐标），active 为是否判定在指
+    /// Called every frame: cursor is the pointer position (CG global coordinates), active is whether it's judged as pointing
     func updateLaser(cursor: CGPoint, active: Bool, now: Double) {
         guard isActive else { return }
         let dt = lastNow.map { min(0.1, max(0, now - $0)) } ?? 0
@@ -1000,7 +1004,7 @@ final class PointerOverlay {
             speed += (Double(hypot(p.x - lc.x, p.y - lc.y)) / dt - speed) * (1 - exp(-dt / 0.25))
         }
         lastCursor = p
-        // 亮起快（0.05 秒）、熄灭稍慢（0.15 秒）；只看“是否在指”这一个稳定的状态，不跟着强度逐帧起伏
+        // Quick to light up (0.05 s), a bit slower to go dark (0.15 s); follows only the stable "pointing or not" state, not the frame-by-frame strength
         presence += ((active ? 1 : 0) - presence) * (dt > 0 ? 1 - exp(-dt / (active ? 0.05 : 0.15)) : 1)
         if !active, presence < 0.01 { presence = 0 }
         if presence > 0.02 { trailPoints.append((now, p)) } else { trailPoints = [] }
@@ -1009,7 +1013,7 @@ final class PointerOverlay {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        // 动得快时更亮一点
+        // A bit brighter when moving fast
         laserGroup.opacity = Float(presence * (0.6 + 0.3 * PointingTracker.smoothstep(150, 1500, speed)))
         guard let shape = Self.trailShape(trailWeights(now: now)) else {
             beamGlow.path = nil; beam.path = nil; beamCore.path = nil
@@ -1020,8 +1024,8 @@ final class PointerOverlay {
         beamCore.path = shape.inner
     }
 
-    /// 光迹上各点（从旧到新）和粗细权重 0~1（越新越大）。超过 trailLife 秒、或沿轨迹离光标超过 trailMaxLength 的部分不画；
-    /// 尾端按权重插值出一个点，光迹缩短时是连续地收回，而不是一段一段地跳
+    /// Points on the trail (oldest to newest) and their thickness weights 0–1 (newer is larger). Parts older than trailLife seconds, or farther than trailMaxLength along the trail from the pointer,
+    /// aren't drawn; the tail end interpolates a point by weight, so a shortening trail retracts smoothly instead of jumping a segment at a time
     private func trailWeights(now: Double) -> [(CGPoint, Double)] {
         var out: [(CGPoint, Double)] = []
         var s: CGFloat = 0
@@ -1042,23 +1046,7 @@ final class PointerOverlay {
         return out.reversed()
     }
 
-    // MARK: 点击 / 拖拽
-
-    func click(at p: CGPoint) {
-        guard isActive else { return }
-        let c = local(p)
-        let g = CALayer()
-        g.frame = CGRect(x: c.x - 30, y: c.y - 30, width: 60, height: 60)
-        let ring = circle(center: CGPoint(x: 30, y: 30), radius: 17, stroke: Self.mark, width: 3)
-        let center = circle(center: CGPoint(x: 30, y: 30), radius: 3.5, fill: Self.mark)
-        g.addSublayer(ring); g.addSublayer(center)
-        root.addSublayer(g)
-        let scale = CAKeyframeAnimation(keyPath: "transform.scale")
-        scale.values = [0.5, 1.0, 1.0]; scale.keyTimes = [0, 0.18, 1]
-        let fade = CAKeyframeAnimation(keyPath: "opacity")
-        fade.values = [0, 1, 1, 0]; fade.keyTimes = [0, 0.12, 0.55, 1]
-        animateThenRemove(g, [scale, fade], duration: 0.9)
-    }
+    // MARK: Drag
 
     func dragBegan(at p: CGPoint) {
         dragCancelled()
@@ -1070,12 +1058,12 @@ final class PointerOverlay {
         path.move(to: s)
         let line = CAShapeLayer()
         line.path = path
-        line.strokeColor = Self.mark.withAlphaComponent(0.55).cgColor   // 半透明，不挡住被选中的文字
+        line.strokeColor = Self.mark.withAlphaComponent(0.55).cgColor   // Translucent, so it doesn't hide the selected text
         line.fillColor = nil
         line.lineWidth = 2.5
         line.lineCap = .round; line.lineJoin = .round
         g.addSublayer(line)
-        g.addSublayer(circle(center: s, radius: 5, fill: Self.mark))   // 实心点：起点
+        g.addSublayer(circle(center: s, radius: 5, fill: Self.mark))   // Solid dot: start
         root.addSublayer(g)
         drag = (g, line, path)
     }
@@ -1092,7 +1080,7 @@ final class PointerOverlay {
         guard let d = drag else { return }
         drag = nil
         dragMoved(to: p)
-        d.group.addSublayer(circle(center: local(p), radius: 9, stroke: Self.mark, width: 2.5))   // 空心圈：终点
+        d.group.addSublayer(circle(center: local(p), radius: 9, stroke: Self.mark, width: 2.5))   // Hollow circle: end
         let fade = CAKeyframeAnimation(keyPath: "opacity")
         fade.values = [1, 1, 0]; fade.keyTimes = [0, 0.45, 1]
         animateThenRemove(d.group, [fade], duration: 1.0)
@@ -1103,7 +1091,7 @@ final class PointerOverlay {
         drag = nil
     }
 
-    // MARK: 工具
+    // MARK: Utilities
 
     private func circle(center: CGPoint, radius r: CGFloat, stroke: NSColor? = nil, fill: NSColor? = nil, width: CGFloat = 0) -> CAShapeLayer {
         let l = CAShapeLayer()
@@ -1120,14 +1108,14 @@ final class PointerOverlay {
         group.animations = animations
         group.duration = duration
         group.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        layer.opacity = 0   // 动画结束后保持隐藏
+        layer.opacity = 0   // Stay hidden after the animation ends
         CATransaction.begin()
         CATransaction.setCompletionBlock { layer.removeFromSuperlayer() }
         layer.add(group, forKey: "show")
         CATransaction.commit()
     }
 
-    /// 某块显示器（CG 全局坐标）对应的 NSScreen
+    /// The NSScreen for a display (CG global coordinates)
     static func screen(for cgBounds: CGRect) -> NSScreen? {
         NSScreen.screens.first {
             guard let id = ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value else { return false }
@@ -1135,7 +1123,7 @@ final class PointerOverlay {
         }
     }
 
-    /// 调试：把激光笔、点击、拖拽标记画成一张图（背景可选）
+    /// Debug: render the laser to an image (optional background)
     static func renderPreview(to url: URL, background: CGImage?) {
         let size = CGSize(width: 520, height: 300), scale: CGFloat = 2
         guard let ctx = CGContext(data: nil, width: Int(size.width * scale), height: Int(size.height * scale), bitsPerComponent: 8, bytesPerRow: 0,
@@ -1143,7 +1131,7 @@ final class PointerOverlay {
         ctx.scaleBy(x: scale, y: scale)
         ctx.setFillColor(CGColor(gray: 0.96, alpha: 1)); ctx.fill(CGRect(origin: .zero, size: size))
         if let bg = background { ctx.draw(bg, in: CGRect(origin: .zero, size: size)) }
-        // 激光笔：左边 60Hz 采样快速绕小圈（每帧走 10pt 左右，最容易出现折线）；右边用力大幅乱晃（每帧走 30pt 以上）
+        // Laser: on the left, fast small circles sampled at 60 Hz (about 10 pt per frame, where kinks show up most easily); on the right, vigorous wide random wiggles (30+ pt per frame)
         let o = PointerOverlay(displayBounds: CGRect(x: -10000, y: -10000, width: size.width, height: size.height))
         let o2 = PointerOverlay(displayBounds: CGRect(x: -10000, y: -10000, width: size.width, height: size.height))
         o.panel.orderOut(nil); o2.panel.orderOut(nil)
@@ -1156,18 +1144,12 @@ final class PointerOverlay {
         }
         o.root.render(in: ctx)
         o2.root.render(in: ctx)
-        // 点击标记（静态样子）
-        let click = CALayer()
-        click.frame = CGRect(x: 330, y: 190, width: 60, height: 60)
-        click.addSublayer(o.circle(center: CGPoint(x: 30, y: 30), radius: 17, stroke: mark, width: 3))
-        click.addSublayer(o.circle(center: CGPoint(x: 30, y: 30), radius: 3.5, fill: mark))
-        click.render(in: ctx)
         if let img = ctx.makeImage() { PostProcessor.writeJPEG(img, to: url) }
     }
 }
 
 extension PointerOverlay {
-    /// 截图里画激光光迹，和录制时屏幕上的样子相同：点从旧到新，权重 0~1（越新越粗）；scale 放大粗细
+    /// Draw the laser trail in screenshots, looking the same as on screen while recording: points oldest to newest, weights 0–1 (newer is thicker); scale enlarges the thickness
     static func strokeTrail(_ ctx: CGContext, _ pts: [(CGPoint, Double)], scale: CGFloat = 1) {
         guard let s = trailShape(pts, scale: scale) else { return }
         for (path, color) in [(s.glow, laser.withAlphaComponent(0.13)), (s.outer, laser), (s.inner, laserCore)] {
@@ -1177,14 +1159,14 @@ extension PointerOverlay {
         }
     }
 
-    /// 光迹的形状：光晕（宽而淡）、本体（红）、芯（偏白）。中心线是穿过各采样点的样条曲线，按粗细外扩成封闭形状，
-    /// 每层一次填充画完——没有线段接缝，也就没有折线和深浅不一的“珠子”。只有一个点（停住）时是一个小圆点。
+    /// The trail's shape: glow (wide and faint), body (red), core (whitish). The center line is a spline through the sample points, grown by thickness into a closed shape,
+    /// each layer filled in one go: no segment seams, so no kinks and no uneven "beads". With a single point (stopped) it's a small dot.
     static func trailShape(_ pts: [(CGPoint, Double)], scale: CGFloat = 1) -> (glow: CGPath, outer: CGPath, inner: CGPath)? {
         let c = centerline(pts)
         guard let first = c.first else { return nil }
-        let glowW = { (w: Double) in (0.8 + 3.2 * CGFloat(pow(max(0, w), 0.8))) * scale }    // 头部 8pt 宽
-        let outerW = { (w: Double) in (0.3 + 1.5 * CGFloat(pow(max(0, w), 0.9))) * scale }   // 头部 3.6pt 宽，往后渐细
-        let innerW = { (w: Double) in 0.45 * CGFloat(pow(max(0, w), 2)) * scale }   // 芯只在头部明显，往后很快消失
+        let glowW = { (w: Double) in (0.8 + 3.2 * CGFloat(pow(max(0, w), 0.8))) * scale }    // 8 pt wide at the head
+        let outerW = { (w: Double) in (0.3 + 1.5 * CGFloat(pow(max(0, w), 0.9))) * scale }   // 3.6 pt wide at the head, tapering behind
+        let innerW = { (w: Double) in 0.45 * CGFloat(pow(max(0, w), 2)) * scale }   // The core shows only at the head and fades quickly behind
         if c.count == 1 {
             func disk(_ r: CGFloat) -> CGPath {
                 CGPath(ellipseIn: CGRect(x: first.p.x - r, y: first.p.y - r, width: r * 2, height: r * 2), transform: nil)
@@ -1194,20 +1176,20 @@ extension PointerOverlay {
         return (outline(c, glowW), outline(c, outerW), outline(c, innerW))
     }
 
-    /// 中心线：向心 Catmull-Rom 样条穿过各采样点（圆滑、经过光标所在的点，急转弯处也不会甩出小圈），约每 3pt 取一点；
-    /// 权重沿线线性插值
+    /// Center line: a centripetal Catmull-Rom spline through the sample points (smooth, passes through the pointer positions, no little loops at sharp turns), a point about every 3 pt;
+    /// weights interpolated linearly along the line
     static func centerline(_ raw: [(CGPoint, Double)]) -> [(p: CGPoint, w: Double)] {
         var pts: [(p: CGPoint, w: Double)] = []
         for (i, q) in raw.enumerated() {
             if let l = pts.last, hypot(q.0.x - l.p.x, q.0.y - l.p.y) < 0.5 {
-                if i == raw.count - 1 { pts[pts.count - 1] = (q.0, q.1) }   // 头部始终是最新的位置
+                if i == raw.count - 1 { pts[pts.count - 1] = (q.0, q.1) }   // The head is always the latest position
                 continue
             }
             pts.append((q.0, q.1))
         }
         let n = pts.count
         guard n >= 2 else { return pts }
-        func P(_ i: Int) -> CGPoint {   // 两端外延一个虚拟点
+        func P(_ i: Int) -> CGPoint {   // Extend one virtual point beyond each end
             if i < 0 { return CGPoint(x: 2 * pts[0].p.x - pts[1].p.x, y: 2 * pts[0].p.y - pts[1].p.y) }
             if i >= n { return CGPoint(x: 2 * pts[n - 1].p.x - pts[n - 2].p.x, y: 2 * pts[n - 1].p.y - pts[n - 2].p.y) }
             return pts[i].p
@@ -1224,7 +1206,7 @@ extension PointerOverlay {
         return out
     }
 
-    /// 向心 Catmull-Rom（Barry–Goldman 算法）：p1→p2 这一段上 u∈[0,1] 处的点
+    /// Centripetal Catmull-Rom (Barry–Goldman algorithm): the point at u∈[0,1] on the p1→p2 segment
     static func catmullRom(_ p0: CGPoint, _ p1: CGPoint, _ p2: CGPoint, _ p3: CGPoint, _ u: CGFloat) -> CGPoint {
         func knot(_ a: CGPoint, _ b: CGPoint) -> CGFloat { max(1e-3, sqrt(hypot(b.x - a.x, b.y - a.y))) }
         let t0: CGFloat = 0, t1 = t0 + knot(p0, p1), t2 = t1 + knot(p1, p2), t3 = t2 + knot(p2, p3)
@@ -1237,7 +1219,7 @@ extension PointerOverlay {
         return lerp(lerp(a1, a2, t0, t2), lerp(a2, a3, t1, t3), t1, t2)
     }
 
-    /// 按粗细把中心线外扩成封闭形状：左右两条边，头部半圆，尾部收尖
+    /// Grow the center line by thickness into a closed shape: left and right edges, a semicircle at the head, a point at the tail
     static func outline(_ c: [(p: CGPoint, w: Double)], _ halfWidth: (Double) -> CGFloat) -> CGPath {
         let n = c.count
         var left: [CGPoint] = [], right: [CGPoint] = []
@@ -1255,14 +1237,14 @@ extension PointerOverlay {
         for q in left.dropFirst() { path.addLine(to: q) }
         let head = c[n - 1].p
         let a0 = atan2(left[n - 1].y - head.y, left[n - 1].x - head.x)
-        path.addArc(center: head, radius: halfWidth(c[n - 1].w), startAngle: a0, endAngle: a0 - .pi, clockwise: true)   // 朝前的半圆
+        path.addArc(center: head, radius: halfWidth(c[n - 1].w), startAngle: a0, endAngle: a0 - .pi, clockwise: true)   // Forward-facing semicircle
         for q in right.reversed() { path.addLine(to: q) }
         path.closeSubpath()
         return path
     }
 }
 
-/// 按屏幕刷新率回调（ProMotion 屏上 120Hz），激光笔才跟得上光标；找不到屏幕时退回 60Hz 定时器
+/// Calls back at the display's refresh rate (120 Hz on ProMotion displays), so the laser keeps up with the pointer; falls back to a 60 Hz timer when no screen is found
 final class FrameTicker: NSObject {
     private var link: CADisplayLink?
     private var timer: Timer?
@@ -1291,7 +1273,7 @@ final class FrameTicker: NSObject {
     }
 }
 
-/// 菜单里的灵敏度滑杆：从“低”拖到“高”，拖动时即时生效，下面一行说明当前档位
+/// The sensitivity slider in the menu: drag from "Low" to "High", takes effect immediately while dragging, with a line below describing the current level
 final class SensitivityView: NSView {
     private let slider: NSSlider
     private let hint = NSTextField(labelWithString: "")
@@ -1326,13 +1308,13 @@ final class SensitivityView: NSView {
     }
 }
 
-/// 激光笔亮着时画的形状：勾、叉、箭头。只用几何（折线化以后数笔画、量角度和长短），不调模型、不花时间。
-/// 宁缺毋滥：认错比不认糟（用户画了个圈却写成“画了个勾”），拿不准就返回 nil，照旧写“指向”。
-/// 坐标是屏幕 point，y 朝下（CG 全局坐标）。
-/// - 勾：先往下（或右下）一小笔，再往右上一长笔（长的是短的 1.3~6 倍），只有这两笔；
-/// - 叉：两条斜线（与水平成 25°~65°，一正一反）、中间一笔过渡，两条斜线在各自中段相交、长短差不多；
-/// - 箭头：一长笔（箭杆）到箭尖，然后在箭尖后面画两根倒刺（和箭杆反方向成 15°~65°，左右各一根，各长箭杆的 12%~60%），
-///   中间可以回到箭尖；指的地方是箭尖（不是轨迹中心）。
+/// Shapes drawn while the laser is lit: check, cross, arrow. Pure geometry (count strokes, measure angles and lengths after polyline simplification), no model call, no time spent.
+/// Better to miss than to misfire: a wrong recognition is worse than none (the user drew a circle but it says "Check mark"), so when unsure return nil and write "pointing" as usual.
+/// Coordinates are screen points, y down (CG global coordinates).
+/// - Check: a short stroke down (or down-right), then a long stroke up-right (1.3–6× the short one), and only those two strokes;
+/// - Cross: two diagonals (25°–65° from horizontal, one each way) with a connecting stroke between, crossing at their middles, about equal in length;
+/// - Arrow: one long stroke (the shaft) to the tip, then two barbs behind the tip (15°–65° from the reverse of the shaft, one on each side, each 12%–60% of the shaft long),
+///   possibly returning to the tip in between; the point it points at is the tip (not the trail's center).
 enum GestureShape: String, Codable {
     case check, cross, arrow
 
@@ -1347,7 +1329,7 @@ enum GestureShape: String, Codable {
         var v = rdp(pts, epsilon: max(5, 0.07 * diag))
         let total = zip(v, v.dropFirst()).reduce(CGFloat(0)) { $0 + dist($1.0, $1.1) }
         v = mergeShort(v, minLength: max(8, 0.06 * total))
-        // 折线和原轨迹要贴得够紧：拐弯处圆得太厉害（画圈、绕弯）的不认
+        // The polyline must hug the original trail closely: too rounded at the turns (circles, curves) isn't recognized
         guard maxDeviation(pts, v) <= max(8, 0.12 * diag) else { return nil }
         if let m = check(v) { return m }
         if let m = cross(v) { return m }
@@ -1355,15 +1337,15 @@ enum GestureShape: String, Codable {
         return nil
     }
 
-    // MARK: 各个形状
+    // MARK: Shapes
 
     static func check(_ v: [CGPoint]) -> Match? {
         guard v.count == 3 else { return nil }
         let a = v[0], b = v[1], c = v[2]
         let l1 = dist(a, b), l2 = dist(b, c)
         guard l1 >= 12, l2 >= 1.3 * l1, l2 <= 6 * l1, c.y < a.y else { return nil }
-        let down = deg(atan2(b.y - a.y, b.x - a.x))   // 往下为正：30°（右下）~110°（略偏左往下）
-        let up = deg(atan2(b.y - c.y, c.x - b.x))     // 往右上：与水平成 25°~80°
+        let down = deg(atan2(b.y - a.y, b.x - a.x))   // Down is positive: 30° (down-right) to 110° (down, slightly left)
+        let up = deg(atan2(b.y - c.y, c.x - b.x))     // Up-right: 25°–80° from horizontal
         guard (30...110).contains(down), (25...80).contains(up) else { return nil }
         return Match(shape: .check, anchor: nil, vertices: v)
     }
@@ -1392,28 +1374,28 @@ enum GestureShape: String, Codable {
         var barbs: [CGPoint] = []
         for k in 2..<v.count {
             let p = v[k], d = dist(p, tip)
-            guard d <= 0.6 * L, dist(v[k - 1], p) <= 0.75 * L else { return nil }   // 箭头都在箭尖附近，每笔比箭杆短得多
-            if d < 0.12 * L { continue }                                             // 回到箭尖
+            guard d <= 0.6 * L, dist(v[k - 1], p) <= 0.75 * L else { return nil }   // Barbs are all near the tip, each stroke much shorter than the shaft
+            if d < 0.12 * L { continue }                                             // Back to the tip
             let along = (p.x - tip.x) * u.dx + (p.y - tip.y) * u.dy
-            guard along < 0 else { return nil }                                      // 倒刺在箭尖后面
-            let ang = deg(acos(min(1, max(-1, -along / d))))                         // 和箭杆反方向的夹角
+            guard along < 0 else { return nil }                                      // Barbs are behind the tip
+            let ang = deg(acos(min(1, max(-1, -along / d))))                         // Angle to the reverse of the shaft
             guard (15...65).contains(ang) else { return nil }
             barbs.append(p)
         }
         guard barbs.count == 2 else { return nil }
         func side(_ p: CGPoint) -> CGFloat { u.dx * (p.y - tip.y) - u.dy * (p.x - tip.x) }
-        guard side(barbs[0]) * side(barbs[1]) < 0 else { return nil }                // 左右各一根
+        guard side(barbs[0]) * side(barbs[1]) < 0 else { return nil }                // One on each side
         let headMax = barbs.map { dist($0, tip) }.max()!
         guard L >= 1.6 * headMax else { return nil }
         return Match(shape: .arrow, anchor: tip, vertices: v)
     }
 
-    // MARK: 工具
+    // MARK: Utilities
 
     static func dist(_ a: CGPoint, _ b: CGPoint) -> CGFloat { hypot(b.x - a.x, b.y - a.y) }
     static func deg(_ r: CGFloat) -> Double { Double(r) * 180 / .pi }
 
-    /// 按弧长每 step pt 取一个点（采样快慢不影响折线化）
+    /// Take a point every step pt by arc length (so sampling speed doesn't affect simplification)
     static func resample(_ p: [CGPoint], step: CGFloat) -> [CGPoint] {
         guard var prev = p.first else { return [] }
         var out = [prev], acc: CGFloat = 0
@@ -1433,7 +1415,7 @@ enum GestureShape: String, Codable {
         return out
     }
 
-    /// Ramer–Douglas–Peucker：折线化，保留拐角
+    /// Ramer–Douglas–Peucker: polyline simplification that keeps corners
     static func rdp(_ p: [CGPoint], epsilon e: CGFloat) -> [CGPoint] {
         guard p.count > 2 else { return p }
         var keep = Array(repeating: false, count: p.count)
@@ -1451,7 +1433,7 @@ enum GestureShape: String, Codable {
         return p.indices.filter { keep[$0] }.map { p[$0] }
     }
 
-    /// 去掉太短的一笔（手抖、停笔时的小钩）：两端合成一点；在头尾的直接去掉
+    /// Remove strokes that are too short (tremor, little hooks when stopping): merge both ends into one point; at the start or end, drop them
     static func mergeShort(_ v0: [CGPoint], minLength m: CGFloat) -> [CGPoint] {
         var v = v0
         while v.count > 2 {
@@ -1465,7 +1447,7 @@ enum GestureShape: String, Codable {
         return v
     }
 
-    /// 原轨迹离折线最远多少
+    /// How far the original trail strays from the polyline at most
     static func maxDeviation(_ p: [CGPoint], _ v: [CGPoint]) -> CGFloat {
         guard v.count >= 2 else { return .infinity }
         return p.map { q in zip(v, v.dropFirst()).map { segmentDistance(q, $0.0, $0.1) }.min()! }.max() ?? 0
@@ -1478,7 +1460,7 @@ enum GestureShape: String, Codable {
         return dist(p, CGPoint(x: a.x + t * dx, y: a.y + t * dy))
     }
 
-    /// 两条线段相交处在各自上的位置（0~1）；不相交返回 nil
+    /// Where two segments intersect, as a position on each (0–1); nil if they don't
     static func intersect(_ p: CGPoint, _ p2: CGPoint, _ q: CGPoint, _ q2: CGPoint) -> (CGFloat, CGFloat)? {
         let r = CGPoint(x: p2.x - p.x, y: p2.y - p.y), s = CGPoint(x: q2.x - q.x, y: q2.y - q.y)
         let den = r.x * s.y - r.y * s.x

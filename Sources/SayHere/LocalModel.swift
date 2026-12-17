@@ -1,34 +1,34 @@
 import Foundation
 import WhisperKit
 
-/// 本机转写模型（约 0.6 GB）的下载，带进度。Free 套餐用不了云端时要用它：一知道是 Free 就在后台开始下
-/// （Account.prepareFree），录完时还没下完就在胶囊上显示百分比、等它下完。
-/// 同一时间只下一份：设置页、侧边栏、转写都看同一个进度。下载断了下次接着下（Hub 会跳过已经下好的文件）。
-/// 下载任务和进度放在加锁的静态变量里，不依赖主线程（调试命令会在主线程上同步等转写结果）；界面用的 @Published 异步跟上
+/// Download of the on-device transcription model (~0.6 GB), with progress. Needed on the Free plan, where the cloud isn't available: the download starts in the background as soon as Free is known
+/// (Account.prepareFree); if it hasn't finished when a recording ends, the pill shows a percentage and waits for it.
+/// Only one download at a time: the settings page, the sidebar and transcription all watch the same progress. An interrupted download resumes next time (Hub skips files already downloaded).
+/// The download task and progress live in locked static vars and don't depend on the main thread (debug commands wait synchronously on the main thread for transcription results); the UI's @Published follows asynchronously
 @MainActor
 final class LocalModel: ObservableObject {
     static let shared = LocalModel()
 
-    /// 下载进度 0~1；没在下载时为 nil
+    /// Download progress 0–1; nil when not downloading
     @Published private(set) var fraction: Double?
-    /// 上次下载失败的原因（下次重试时清掉）
+    /// Why the last download failed (cleared on the next retry)
     @Published private(set) var failure: String?
 
     var downloading: Bool { fraction != nil }
 
-    /// 开始下载（已经在下就接着用那一份）
+    /// Start downloading (if already downloading, keep using that one)
     func download() { _ = Self.start() }
 
-    // MARK: 不在主线程也能用
+    // MARK: Usable off the main thread too
 
     private static let lock = NSLock()
     nonisolated(unsafe) private static var task: Task<Void, Error>?
     nonisolated(unsafe) private static var progress = 0.0
 
-    /// 正在下载（Transcriber.modelDownloaded 这时为 false：别去加载、也别另起一份下载）
+    /// Downloading (Transcriber.modelDownloaded is false meanwhile: don't load it and don't start another download)
     nonisolated static var inFlight: Bool { lock.withLock { task != nil } }
 
-    /// 开始下载（或者拿到正在进行的那一份）
+    /// Start downloading (or get the one in progress)
     private nonisolated static func start() -> Task<Void, Error> {
         lock.lock()
         defer { lock.unlock() }
@@ -69,8 +69,8 @@ final class LocalModel: ObservableObject {
         }
     }
 
-    /// 转写用（不在主线程）：模型没下载就下载、等它下完；progress 每半秒报一次“正在下载本机转写模型… 37%”。
-    /// 报进度用 GCD 定时器而不是 Task：下载时协作线程池可能被占满，Task 排不上队（实测一行都没报出来）
+    /// For transcription (off the main thread): download the model if it isn't there and wait for it; progress reports "Downloading the on-device speech model… 37%" every half second.
+    /// Progress uses a GCD timer rather than a Task: during a download the cooperative thread pool may be saturated and a Task can't get scheduled (measured: not a single line was reported)
     nonisolated static func ensure(progress report: @escaping (String) -> Void) async throws {
         if Transcriber.modelDownloaded { return }
         let t = start()

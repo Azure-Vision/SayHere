@@ -1,9 +1,10 @@
 import Foundation
 
-/// 诊断日志。只在调试版和测试版里写进系统日志（Console.app）；正式版（here.say.mac）保持安静——
-/// 不把内部逻辑（fn 键拦截顺序、钥匙串回退、词表加密、自动更新…）暴露给任何打开 Console 的人。
-/// 以前这些都是直接 NSLog，正式版里照样打，逆向时在 Console 就能看懂一半机制。
-/// 想在本机看：用测试版 Say Here Test，或 `swift build`（DEBUG）跑。消息按需求值，正式版里连拼字符串的开销都没有。
+/// Diagnostic logging. Written to the system log (Console.app) only in debug and test builds; the release build (here.say.mac) stays quiet,
+/// so internal logic (fn key interception order, keychain fallback, dictionary encryption, auto-update…) isn't exposed to anyone who opens Console.
+/// These used to be plain NSLog, printed in the release build too; reverse-engineering it, Console alone explained half the mechanics.
+/// To see them locally: use the test build Say Here Test, or run a `swift build` (DEBUG). Messages are evaluated lazily,
+/// so the release build doesn't even pay for building the strings.
 enum Diag {
     #if DEBUG
     static let on = true

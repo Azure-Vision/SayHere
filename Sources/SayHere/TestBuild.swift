@@ -1,18 +1,23 @@
 import AppKit
 import SwiftUI
 
-/// 测试版 Say Here Test（bundle id here.say.mac.test，装在 /Applications，和正式版并排）。正式版里这些都不起作用。
-/// 打包：./build.sh test（改 bundle id 和名字、不自动更新、登录回调用 sayhere-test://，装好并打开）。
-/// 别再从正式版的包手改 bundle id：那样测试版也注册 sayhere://，系统把正式版的登录结果交给测试版，正式版就登录不上
-/// - 连预览站：预览部署有访问保护，要带绕过密钥。从启动台 / 聚焦搜索打开时没有环境变量，
-///   密钥放在本机文件 ~/Library/Application Support/Say Here Test/preview-bypass（权限 600，不进仓库、不打日志）；
-/// - 正式版 Say Here 开着时，录制快捷键（fn、开始 / 结束录制、粘贴上一段、按住鼠标键说话）让给正式版：不两边一起录。
-///   侧边栏一条提示，能一键退出正式版；正式版退出后自动接管。
+/// The test build Say Here Test (bundle id here.say.mac.test, installed in /Applications next to the release build). None of this has any effect in
+/// the release build.
+/// Packaging: ./build.sh test (changes the bundle id and name, no auto-update, sign-in callback uses sayhere-test://, installs and opens it).
+/// Don't hand-edit the bundle id of a release package anymore: then the test build also registers sayhere://,
+/// the system hands the release build's sign-in result to the test build, and the release build can't sign in
+/// - Connecting to the preview site: preview deployments have access protection and need a bypass key. Opened from Launchpad / Spotlight there are
+///   no environment variables,
+///   so the key lives in a local file ~/Library/Application Support/Say Here Test/preview-bypass (permissions 600, not in the repo, never logged);
+/// - While the release Say Here is open, the recording shortcuts (fn, start / stop recording, paste last,
+///   hold a mouse button to talk) go to the release build: the two never record at once.
+///   A notice in the sidebar can quit the release build in one click; once it quits, the test build takes over automatically.
 enum TestBuild {
     static let isTest = Bundle.main.bundleIdentifier == "here.say.mac.test"
     static let mainBundleID = "here.say.mac"
 
-    /// 预览站的访问保护绕过密钥：环境变量 SAYHERE_BYPASS（命令行联调），测试版再看本机文件。正式版永远没有
+    /// Bypass key for the preview site's access protection: the environment variable SAYHERE_BYPASS (command-line testing),
+    /// then the local file for the test build. The release build never has one
     static let previewBypass: String? = {
         if let b = ProcessInfo.processInfo.environment["SAYHERE_BYPASS"], !b.isEmpty { return b }
         guard isTest else { return nil }
@@ -22,7 +27,8 @@ enum TestBuild {
         return b.isEmpty ? nil : b
     }()
 
-    /// 正式版正在运行（测试版才看）：这时录制快捷键让给它。按键回调里要读，所以存成一个值，开关 App 时更新
+    /// The release build is running (only the test build checks): the recording shortcuts go to it then. Read in key event callbacks,
+    /// so stored as a value, updated as apps open and close
     nonisolated(unsafe) private(set) static var yieldKeys = false
 
     @MainActor static func startWatching() {
@@ -41,7 +47,7 @@ enum TestBuild {
         TestBuildState.shared.mainAppRunning = running
     }
 
-    /// 退出正式版（用户在提示条上点的）
+    /// Quit the release build (clicked by the user on the notice)
     @MainActor static func quitMainApp() {
         NSRunningApplication.runningApplications(withBundleIdentifier: mainBundleID).forEach { $0.terminate() }
     }
@@ -53,13 +59,14 @@ final class TestBuildState: ObservableObject {
     @Published var mainAppRunning = false
 }
 
-/// 侧边栏（测试版）：正式版开着时一行小字“快捷键归正式版 · 退出正式版”（以前那块太大）；悬停看完整的说明
+/// Sidebar (test build): while the release build is open, one small line "Keys go to Say Here · Quit It" (the old block was too big);
+/// hover for the full explanation
 struct TestBuildKeysTag: View {
     @ObservedObject private var state = TestBuildState.shared
     @State private var hover = false
 
     var body: some View {
-        // 截图核对：SAYHERE_PREVIEW_TESTTAG=1 SayHere --main-preview …
+        // Screenshot check: SAYHERE_PREVIEW_TESTTAG=1 SayHere --main-preview …
         if (TestBuild.isTest && state.mainAppRunning) || ProcessInfo.processInfo.environment["SAYHERE_PREVIEW_TESTTAG"] == "1" {
             HStack(spacing: 6) {
                 Image(systemName: "keyboard").font(.system(size: 10.5, weight: .medium))

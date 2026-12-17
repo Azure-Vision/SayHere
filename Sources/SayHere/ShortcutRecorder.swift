@@ -2,23 +2,24 @@ import AppKit
 import Carbon.HIToolbox
 import SwiftUI
 
-/// 在设置里录新的快捷键：点一下按钮，按下想用的键。
-/// - 按住说话：只按修饰键再全部松开 = 用修饰键（只按了一个就分左右，比如“右 ⌥”；几个一起就是 ⌃⌥）；
-///   按下修饰键 + 普通键 = 组合键（⌥Space）
-/// - 开始 / 结束：必须是带 ⌘⌥⌃ 的组合键（系统全局快捷键）
-/// 录的时候两个快捷键都先停用（Shortcuts.capturing），按下的键不会传给别处；Esc 取消
+/// Records a new shortcut in Settings: click the button, then press the keys you want.
+/// - Hold to talk: pressing only modifiers and releasing them all = use the modifiers
+///   (a single one keeps its side, e.g. "Right ⌥"; several together are ⌃⌥);
+///   pressing modifiers + a regular key = a combination (⌥Space)
+/// - Start / stop: must be a combination with ⌘⌥⌃ (a global system shortcut)
+/// While recording, both shortcuts are paused (Shortcuts.capturing) and pressed keys go nowhere else; Esc cancels
 @MainActor
 final class ShortcutCapture: ObservableObject {
     static let shared = ShortcutCapture()
     enum Kind { case talk, toggle, pasteLast }
 
     @Published private(set) var active: Kind?
-    @Published private(set) var live = ""          // 正在按着的修饰键
+    @Published private(set) var live = ""          // modifiers held right now
     @Published var error: (kind: Kind, text: String)?
     private var monitor: Any?
     private var resignObserver: Any?
     private var peak: NSEvent.ModifierFlags = []
-    private var pressed: Set<UInt16> = []          // 这次按过的修饰键（keyCode）
+    private var pressed: Set<UInt16> = []          // modifiers pressed this time (keyCode)
 
     func start(_ kind: Kind) {
         stop()
@@ -31,7 +32,7 @@ final class ShortcutCapture: ObservableObject {
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown, .keyUp]) { [weak self] e in
             MainActor.assumeIsolated { self?.handle(e) == true ? nil : e }
         }
-        // 切到别的 App / 窗口：取消
+        // Switched to another app / window: cancel
         resignObserver = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { ShortcutCapture.shared.stop() }
         }
@@ -47,7 +48,7 @@ final class ShortcutCapture: ObservableObject {
         Shortcuts.capturing = false
     }
 
-    /// 返回 true：这个按键被录制框用掉了，不再往下传
+    /// Returns true: the recorder field used this key, so it isn't passed on
     private func handle(_ e: NSEvent) -> Bool {
         guard let kind = active else { return false }
         switch e.type {
@@ -62,7 +63,7 @@ final class ShortcutCapture: ObservableObject {
                 peak.formUnion(flags)
                 live = pressed.count == 1 ? Shortcut(modifiers: peak.rawValue, side: pressed.first).display : Shortcut(modifiers: peak.rawValue).display
             } else if !peak.isEmpty {
-                // 修饰键全部松开、中间没按别的键：用修饰键本身
+                // All modifiers released with no other key in between: use the modifiers themselves
                 let s = pressed.count == 1 ? Shortcut(modifiers: peak.rawValue, side: pressed.first) : Shortcut(modifiers: peak.rawValue)
                 peak = []
                 pressed = []
@@ -85,7 +86,7 @@ final class ShortcutCapture: ObservableObject {
             Shortcuts.talk = s
             if !AX.isTrusted { Permissions.requestAX() }
         case .toggle, .pasteLast:
-            // 都是系统全局快捷键：要有普通键、带 ⌘⌥⌃
+            // Both are global system shortcuts: need a regular key with ⌘⌥⌃
             guard s.keyCode != nil else { error = (kind, L.t("main.key.needKey")); return }
             guard s.validForToggle else { error = (kind, L.t("main.key.invalidToggle")); return }
             let others = kind == .toggle ? [Shortcuts.talk, Shortcuts.pasteLast] : [Shortcuts.talk, Shortcuts.toggle]
@@ -104,18 +105,18 @@ final class ShortcutCapture: ObservableObject {
         case .talk: Shortcuts.talk = .fn
         case .toggle: _ = Shortcuts.setToggle(.optionCommandR)
         case .pasteLast:
-            // 默认的 ⌃⌥V 也可能被别的 App 占着：照样记成默认，页面上会提示被占用
+            // The default ⌃⌥V may also be taken by another app: record it as the default anyway, and the page shows that it's taken
             if !Shortcuts.setPasteLast(.controlOptionV) { Shortcuts.pasteLast = .controlOptionV }
         }
         Prefs.shared.changed()
     }
 }
 
-/// 显示当前快捷键的按钮；点一下开始录新的
+/// The button showing the current shortcut; click it to record a new one
 struct ShortcutField: View {
     var kind: ShortcutCapture.Kind
     var disabled = false
-    /// 大一号（设置向导里用：那里的按键框偏小）；设置页用默认的
+    /// One size larger (for the setup guide: the key boxes there were too small); the Settings page uses the default
     var large = false
     @ObservedObject private var capture = ShortcutCapture.shared
     @ObservedObject private var prefs = Prefs.shared

@@ -1,18 +1,20 @@
 import AppKit
 import SwiftUI
 
-/// “删除已分享的录制”的进度。放在这里、不放在设置页上：离开设置页再回来，按钮照样是灰的，不会再开一轮
+/// Progress of "Delete Shared Recordings". Kept here, not on the settings page:
+/// after leaving the settings page and coming back, the button is still grayed out and won't start another run
 @MainActor
 final class ContributeDeletion: ObservableObject {
     static let shared = ContributeDeletion()
     @Published private(set) var running = false
-    /// 这次（App 开着的这段时间里）删的结果；nil：没删过
+    /// The result of deleting this time (while the app has been open); nil: nothing deleted
     @Published private(set) var status: String?
-    /// 是哪个账号点的删除：换了账号，看不到别人的进度和结果
+    /// Which account clicked delete: after switching accounts, someone else's progress and result aren't shown
     private var statusAccount = ""
 
-    /// 那一行下面的小字：正在删（删了多少段）/ 删的结果 / 以前没删完 / 平时的说明
-    /// 平时没有小字（只有标题和按钮：确认框里写着会删掉所有 Mac 上分享的）；没登录、正在删、删的结果、以前没删完时才有
+    /// The small print under that row: deleting (recordings deleted so far) / the result / unfinished from before / the usual explanation
+    /// Normally there's none, just the title and the button (the confirmation dialog says it deletes what was shared from every Mac);
+    /// small print only when signed out, deleting, showing a result, or unfinished from before
     var detail: String? {
         if let status, statusAccount == Contribute.account { return status }
         if !Contribute.signedIn { return L.t("main.general.contributeDeleteSignIn") }
@@ -35,8 +37,9 @@ final class ContributeDeletion: ObservableObject {
                 }
                 switch r {
                 case .done(_, true): text = L.t("main.general.contributeDeleted")
-                // 令牌后台没认出来：只删了这台 Mac 的编号，不能说“全删了”。再问一下 /me：令牌真的失效了就退出登录，
-                // 用户重新登录后再点（不然还显示着已登录，再点一次还是同一个失效的令牌）
+                // The backend didn't recognize the token: only this Mac's IDs were deleted,
+                // so don't say "everything was deleted". Ask /me again: if the token really expired, sign out,
+                // and the user clicks again after signing back in (otherwise it still shows signed in, and clicking again sends the same expired token)
                 case .done(_, false):
                     text = L.t("main.general.contributeDeletedThisMac")
                     Task { _ = await Account.shared.fetchMe() }
@@ -45,9 +48,9 @@ final class ContributeDeletion: ObservableObject {
             } catch Contribute.DeleteError.signedOut {
                 text = L.t("main.general.contributeDeleteSignIn")
             } catch is URLError {
-                text = L.t("main.general.contributeDeleteFailed")   // 断网、连不上：检查网络
+                text = L.t("main.general.contributeDeleteFailed")   // Offline, can't connect: check the network
             } catch {
-                text = L.t("main.general.contributeDeleteError")    // 后台出错、功能没开（404）：过一会儿再试
+                text = L.t("main.general.contributeDeleteError")    // Backend error, feature not enabled (404): try again later
             }
             status = text
             running = false

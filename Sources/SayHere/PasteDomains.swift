@@ -1,16 +1,25 @@
 import Foundation
 
-/// 大家一起测出来的“哪些网站贴得进截图”（官网的公开名单）。认不出的网页先看本机自己贴过的结果（WebImageMemory），
-/// 没贴过再看这份名单，都没有才第一次试着贴（见 PasteController.matches）。写死的已知网站（ChatGPT、Slack……）排在最前面，名单改不了它们。
-/// - 名单：GET /api/paste-domains → {"version":1,"images":[…],"text":[…]}，公开、不带设备号和令牌；
-///   images 里的网站截图贴得进（文字标“图N”），text 里的贴不进（只贴文字）。一个条目也管它的子域名，按最长的那条算。
-///   本机缓存一天（~/Library/Application Support/SayHere/paste-domains.json），放进有截图的新内容时在后台看要不要更新，粘贴时只读内存。
-/// - 上报：本机核对出一个网站贴得进 / 贴不进（WebImageMemory 记下的那种确定的结果）时，开着“帮助改进”才报：
-///   POST /api/paste-domains/report {"domain", "landed", "consent_version"?}，带登录令牌、不带设备号（和“帮助改进”的上传一样，见 Contribute）。
-///   只报后台收的公网域名（规则和后台的 publicHost() 一样，见 reportable：不报 IP、本机和局域网地址、公司内网的名字、
-///   自己的机器和隧道（*.ts.net、*.synology.me、*.ngrok-free.app……）、*.github.io 这类一个域名下是很多人各自的网站的；
-///   非 ASCII 的域名不报：没有现成的 punycode 转换，后台要 punycode），每个域名只报一次（报过的记在缓存文件里）。
-///   后台说“帮助改进”没开（404）、限流（429）：这次运行不再报；令牌、同意不对（401、403）：这次不报，下次再说；域名不收（400）：记成报过。
+/// The crowd-sourced list of "which sites take pasted screenshots" (the website's public
+/// list). Unrecognized web pages first use this Mac's own results (WebImageMemory),
+/// then this list, and only when neither knows do they try pasting for the first time (see
+/// PasteController.matches). Hard-coded known sites (ChatGPT, Slack…) come first; the list can't change them.
+/// - The list: GET /api/paste-domains → {"version":1,"images":[…],"text":[…]}, public, no device ID or token;
+///   sites in images take screenshots (text labelled "image N"), sites in text don't
+///   (text only). An entry also covers its subdomains; the longest match wins.
+///   Cached locally for a day (~/Library/Application Support/SayHere/paste-domains.json); setting new
+///   content with screenshots checks in the background whether to refresh; pasting reads memory only.
+/// - Reports: when this Mac determines that a site does / doesn't take screenshots (a definite
+///   result of the kind WebImageMemory records), it's reported only with "Help improve" on:
+///   POST /api/paste-domains/report {"domain", "landed", "consent_version"?}, with the
+///   sign-in token, no device ID (as with "Help improve" uploads, see Contribute).
+///   Only public domains the backend accepts (same rules as the backend's publicHost(),
+///   see reportable: no IPs, local or LAN addresses, company intranet names,
+///   personal machines and tunnels (*.ts.net, *.synology.me, *.ngrok-free.app…), or *.github.io-style domains where many people each have their own site;
+///   no non-ASCII domains: there's no ready punycode conversion and the backend needs
+///   punycode); each domain is reported once (reported ones are recorded in the cache file).
+///   Backend says "Help improve" is off (404) or rate limited (429): no more reports this run; token
+///   or consent wrong (401, 403): not now, next time; domain rejected (400): recorded as reported.
 enum PasteDomains {
     struct List: Codable, Equatable {
         var version: Int
@@ -26,23 +35,24 @@ enum PasteDomains {
 
     static let maxAge: TimeInterval = 86_400
     nonisolated(unsafe) static var fileURL = Storage.modelsRoot.deletingLastPathComponent().appendingPathComponent("paste-domains.json")
-    /// 只在主线程读写
+    /// Read and written on the main thread only
     nonisolated(unsafe) private static var cache: Cache?
     nonisolated(unsafe) private static var fetching = false
-    /// 这次运行不再上报（后台说没开、限流）
+    /// No more reports this run (backend says it's off, or rate limited)
     nonisolated(unsafe) private static var reportsOff = false
     nonisolated(unsafe) private static var reporting: Set<String> = []
     private static let writeQueue = DispatchQueue(label: "sayhere.pastedomains", qos: .utility)
 
-    // MARK: 名单
+    // MARK: List
 
-    /// 这个网站在名单上：贴得进 true、贴不进 false、不在名单上（或者两边一样长的条目都有）nil
+    /// This site on the list: takes screenshots true, doesn't false, not listed (or equally long matching entries on both sides) nil
     static func lookup(_ host: String) -> Bool? {
         guard let list = load().list else { return nil }
         return verdict(host, in: list)
     }
 
-    /// 同上（纯函数，自检用）：host 和条目都按小写、去掉开头的 www. 比；条目也管它的子域名；最长的那条说了算
+    /// Same as above (pure function, for self-checks): host and entries compared lowercased with
+    /// a leading www. removed; an entry also covers its subdomains; the longest one decides
     static func verdict(_ host: String, in list: List) -> Bool? {
         let h = WebImageMemory.key(host)
         func best(_ entries: [String]) -> Int {
@@ -53,13 +63,14 @@ enum PasteDomains {
         return yes == no ? nil : yes > no
     }
 
-    /// 名单该不该重新下（纯函数，自检用）：没下过、超过一天
+    /// Whether the list should be downloaded again (pure function, for self-checks): never downloaded, or older than a day
     static func stale(fetchedAt: Date?, now: Date = Date()) -> Bool {
         guard let fetchedAt else { return true }
         return now.timeIntervalSince(fetchedAt) >= maxAge || fetchedAt > now
     }
 
-    /// 放进有截图的新内容时调（主线程）：读进缓存；名单超过一天就在后台重新下（失败了下次再说）
+    /// Called when new content with screenshots is set (main thread): loads the cache; if the
+    /// list is older than a day, downloads it again in the background (on failure, next time)
     static func refreshIfStale() {
         guard stale(fetchedAt: load().fetchedAt), !fetching else { return }
         fetching = true
@@ -76,16 +87,17 @@ enum PasteDomains {
         }
     }
 
-    /// 后台给的 JSON 变成名单（纯函数，自检用）：版本 1，images / text 是字符串数组；不是这样的不用
+    /// Turns the backend's JSON into a list (pure function, for self-checks): version 1, images / text as string arrays; anything else isn't used
     static func parse(_ obj: [String: Any]) -> List? {
         guard obj["version"] as? Int == 1, let images = obj["images"] as? [String], let text = obj["text"] as? [String] else { return nil }
         let clean = { (a: [String]) in a.map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty }.prefix(5000).map { $0 } }
         return List(version: 1, images: clean(images), text: clean(text))
     }
 
-    // MARK: 上报
+    // MARK: Reporting
 
-    /// 本机核对出了这个网站贴不贴得进截图（PasteController.rememberWebImages 调，主线程）：开着“帮助改进”、是公网域名、没报过就报
+    /// This Mac determined whether this site takes screenshots (called by PasteController.rememberWebImages,
+    /// main thread): report if "Help improve" is on, it's a public domain and not reported yet
     static func report(_ host: String, landed: Bool) {
         let key = WebImageMemory.key(host)
         guard !reportsOff, reportable(key), Contribute.enabled, !load().reported.contains(key), !reporting.contains(key) else { return }
@@ -102,7 +114,7 @@ enum PasteDomains {
             } catch Backend.Failure.http(let status, _) {
                 outcome = Self.outcome(status: status)
             } catch {
-                outcome = .retryLater   // 断网、超时
+                outcome = .retryLater   // offline, timeout
             }
             await MainActor.run {
                 reporting.remove(key)
@@ -120,8 +132,9 @@ enum PasteDomains {
 
     enum ReportOutcome: Equatable { case done, stopForNow, retryLater }
 
-    /// 后台回的状态码怎么办（纯函数，自检用）：收下了、域名不收（400：再报也一样）算报过；
-    /// “帮助改进”没开（404）、限流（429）这次运行不再报；令牌、同意不对（401、403）和别的错下次再说
+    /// What to do with the backend's status code (pure function, for self-checks): accepted,
+    /// or domain rejected (400: reporting again won't change it), count as reported;
+    /// "Help improve" off (404) or rate limited (429): no more reports this run; token or consent wrong (401, 403) and other errors: try next time
     static func outcome(status: Int) -> ReportOutcome {
         switch status {
         case 200..<300, 400: return .done
@@ -130,12 +143,17 @@ enum PasteDomains {
         }
     }
 
-    /// 能不能报这个域名（纯函数，自检用）：和后台 publicHost() 一样的规则（改一边要改另一边），
-    /// 后台不收的这里就不发，免得带着登录令牌把公司内网、自己的 NAS、隧道地址这种名字发出去再被 400 退回来：
-    /// ASCII、4～253 个字符、至少两段、每段 1～63 个字符且不以“-”开头结尾；最后一段是字母（或 xn--）且不是 local、corp、lan 这类；
-    /// 名字里没有 IP（10.0.0.5、192-168-1-1.x.com）；不是自己的机器、隧道（*.ts.net、*.synology.me、*.ngrok-free.app、*.trycloudflare.com……）；
-    /// 除了最后两段，没有一段是 internal、intranet、corp、vpn 这类（jira.corp.acme.com）；去掉 www. 后不是 github.io、co.uk 这种很多网站共用的后缀本身。
-    /// 比后台多挡的：本机和局域网地址（Clipboard.isLocalHost）、带结尾的点，以及 *.github.io（每个人自己的网站，后台收）
+    /// Whether this domain may be reported (pure function, for self-checks): same rules as
+    /// the backend's publicHost() (change one, change the other),
+    /// so what the backend rejects isn't sent from here, rather than sending names of company
+    /// intranets, your own NAS or tunnel addresses with the sign-in token only to get a 400 back:
+    /// ASCII, 4–253 characters, at least two labels, each 1–63 characters and not starting or
+    /// ending with "-"; the last label is letters (or xn--) and not local, corp, lan or similar;
+    /// no IP in the name (10.0.0.5, 192-168-1-1.x.com); not a personal machine or tunnel (*.ts.net, *.synology.me, *.ngrok-free.app, *.trycloudflare.com…);
+    /// apart from the last two labels, no label is internal, intranet, corp, vpn or similar
+    /// (jira.corp.acme.com); without www. it isn't itself a shared suffix like github.io or co.uk.
+    /// Blocked here beyond the backend: local and LAN addresses (Clipboard.isLocalHost),
+    /// a trailing dot, and *.github.io (personal sites, which the backend accepts)
     static func reportable(_ host: String) -> Bool {
         var h = host.lowercased()
         guard h.count >= 4, h.count <= 253, h.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }),
@@ -151,23 +169,23 @@ enum PasteDomains {
         return !under(["github.io"])
     }
 
-    // 下面几份名单和后台的一样（NON_PUBLIC、PERSONAL、SHARED_SUFFIXES、GENERIC_SLD、INSIDE、IP_LIKE），两边要一样
-    /// 不是公网的名字（最后一段）
+    // The lists below are the same as the backend's (NON_PUBLIC, PERSONAL, SHARED_SUFFIXES, GENERIC_SLD, INSIDE, IP_LIKE); keep both sides identical
+    /// Non-public names (last label)
     private static let nonPublic: Set<String> = ["localhost", "local", "test", "example", "invalid", "internal", "intranet", "lan", "home",
         "corp", "private", "localdomain", "onion", "arpa", "alt", "lab", "box", "intra", "priv", "mail", "domain",
         "workgroup", "localnet", "gateway", "router"]
-    /// 给自己的机器、隧道起的名字：这下面的都是某个人自己的机器
+    /// Names given to personal machines and tunnels: everything under these is someone's own machine
     private static let personal = ["ts.net", "nip.io", "sslip.io", "xip.io", "ngrok.io", "ngrok.app", "ngrok.dev", "ngrok-free.app",
         "ngrok-free.dev", "synology.me", "duckdns.org", "dyndns.org", "ddns.net", "no-ip.org", "dynu.net", "myfritz.net",
         "trycloudflare.com", "loca.lt", "localhost.run"]
-    /// 很多不相干的网站共用的托管后缀：光这个名字说明不了哪个网站
+    /// Hosting suffixes shared by many unrelated sites: the suffix alone says nothing about which site
     private static let sharedSuffixes: Set<String> = ["github.io", "gitlab.io", "vercel.app", "netlify.app", "pages.dev", "workers.dev",
         "herokuapp.com", "web.app", "firebaseapp.com", "appspot.com", "azurewebsites.net", "cloudfront.net", "blogspot.com",
         "glitch.me", "replit.app", "repl.co", "onrender.com", "fly.dev", "railway.app", "surge.sh", "now.sh", "wixsite.com",
         "notion.site", "framer.app", "webflow.io", "bubbleapps.io", "streamlit.app"]
-    /// co.uk 这种公共后缀的第二段：两段的这种名字是后缀，不是网站
+    /// Second labels of public suffixes like co.uk: two-label names like these are suffixes, not sites
     private static let genericSLD: Set<String> = ["co", "com", "net", "org", "gov", "edu", "ac", "or", "ne", "go", "gob", "mil", "nic", "ltd", "plc"]
-    /// 说明在公司自己网络里的段，哪怕在公网域名下面
+    /// Labels that mean inside a company's own network, even under a public domain
     private static let inside: Set<String> = ["internal", "intranet", "corp", "vpn", "lan", "private", "int", "local", "office", "staff"]
     private static let ipLike = try! NSRegularExpression(pattern: #"(^|[.-])\d{1,3}([.-]\d{1,3}){3}([.-]|$)"#)
     private static let tldPattern = try! NSRegularExpression(pattern: #"^(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$"#)
@@ -175,7 +193,7 @@ enum PasteDomains {
         re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
     }
 
-    // MARK: 缓存文件
+    // MARK: Cache file
 
     private static func load() -> Cache {
         if let cache { return cache }
@@ -197,7 +215,7 @@ enum PasteDomains {
     private static var encoder: JSONEncoder { let e = JSONEncoder(); e.dateEncodingStrategy = .iso8601; e.outputFormatting = [.sortedKeys]; return e }
     private static var decoder: JSONDecoder { let d = JSONDecoder(); d.dateDecodingStrategy = .iso8601; return d }
 
-    /// 自检用：换一个文件、清掉内存里的（下次从文件读）；写一份名单进去（不联网）
+    /// For self-checks: switch to another file and clear memory (read from the file next time); write a list into it (offline)
     static func testUse(_ url: URL) {
         writeQueue.sync {}
         fileURL = url

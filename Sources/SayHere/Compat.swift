@@ -1,9 +1,9 @@
 import SwiftUI
 
-// 最低支持 macOS 14（Sonoma）：macOS 15 才有的接口统一包在这里，14 上退回到不带这项效果
+// Minimum is macOS 14 (Sonoma): APIs only in macOS 15 are wrapped here; on 14 it falls back to going without that effect
 
 extension View {
-    /// 鼠标悬停时的指针样式（.pointerStyle 是 macOS 15 的）；macOS 14 上保持默认箭头
+    /// Pointer style on hover (.pointerStyle is macOS 15); on macOS 14 keep the default arrow
     @ViewBuilder
     func pointerStyleIfAvailable(_ style: CompatPointer) -> some View {
         if #available(macOS 15, *) {

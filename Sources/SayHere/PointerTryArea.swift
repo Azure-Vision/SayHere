@@ -1,37 +1,32 @@
 import AppKit
 import SwiftUI
 
-/// 设置 → 鼠标指示里的试验区：“在这里晃一晃试试”。
-/// 用和录制时同一套检测（PointingTracker，按滑块当前的灵敏度，拖动滑块马上生效）逐帧判断，
-/// 画出和录制时一样的激光光迹（PointerOverlay.trailShape）；判定为“在指”时亮起、显示“认出来了”。
-/// 按住鼠标时不算（和录制时一样），并提示“不用按住，晃一晃就行”（测试用户习惯按住鼠标拖着画）。不录制、不截图、不上报。
-/// 设置向导“怎么用”那一步也用它（practice）：里面放一段可以划选的文字和一个按钮，晃一晃、点一下、划选都能练，
-/// 点击处画出和录制时一样的点击圈；这时按住鼠标是在点、在划选，不提示“不用按住”。
+/// The try area in Settings → Pointing: "wiggle here to try it".
+/// Judged frame by frame with the same detection as recording (PointingTracker, at the slider's current sensitivity; moving the slider takes effect at once),
+/// drawing the same laser trail as recording (PointerOverlay.trailShape); lights up and shows "Got it" when judged as "pointing".
+/// Doesn't count while the mouse button is held (as in recording), and hints "no need to hold, just wiggle" (testers tend to hold the mouse button and drag to draw).
+/// No recording, no screenshots, no reporting.
+/// The setup wizard's "how to use" step uses it too (practice): it holds a selectable line of text, so both wiggling and selecting can be practiced (clicks aren't
+/// recorded, so they aren't practiced either); holding the mouse button there means selecting, so no "no need to hold" hint at the bottom (back-and-forth wiggling
+/// while held is hinted from outside, see onPressedDrag).
 @MainActor
 final class PointerTryModel {
     let tracker = PointingTracker()
-    /// 光标在试验区里的位置（试验区自己的坐标，单位 pt）；不在区域里时为 nil
+    /// Pointer position in the try area (the area's own coordinates, in pt); nil when outside it
     var cursor: CGPoint?
-    private(set) var recognizedAt = -Double.infinity   // 最近一次亮着的时间
-    private(set) var count = 0                          // 认出了几次
-    private(set) var pressedAt = -Double.infinity       // 最近一次在试验区里按着鼠标的时间
-    /// 最近的点击（试验区坐标、时间）：画点击圈，0.7 秒后消失
-    private(set) var clicks: [(p: CGPoint, t: Double)] = []
-    private(set) var lastClickAt = -Double.infinity     // 最近一次点击（右上角提示“认出来了：点击”）
-    private var press: (screen: CGPoint, local: CGPoint, t: Double)?
+    private(set) var recognizedAt = -Double.infinity   // When it was last lit
+    private(set) var count = 0                          // How many times it was recognized
+    private(set) var pressedAt = -Double.infinity       // When the mouse button was last held down in the try area
     var onPoint: (() -> Void)?
-    /// 认出点了一下；参数是系统给这一下的连击数（双击 2、三击 3；和录制时 InputEvent.clickCount 一样，只有练习时监听得到，否则是 1）
-    var onClick: ((Int) -> Void)?
-    /// 这次按下的连击数（练习时的按下监听记下的）
-    private var pressClickCount = 1
-    /// 练习时按住鼠标拖动（在试验区里按下的才算）：拖了 pressedWiggleDistance 以上调一次（wiggle false）；其中来回转向了
-    /// pressedWiggleReversals 次以上（来回晃、绕圈）再调一次（wiggle true）。设置向导“边说边指”用它提示“不用按住鼠标”。
-    /// pressStart：这次按下的时刻（Date().timeIntervalSinceReferenceDate），外面拿来看这次按住有没有划选出文字（划选是对的，不提示）。
-    /// 按着的时候本来就不算在指（tracker 一按下就熄掉）
+    /// Dragging with the mouse button held while practicing (only presses that started in the try area count): called once after dragging more than pressedWiggleDistance
+    /// (wiggle false); called again once it reversed direction more than pressedWiggleReversals times (back and forth, circling) (wiggle true). The setup wizard's
+    /// "Talk & point" uses it to hint "Don't hold the mouse button".
+    /// pressStart: when this press started (Date().timeIntervalSinceReferenceDate), so the caller can check whether this press selected text (selecting is right, no hint).
+    /// While held it never counts as pointing anyway (the tracker goes dark as soon as the button is pressed)
     var onPressedDrag: ((_ wiggle: Bool, _ pressStart: Double) -> Void)?
     static let pressedWiggleDistance: CGFloat = 120
     static let pressedWiggleReversals = 3
-    static let reversalStep: CGFloat = 6   // 朝反方向走够这么多才算转了一次向（手抖不算）
+    static let reversalStep: CGFloat = 6   // Only counts as a direction change after moving this far the other way (hand tremor doesn't count)
     private var dragInside = false
     private var dragPath: CGFloat = 0
     private var pressStart = 0.0
@@ -45,18 +40,18 @@ final class PointerTryModel {
     private var speed = 0.0
     private var lastCursor: CGPoint?
     private var lastNow: Double?
-    private let trailLife = 0.25             // 和录制时的激光笔一样：最多保留 0.25 秒、240pt
+    private let trailLife = 0.25             // Same as the laser pointer when recording: keep at most 0.25 s and 240 pt
     private let trailMaxLength: CGFloat = 240
 
     init() {
         tracker.onGesture = { [weak self] _, _, _, _ in self?.count += 1 }
     }
 
-    // 按住键时才记（设置里选了这个模式时的试验区）：按住那个键激光笔马上亮，松手算一次，认出勾、叉、箭头就写出来
+    // While holding a key (the try area when that mode is chosen in Settings): the laser lights up as soon as the key is held, a release counts as one, and a recognized check, cross or arrow is written out
     private var hold: HoldKeyDetector?
     private var keyMonitor: Any?
     private var holdPath: [(t: Double, p: CGPoint)] = []
-    /// 最近一次按住画出来的形状（右上角“认出来了”后面写上）
+    /// The shape drawn in the last hold (written after the top-right "Got it")
     private(set) var lastShape: GestureShape?
 
     func startHold() {
@@ -87,43 +82,29 @@ final class PointerTryModel {
         hold = nil
     }
 
-    /// 每帧调用一次
+    /// Called once per frame
     func frame(now: Double) {
         let dt = lastNow.map { min(0.1, max(0, now - $0)) } ?? 0
         lastNow = now
         guard let p = cursor else { return }
-        // 点击：按下到松开没怎么动（5pt 内）、不到 0.8 秒。按下的位置用屏幕坐标比，拖动时悬停位置不一定跟着更新
-        let down = NSEvent.pressedMouseButtons & 1 != 0
-        if down, press == nil { press = (NSEvent.mouseLocation, p, now) }
-        if !down, let pr = press {
-            press = nil
-            let m = NSEvent.mouseLocation
-            if hypot(m.x - pr.screen.x, m.y - pr.screen.y) < 5, now - pr.t < 0.8 {
-                clicks.append((pr.local, now))
-                lastClickAt = now
-                if let f = onClick { let n = pressClickCount; notify { f(n) } }
-                pressClickCount = 1
-            }
-        }
-        clicks.removeAll { now - $0.t > 0.7 }
         let active: Bool
         if let hold {
-            // 按住键时才记：和录制时一样，按够 0.2 秒激光笔就亮，不用晃
+            // While holding a key: as in recording, the laser lights up once the key has been held for 0.2 s, no wiggle needed
             let mono = CACurrentMediaTime()
             hold.tick(t: mono)
             active = hold.holding
             if active { holdPath.append((mono, p)) }
         } else {
             tracker.sensitivity = PointerSensitivity.value
-            if NSEvent.pressedMouseButtons != 0 { tracker.reset(final: true); pressedAt = now }   // 按着鼠标（点击、拖拽）不算在指，激光笔马上熄掉
-            tracker.step(p, t: CACurrentMediaTime())   // 检测用单调时钟：now 是画面的墙上时间，系统改时间时会往回跳
-            active = tracker.laserOn   // 和录制时一样：亮起后至少亮 0.4 秒，认出的次数也只算亮过的
+            if NSEvent.pressedMouseButtons != 0 { tracker.reset(final: true); pressedAt = now }   // Mouse button down (click, drag) doesn't count as pointing; the laser goes dark right away
+            tracker.step(p, t: CACurrentMediaTime())   // Detection uses a monotonic clock: now is the view's wall-clock time, which jumps back when the system time changes
+            active = tracker.laserOn   // Same as recording: once lit it stays lit for at least 0.4 s, and only lit ones count as recognized
         }
         if active { recognizedAt = now }
-        // 光迹一亮就算“晃过了”（以前等整次指向结束才算，光迹出来了勾却常常打不上）
+        // The trail lighting up counts as "wiggled" (it used to wait for the whole point to end, so the trail showed but the check often didn't)
         if active, !wasActive { notify(onPoint) }
         wasActive = active
-        // 下面和 PointerOverlay.updateLaser 一样：亮起 0.05 秒、熄灭 0.15 秒，动得快时略亮
+        // From here on, the same as PointerOverlay.updateLaser: 0.05 s to light up, 0.15 s to fade out, slightly brighter when moving fast
         if let lc = lastCursor, dt > 0 {
             speed += (Double(hypot(p.x - lc.x, p.y - lc.y)) / dt - speed) * (1 - exp(-dt / 0.25))
         }
@@ -134,14 +115,14 @@ final class PointerTryModel {
         while trail.count > 2, now - trail[1].t > trailLife { trail.removeFirst() }
     }
 
-    /// frame() 是在画面刷新的过程中调用的，这时直接改界面状态会被 SwiftUI 丢掉（勾打不上）：等这一帧画完再通知
+    /// frame() is called during the view update, where changing UI state directly gets dropped by SwiftUI (the check doesn't appear): notify after this frame is drawn
     private func notify(_ f: (() -> Void)?) {
         guard let f else { return }
         DispatchQueue.main.async(execute: f)
     }
 
-    /// 练习时监听鼠标按下：点在文字、按钮上时，系统在按住的这段时间里不刷新画面，只靠逐帧检查会漏掉快速的点击。
-    /// 也数按住拖了多远（拖的时候悬停位置不更新，逐帧也数不到）：在试验区里按下、拖够了、来回晃了就告诉外面（onPressedDrag）
+    /// While practicing, monitor mouse-down and drags: measure how far the held drag went (the hover position doesn't update while dragging, so per-frame counting misses it):
+    /// pressed in the try area, dragged far enough, wiggled back and forth → tell the caller (onPressedDrag)
     func startMonitoring() {
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] e in
@@ -149,8 +130,6 @@ final class PointerTryModel {
                 guard let self else { return }
                 switch e.type {
                 case .leftMouseDown:
-                    if let p = self.cursor { self.press = (NSEvent.mouseLocation, p, Date().timeIntervalSinceReferenceDate) }
-                    self.pressClickCount = max(1, e.clickCount)
                     self.startPress(inside: self.cursor != nil)
                 case .leftMouseDragged:
                     self.pressedDrag(dx: e.deltaX, dy: e.deltaY)
@@ -170,7 +149,7 @@ final class PointerTryModel {
         dirX = 0; dirY = 0; runX = 0; runY = 0; reversals = 0
     }
 
-    /// 按住鼠标拖动了一段（在试验区里按下的才算）：拖够了调一次，来回晃（转向够次数）了再调一次
+    /// Dragged a stretch with the mouse button held (only presses that started in the try area count): called once when far enough, again when wiggling back and forth (enough direction changes)
     func pressedDrag(dx: CGFloat, dy: CGFloat) {
         guard dragInside else { return }
         dragPath += hypot(dx, dy)
@@ -188,7 +167,7 @@ final class PointerTryModel {
         }
     }
 
-    /// 一个方向上转向了没有：朝反方向累计走够 reversalStep 才算一次（中途又转回来就不算）
+    /// Whether one axis changed direction: counts once after moving reversalStep the other way in total (turning back midway doesn't count)
     private static func turn(_ d: CGFloat, _ dir: inout CGFloat, _ run: inout CGFloat, _ count: inout Int) {
         guard d != 0 else { return }
         let s: CGFloat = d > 0 ? 1 : -1
@@ -198,7 +177,7 @@ final class PointerTryModel {
         if run >= reversalStep { count += 1; dir = s; run = 0 }
     }
 
-    /// 测试用：当作在试验区里按下了鼠标
+    /// For tests: as if the mouse was pressed inside the try area
     func pressedDownInsideForTesting() { startPress(inside: true) }
 
     func stopMonitoring() {
@@ -216,7 +195,7 @@ final class PointerTryModel {
 
     var opacity: Double { presence * (0.6 + 0.3 * PointingTracker.smoothstep(150, 1500, speed)) }
 
-    /// 光迹上的点和粗细权重（越新越粗），和录制时的算法相同
+    /// Points on the trail with their thickness weights (newer is thicker), the same algorithm as in recording
     func weights(now: Double) -> [(CGPoint, Double)] {
         var out: [(CGPoint, Double)] = []
         var s: CGFloat = 0
@@ -241,45 +220,36 @@ final class PointerTryModel {
 struct PointerTryArea<Content: View>: View {
     var height: CGFloat
     var hint: String
-    /// 设置向导里练习：区域里放 content（可以划选的文字、可以点的按钮），不显示中间的提示语、不提示“不用按住”
+    /// Practice in the setup wizard: the area holds content (selectable text), with no prompt in the middle and no "no need to hold" hint
     var practice: Bool
-    /// 画浅浅的点阵（看得出是一块可以晃的区域）：平时就画；练习时只在“晃一晃”那一样画（里面没别的东西）
+    /// Draw a faint dot grid (so it reads as an area to wiggle in): always, normally; when practicing, only for the "wiggle" task (nothing else is inside)
     var dots: Bool
     var onPoint: (() -> Void)?
-    var onClick: ((Int) -> Void)?
     var onPressedDrag: ((_ wiggle: Bool, _ pressStart: Double) -> Void)?
-    /// 外面认出来的动作（练习时的划选）：和晃动、点击用同一个右上角提示。t 用 Date().timeIntervalSinceReferenceDate
+    /// An action recognized outside (selection while practicing): uses the same top-right note as wiggling. t is Date().timeIntervalSinceReferenceDate
     var note: (text: String, t: Double)?
     var content: Content
     @State private var model = PointerTryModel()
     @State private var hovering = false
 
     init(height: CGFloat = 190, hint: String = L.t("main.ptr.tryHint"), practice: Bool = false, dots: Bool? = nil,
-         onPoint: (() -> Void)? = nil, onClick: ((Int) -> Void)? = nil, onPressedDrag: ((_ wiggle: Bool, _ pressStart: Double) -> Void)? = nil,
+         onPoint: (() -> Void)? = nil, onPressedDrag: ((_ wiggle: Bool, _ pressStart: Double) -> Void)? = nil,
          note: (text: String, t: Double)? = nil, @ViewBuilder content: () -> Content) {
         self.height = height; self.hint = hint; self.practice = practice; self.dots = dots ?? !practice
-        self.onPoint = onPoint; self.onClick = onClick; self.onPressedDrag = onPressedDrag; self.note = note; self.content = content()
+        self.onPoint = onPoint; self.onPressedDrag = onPressedDrag; self.note = note; self.content = content()
     }
 
     var body: some View {
         TimelineView(.animation(paused: !hovering)) { tl in
             let now = tl.date.timeIntervalSinceReferenceDate
             let _ = model.frame(now: now)
-            // 三种动作（晃动、点击、划选）都用右上角同一个提示，显示最近的那一个
+            // Both actions (wiggle, select) use the same top-right note, showing the most recent one
             let noteT = note?.t ?? -.infinity
-            let latest = max(model.recognizedAt, model.lastClickAt, noteT)
+            let latest = max(model.recognizedAt, noteT)
             let label = latest == noteT ? (note?.text ?? "")
-                : latest == model.lastClickAt ? L.t("main.ptr.tryClicked")
                 : model.lastShape.map { L.t("main.ptr.tryRecognized") + " · " + L.t("act." + $0.rawValue + "Plain") } ?? L.t("main.ptr.tryRecognized")
             let lit = now - latest < (latest == model.recognizedAt ? 0.9 : 1.6)
             Canvas { ctx, _ in
-                // 点击圈：和录制时的点击标记一样的颜色，0.7 秒里放大、变淡
-                for c in model.clicks {
-                    let a = min(1, (now - c.t) / 0.7)
-                    let r = 9 + 13 * a
-                    ctx.stroke(Path(ellipseIn: CGRect(x: c.p.x - r, y: c.p.y - r, width: r * 2, height: r * 2)),
-                               with: .color(Color(nsColor: PointerOverlay.mark).opacity(1 - a)), lineWidth: 3)
-                }
                 guard model.opacity > 0.01, let shape = PointerOverlay.trailShape(model.weights(now: now)) else { return }
                 let c = PointerColor.current
                 ctx.opacity = model.opacity
@@ -293,7 +263,7 @@ struct PointerTryArea<Content: View>: View {
                         .frame(width: 16, height: 16).background(Circle().fill(Color(nsColor: PointerColor.current.color)))
                     Text(label).lineLimit(1).truncationMode(.middle).frame(maxWidth: 220)
                 }
-                .fixedSize()   // 按文字实际长度，不撑成一长条；太长时文字在 220 处截断
+                .fixedSize()   // Sized to the text's actual length, not stretched into a long bar; long text is truncated at 220
                 .font(.system(size: 12.5, weight: .semibold))
                 .padding(.horizontal, 10).frame(height: 28)
                 .background(Capsule().fill(MP.card))
@@ -303,7 +273,7 @@ struct PointerTryArea<Content: View>: View {
                 .animation(.easeOut(duration: 0.15), value: lit)
             }
             .overlay(alignment: .bottom) {
-                // 按着鼠标拖：提示不用按
+                // Dragging with the mouse button held: hint that holding isn't needed
                 Text(L.t("main.ptr.tryPressed"))
                     .font(.system(size: 12, weight: .medium)).multilineTextAlignment(.center)
                     .padding(.horizontal, 12).padding(.vertical, 6)
@@ -319,13 +289,13 @@ struct PointerTryArea<Content: View>: View {
                 }
             }
         }
-        .allowsHitTesting(false)   // 光迹、提示都不挡住下面的文字和按钮（练习时要能点、能划选）
+        .allowsHitTesting(false)   // Neither the trail nor the hint blocks the text underneath (it must be selectable when practicing)
         .frame(height: height)
         .background {
             ZStack {
                 RoundedRectangle(cornerRadius: 12, style: .continuous).fill(MP.panel)
                 if dots {
-                    // 浅浅的点阵，看得出是一块可以“玩”的区域（练习时里面有内容就不画）
+                    // A faint dot grid, so it reads as an area to "play" in (not drawn when practicing with content inside)
                     Canvas { ctx, size in
                         let step: CGFloat = 18
                         var y = step / 2
@@ -339,7 +309,7 @@ struct PointerTryArea<Content: View>: View {
                         }
                     }
                 }
-                content   // 练习用的文字、按钮：在最上面，能点、能划选
+                content   // Practice text: on top, selectable
                 if !hovering, !practice {
                     VStack(spacing: 6) {
                         IconView(icon: .pointer, size: 24, color: MP.faint)
@@ -365,7 +335,7 @@ struct PointerTryArea<Content: View>: View {
         }
         .accessibilityLabel(hint)
         .onAppear {
-            model.onPoint = onPoint; model.onClick = onClick; model.onPressedDrag = onPressedDrag
+            model.onPoint = onPoint; model.onPressedDrag = onPressedDrag
             if practice { model.startMonitoring() }
             if !practice, PointerMode.current == .hold { model.startHold() }
         }

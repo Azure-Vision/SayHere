@@ -1,28 +1,35 @@
 import AppKit
 import NaturalLanguage
 
-/// 语气：粘贴进哪一类 App，整理时就用这一类设好的语气（设置 → 转写与整理 → 语气）。
-/// 分类建在 Clipboard 的粘贴目标表上（chatApps / richApps / aiApps / 终端 / 编辑器 / 浏览器的域名），这里只说哪个 App 算哪一类。
+/// Tone: cleanup uses the tone set for the category of app the text is pasted into (Settings → Transcription → Tone).
+/// The categories build on Clipboard's paste-target tables (chatApps / richApps / aiApps / terminals / editors / browser domains);
+/// this file only says which app falls into which category.
 ///
-/// 语气只改标点、大小写和分条，不改说的话：
-/// - 整理时把语气名发给后台（/api/polish 的 tone，见 Backend.polish），后台在系统提示词末尾加一句（TONES）：
-///   正式（英文句首大写、说完的最后一句有句号）、热情（高兴的句子用感叹号）、分条（几件事分条列出）。
-///   随意、很随意不加，整理和以前完全一样（评测：多加一句要求，模型整理得就会差一点）。
-/// - 句末的句号、很随意的小写由 App 处理（SessionWriter.applyTone）：正式保留句号（不去掉，也不自己补）；很随意总是去掉、
-///   英文句首的常用词小写；其余照旧“一小段话不加句号”（那个开关仍然管用）。
+/// Tone only changes punctuation, capitals and lists, never what was said:
+/// - Cleanup sends the tone name to the backend (tone in /api/polish, see Backend.polish), which appends one line to the system prompt (TONES):
+///   Formal (English sentences capitalized, the final finished sentence ends with a period), Excited (exclamation marks for upbeat
+///   sentences), Bullet points (several things become a list).
+///   Casual and Very casual add nothing, so cleanup is exactly as before (evaluation: one more instruction makes the model's cleanup
+///   a little worse).
+/// - The final period and Very casual's lowercase are handled by the app (SessionWriter.applyTone): Formal keeps the period (neither
+///   removes nor adds one); Very casual always removes it and lowercases common words at the start of English sentences; the others
+///   keep "no period after a short dictation" as before (that switch still applies).
 enum Tone: String, CaseIterable, Identifiable {
     case formal, casual, veryCasual = "very_casual", excited, structured
     var id: String { rawValue }
     var title: String { L.t("tone." + rawValue) }
     var detail: String { L.t("tone." + rawValue + ".detail") }
 
-    /// 很随意：英文句子开头的常用词改小写（Hey → hey、The → the、Let's → let's）。只改有把握的，拿不准就不动：
-    /// - 只看英文段落：有中日韩文字的不动；认得出是别的语言的不动（德文名词要大写，Sie 是“您”）；
-    /// - 只改常用词（commonWords）的普通写法（首字母大写、其余小写、只有字母和撇号）：人名、产品名（Figma、Claude、Smith）、
-    ///   中间有大写的（GitHub、SessionWriter）、带点 / 下划线 / 斜杠 / 数字的（Package.swift）、全大写的（OK、API）、I 都不动；
-    ///   后面紧跟着大写开头的词也不动（New York），打招呼的除外（Hey Mike → hey Mike）；
-    /// - 句末：。！？和换行；英文的 . ! ? 后面跟着空白才算（Next.js、v1.2 里的点不算）。Dr. Mr. vs. 这类缩写、
-    ///   U.S. e.g. 这类每段一两个字母的、人名缩写（J. Smith）后面的点也不算
+    /// Very casual: common words at the start of English sentences become lowercase (Hey → hey, The → the, Let's → let's). Only when
+    /// sure; when unsure, leave it:
+    /// - English paragraphs only: anything with CJK characters is left alone, and so is anything recognized as another language (German
+    ///   nouns are capitalized, and Sie is the formal "you");
+    /// - only the plain form of common words (commonWords) (capitalized, the rest lowercase, only letters and apostrophes): names and
+    ///   products (Figma, Claude, Smith), inner capitals (GitHub, SessionWriter), dots / underscores / slashes / digits (Package.swift),
+    ///   all caps (OK, API) and I are left alone;
+    ///   so is a word directly followed by a capitalized word (New York), except greetings (Hey Mike → hey Mike);
+    /// - sentence ends: 。！？ and line breaks; English . ! ? only when followed by whitespace (the dots in Next.js, v1.2 don't count).
+    ///   Nor do dots after abbreviations like Dr. Mr. vs., one- or two-letter segments like U.S. e.g., or initials (J. Smith)
     static func lowercaseStarts(_ s: String) -> String {
         guard isEnglish(s) else { return s }
         var out = ""
@@ -42,8 +49,9 @@ enum Tone: String, CaseIterable, Identifiable {
         return out
     }
 
-    /// 有中日韩文字（汉字、假名、谚文）的不算；NLLanguageRecognizer 很确定是别的语言的不算。很短的英文（“Lol”“Nice one”）
-    /// 常被猜成别的语言，但把握都不大，照样算英文（反正只改常用词表里的词）
+    /// Not if it has CJK characters (Han, kana, Hangul); not if NLLanguageRecognizer is confident it's another language. Very short
+    /// English ("Lol", "Nice one") is often guessed as another language, but with low confidence, so it still counts as English (only words
+    /// from the common-word list are changed anyway)
     private static func isEnglish(_ s: String) -> Bool {
         if s.unicodeScalars.contains(where: { History.isCJK($0) || (0xAC00...0xD7AF).contains($0.value) || (0x1100...0x11FF).contains($0.value)
             || (0x3130...0x318F).contains($0.value) }) { return false }
@@ -53,7 +61,7 @@ enum Tone: String, CaseIterable, Identifiable {
         return lang == .english || p < 0.7
     }
 
-    /// 从 i 开始的这个词（到空白为止），去掉结尾的标点；弯撇号换成直的
+    /// The word starting at i (up to whitespace), with trailing punctuation removed; curly apostrophes made straight
     private static func word(_ chars: [Character], from i: Int) -> (end: Int, core: String) {
         var j = i
         while j < chars.count, !chars[j].isWhitespace { j += 1 }
@@ -66,26 +74,29 @@ enum Tone: String, CaseIterable, Identifiable {
         let (end, w) = word(chars, from: i)
         guard commonWords.contains(w.lowercased()), w.allSatisfy({ $0.isLetter || $0 == "'" }),
               w.first?.isUppercase == true, w.dropFirst() == w.dropFirst().lowercased() else { return false }
-        // 看紧跟着的词（同一行、中间没有标点）
+        // Look at the next word (same line, no punctuation in between)
         var k = end
         while k < chars.count, chars[k].isWhitespace, chars[k] != "\n" { k += 1 }
         guard end - i == w.count, k > end, k < chars.count else { return true }
         let next = word(chars, from: k).core
-        // 也是名字的常用词后面跟着 is / was / said 这类：说的是这个名字（Will is out sick、Go is faster、Next is the best framework），不动。
-        // Will do、Go ahead、Nice one 照改
+        // A common word that's also a name, followed by is / was / said and the like: it's about the name (Will is out sick, Go is faster,
+        // Next is the best framework), so leave it.
+        // Will do, Go ahead, Nice one are still changed
         if nameLike.contains(w.lowercased()), namePredicates.contains(next.lowercased()) { return false }
-        // 大写开头的词（I 除外）：多半是专有名词的一部分（New York、Good Morning America）
+        // A capitalized word (other than I): most likely part of a proper noun (New York, Good Morning America)
         if chars[k].isUppercase, next != "I", !next.hasPrefix("I'") { return greetings.contains(w.lowercased()) }
         return true
     }
 
-    /// commonWords 里也是名字的：人名（Will、May、Hope）、Go 语言、Nice 这座城市、Next.js、Grab、Google Meet / Keep、Wish
+    /// Words in commonWords that are also names: people (Will, May, Hope), the Go language, the city of Nice, Next.js, Grab,
+    /// Google Meet / Keep, Wish
     private static let nameLike: Set<String> = ["will", "may", "hope", "go", "nice", "next", "grab", "meet", "keep", "wish"]
     private static let namePredicates: Set<String> = [
         "is", "was", "has", "had", "said", "says", "does", "did", "isn't", "wasn't", "hasn't", "hadn't", "doesn't", "didn't",
     ]
 
-    /// i 处的点前面是缩写，不是句末：Dr、Mr、vs 这类；U.S、e.g、a.m 这类每段一两个字母的；人名缩写（J. Smith，单独的 I 不算）
+    /// The dot at i follows an abbreviation, not a sentence end: ones like Dr, Mr, vs; one- or two-letter segments like U.S, e.g, a.m;
+    /// initials (J. Smith; a lone I doesn't count)
     private static func abbreviation(before i: Int, _ chars: [Character]) -> Bool {
         var j = i
         while j > 0, !chars[j - 1].isWhitespace { j -= 1 }
@@ -102,19 +113,20 @@ enum Tone: String, CaseIterable, Identifiable {
         "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
     ]
 
-    /// 打招呼、应答的词：后面跟人名也照样小写（Hey Mike → hey Mike、Thanks John → thanks John）
+    /// Greetings and replies: lowercased even when followed by a name (Hey Mike → hey Mike, Thanks John → thanks John)
     private static let greetings: Set<String> = [
         "hi", "hey", "hello", "yo", "dear", "morning", "thanks", "thank", "bye", "sorry", "congrats", "ok", "okay", "yes", "yeah",
         "yep", "no", "nope", "sure", "oh", "ah", "haha", "lol", "wow",
     ]
 
-    /// 句子开头常见的英文词：小写了不会改掉意思（不是人名、产品名）。不在这里的照原样留着
+    /// Common English words at the start of a sentence: lowercasing them doesn't change the meaning (not names or products). Anything not
+    /// here is left as is
     private static let commonWords: Set<String> = [
-        // 代词、限定词
+        // Pronouns, determiners
         "you", "we", "he", "she", "it", "they", "me", "us", "them", "this", "that", "these", "those", "there", "here", "my", "your",
         "our", "their", "his", "her", "its", "the", "a", "an", "some", "any", "all", "every", "each", "both", "either", "neither",
         "everyone", "everything", "someone", "something", "anyone", "anything", "nothing", "nobody", "one", "another", "other",
-        // 连词、介词、副词
+        // Conjunctions, prepositions, adverbs
         "and", "but", "or", "so", "because", "cause", "if", "when", "while", "then", "also", "plus", "though", "although", "since",
         "until", "unless", "as", "like", "just", "maybe", "probably", "actually", "honestly", "basically", "well", "anyway",
         "anyways", "still", "already", "almost", "really", "very", "too", "not", "only", "even", "again", "never", "always",
@@ -122,19 +134,19 @@ enum Tone: String, CaseIterable, Identifiable {
         "next", "last", "finally", "otherwise", "instead", "meanwhile", "hopefully", "luckily", "apparently", "obviously",
         "definitely", "totally", "exactly", "absolutely", "seriously", "literally", "kinda", "sorta", "on", "in", "at", "for",
         "to", "from", "with", "without", "about", "by", "of", "over", "under", "around", "through", "into", "out", "up", "down",
-        // 疑问词、助动词
+        // Question words, auxiliaries
         "what", "why", "how", "where", "who", "which", "whose", "whatever", "is", "are", "was", "were", "be", "been", "being", "do",
         "does", "did", "have", "has", "had", "can", "could", "will", "would", "should", "shall", "may", "might", "must",
         "don't", "doesn't", "didn't", "can't", "couldn't", "won't", "wouldn't", "shouldn't", "isn't", "aren't", "wasn't",
         "weren't", "haven't", "hasn't", "hadn't", "it's", "that's", "there's", "here's", "what's", "who's", "how's", "where's",
         "let's", "you're", "we're", "they're", "you'll", "we'll", "they'll", "it'll", "that'll", "you've", "we've", "they've",
         "you'd", "we'd", "they'd", "he's", "she's", "he'll", "she'll",
-        // 聊天里常见的开头
+        // Common chat openers
         "hi", "hey", "hello", "yo", "yeah", "yep", "yup", "yes", "no", "nope", "nah", "ok", "okay", "alright", "sure", "thanks",
         "thank", "cool", "nice", "great", "awesome", "perfect", "amazing", "sounds", "sorry", "oh", "ah", "um", "uh", "hmm", "wow",
         "haha", "lol", "omg", "btw", "fyi", "please", "good", "bad", "love", "miss", "glad", "happy", "congrats", "congratulations",
         "welcome", "cheers", "bye", "morning", "night", "dear", "same", "agreed", "right", "true", "fine", "done", "noted",
-        // 常用动词（祈使句、省掉主语的句子）
+        // Common verbs (imperatives, sentences without a subject)
         "let", "see", "talk", "call", "text", "ping", "got", "get", "go", "going", "gonna", "wanna", "gotta", "come", "coming",
         "check", "send", "sent", "give", "take", "make", "made", "tell", "ask", "need", "want", "think", "know", "guess", "hope",
         "wish", "feel", "looks", "look", "seems", "seem", "try", "use", "add", "fix", "remove", "update", "change", "move", "open",
@@ -149,10 +161,12 @@ enum ToneCategory: String, CaseIterable, Identifiable, Codable {
     var id: String { rawValue }
     var title: String { L.t("tone.cat." + rawValue) }
 
-    /// 这一类可选的语气。分条只给 AI 和编程：给 Agent 说几件事时分条最好读，聊天、邮件里不该自己变成列表
+    /// The tones this category offers. Bullet points only for AI & coding: a list reads best when telling an agent several things, while
+    /// chats and email shouldn't turn into lists on their own
     var tones: [Tone] { self == .agent ? [.structured, .formal, .casual] : [.formal, .casual, .veryCasual, .excited] }
 
-    /// 默认：聊天随意（和以前一样，一小段话不加句号），邮件正式，给 AI / Agent 的分条，其他照旧
+    /// Defaults: chat Casual (as before, no period after a short dictation), email Formal, AI / agents Bullet points, everything else as
+    /// before
     var defaultTone: Tone {
         switch self {
         case .personal, .work, .other: return .casual
@@ -164,16 +178,21 @@ enum ToneCategory: String, CaseIterable, Identifiable, Codable {
     var defaultsKey: String { "tone." + rawValue }
     var noteKey: String { "tone." + rawValue + ".note" }
 
-    /// 用户给这一类写的一句要求（设置页语气卡片下面的输入框，默认空），比如“不要用感叹号”“Use British spelling”。
-    /// 整理时和语气一起发给后台（/api/polish 的 toneNote），后台放在提示词最后：
-    /// 只管标点、大小写、拼写、数字写法和换行，和语气冲突时听它的；别的要求（翻译、改写、回答、加署名）后台写明了不照做，
-    /// 模型真照做了，翻译、大段改写、删光的也会被 TranscriptPolisher.accept 退回原话。
-    /// 结尾句号、英文句首小写（随意、很随意）照旧由 App 在整理之后做（SessionWriter.applyTone），要求管不到，设置页的说明写明了。
-    /// 开发时直连 OpenRouter 不带要求。
-    /// 右键菜单改不到它，不放进 Prefs 的键表（不然每打一个字主窗口整个刷新一次）
+    /// The user's own rule for this category (the field under the tone card in Settings, empty by default), e.g. "Never use exclamation
+    /// marks" or "Use British spelling".
+    /// Sent to the backend with the tone during cleanup (toneNote in /api/polish), which puts it at the end of the prompt:
+    /// it only covers punctuation, capitals, spelling, number formats and line breaks, and wins over the tone when they conflict; other
+    /// requests (translate, rewrite, answer, add a signature) are explicitly refused by the backend, and if the model follows them anyway,
+    /// translations, big rewrites and emptied text are turned back into the original by TranscriptPolisher.accept.
+    /// The final period and lowercase English starts (Casual, Very casual) are still done by the app after cleanup
+    /// (SessionWriter.applyTone); the rule can't affect them, as the hint in Settings says.
+    /// Direct OpenRouter calls during development don't send the rule.
+    /// The right-click menu can't change it, so it isn't in the Prefs key table (otherwise the main window would refresh on every
+    /// keystroke)
     static let noteLimit = 200
 
-    /// 输入框里的样子（最多 noteLimit 个字，换行换成空格，首尾空白留着：边打边存，打到一半的空格不能吃掉）。空的不存
+    /// As shown in the field (at most noteLimit characters, line breaks become spaces, leading / trailing whitespace kept: it's saved while
+    /// typing, and a space typed mid-way mustn't be eaten). Empty isn't saved
     var noteDraft: String {
         get { UserDefaults.standard.string(forKey: noteKey) ?? "" }
         nonmutating set {
@@ -182,37 +201,42 @@ enum ToneCategory: String, CaseIterable, Identifiable, Codable {
         }
     }
 
-    /// 发给后台的：空白并成一个空格、去掉首尾；没写就是 nil（请求里不带，和没有这个功能时一样）
+    /// What's sent to the backend: whitespace collapsed to single spaces and trimmed; nil if empty (left out of the request, as before this
+    /// feature existed)
     var note: String? { Self.cleanNote(noteDraft) }
 
-    /// 和后台 cleanNote 一样去掉看不见的格式字符（零宽空格、软连字符、方向控制符；连字用的 ZWJ、ZWNJ 留着）：只有这些的算没写
+    /// Strips invisible format characters like the backend's cleanNote (zero-width spaces, soft hyphens, direction controls; ZWJ and ZWNJ
+    /// used for joining stay): a rule with only these counts as empty
     static func cleanNote(_ s: String) -> String? {
         let visible = limitNote(s).unicodeScalars.filter { $0.properties.generalCategory != .format || $0.value == 0x200C || $0.value == 0x200D }
         let t = String(String.UnicodeScalarView(visible)).split(whereSeparator: \.isWhitespace).joined(separator: " ")
         return t.isEmpty ? nil : t
     }
 
-    /// 换行换成空格，最多 noteLimit 个字（按看到的字算，和后台 cleanNote 一样）；一个字超过 16 个 UTF-16 单位的
-    /// （叠了一大堆附加符号）不要，和后台一样——这样发出去最多 3 200 个单位，后台超过 4 000 会整个请求拒掉
+    /// Line breaks become spaces, at most noteLimit characters (counting visible characters, like the backend's cleanNote); a character
+    /// over 16 UTF-16 units (a pile of stacked combining marks) is dropped, as on the backend, so at most 3 200 units go out; over 4 000
+    /// the backend rejects the whole request
     static func limitNote(_ s: String) -> String {
         String(s.map { $0.isNewline ? " " : $0 }.filter { $0.utf16.count <= 16 }.prefix(noteLimit))
     }
 
-    /// 用户选的语气（没选过、或存的不是这一类能选的，就是默认）
+    /// The tone the user picked (the default if never picked, or if the stored one isn't offered for this category)
     var tone: Tone {
         get { UserDefaults.standard.string(forKey: defaultsKey).flatMap(Tone.init(rawValue:)).flatMap { tones.contains($0) ? $0 : nil } ?? defaultTone }
         nonmutating set { UserDefaults.standard.set(newValue.rawValue, forKey: defaultsKey) }
     }
 
-    // MARK: 哪个 App 算哪一类
+    // MARK: Which app is in which category
 
-    /// Clipboard.chatApps 里的聊天软件按名字分：私人聊天 / 工作沟通。不在这两组里的（Notion）算“其他”，Spark 是邮件
+    /// Chat apps in Clipboard.chatApps split by name into personal / work messages. Those in neither group (Notion) are "Other"; Spark
+    /// is email
     private static let personalChats: Set<String> = ["WhatsApp", "Discord", "Telegram", "Signal", "LINE", "KakaoTalk"]
     private static let workChats: Set<String> = ["Slack", "Teams", "WeCom", "DingTalk", "Zoom", "Webex", "Mattermost", "Element"]
     private static let emailChats: Set<String> = ["Spark"]
 
-    // 下面这些 bundle id / host 分类表混淆了（见 Obf.swift），明文在行尾注释。--tone-check 核对分类结果
-    /// 不在 chatApps 里的：图文混排的微信、QQ、iMessage（Clipboard.richApps），Messenger
+    // The bundle id / host tables below are obfuscated (see Obf.swift), with the plain text in end-of-line comments. --tone-check
+    // verifies the categories
+    /// Not in chatApps: 微信 (WeChat), QQ and iMessage with mixed text and images (Clipboard.richApps), Messenger
     private static let personalApps: Set<String> = Obf.set([
         "OMl83x6kUek82XzzDiX8cC71aYAO",  // com.tencent.xinWeChat
         "OMl83x6kUek82XzzBz0=",  // com.tencent.qq
@@ -220,7 +244,7 @@ enum ToneCategory: String, CaseIterable, Identifiable, Codable {
         "OMl83wygXO872Ge2WC3gRCPZbw==",  // com.facebook.archon
         "OMl83wygXO872Ge2WC3gRCPZb88etFn/JchoqBQVxg==",  // com.facebook.archon.developerID
     ])
-    /// 邮件 App：richApps 里的邮件、Outlook、Superhuman，加上常见的几个
+    /// Email apps: Mail, Outlook and Superhuman from richApps, plus a few common ones
     private static let emailApps: Set<String> = Obf.set([
         "OMl83wuxT+Y8mWW8HyA=",  // com.apple.mail
         "OMl83weoXPg2xGe7AmLdUj/abo4R",  // com.microsoft.Outlook
@@ -229,10 +253,10 @@ enum ToneCategory: String, CaseIterable, Identifiable, Codable {
         "MtI/kwauUPp31mGvGy37S3k=",  // it.bloop.airmail2
         "NNR23weuReM122nzAiTnSS/Tc4MTo0s=",  // org.mozilla.thunderbird
     ])
-    // 给 AI / Agent 的：终端、VS Code 系编辑器、ChatGPT 桌面版、Claude 桌面版、Xcode、Zed（都是 Clipboard 里的表，见 of(bundleID:url:)；
-    // 粘贴时也给它们带路径的版本，见 Clipboard.keepsAgentVersion）
+    // For AI / agents: terminals, VS Code-family editors, ChatGPT desktop, Claude desktop, Xcode, Zed (all Clipboard tables, see
+    // of(bundleID:url:); pasting also gives them the version with paths, see Clipboard.keepsAgentVersion)
 
-    /// 网页版的邮箱、聊天（子域名也算）。网页版的 AI 对话按 Clipboard.aiApps 的域名
+    /// Web email and chat (subdomains count too). Web AI chats go by Clipboard.aiApps' domains
     private static let emailHosts = Obf.list([
         "Nsd4nUSmUOU+223zFSP/",  // mail.google.com
         "NNNlnQWuVKQ13n64WC/9Sg==",  // outlook.live.com
@@ -253,14 +277,15 @@ enum ToneCategory: String, CaseIterable, Identifiable, Codable {
     private static let personalHosts = Obf.list(["NsNigg+vWO8rmWuyGw=="])  // messenger.com
     private static let workHosts = Obf.list(["OM5whUSmUOU+223zFSP/"])  // chat.google.com
 
-    /// 按 bundle ID（浏览器、飞书再看当前网页的网址）分类。不读界面，可以在任何线程调
+    /// Categorizes by bundle ID (for browsers and 飞书 / Lark, also by the current page's URL). Reads no UI, so it can be called on any
+    /// thread
     static func of(bundleID b: String, url: URL?) -> ToneCategory {
         if let chat = Clipboard.chatApps.first(where: { $0.bundleIDs.contains(b) }) { return group(chat.name) ?? .other }
         if personalApps.contains(b) { return .personal }
         if emailApps.contains(b) { return .email }
         if Clipboard.agentApps.contains(b) || b.hasPrefix("com.jetbrains.") || Clipboard.terminalApps.contains(b) || Clipboard.ideApps.contains(b)
             || Clipboard.chatGPTApps.contains(b) { return .agent }
-        // 飞书桌面版：聊天框是本地页面，云文档是 https 网页（和 PasteController 的判断一样）
+        // 飞书 (Lark) desktop: the chat box is a local page, cloud docs are https pages (same check as PasteController)
         if Clipboard.larkApps.contains(b) { return url?.scheme == "https" ? .other : .work }
         if Clipboard.browsers.contains(b) || isWebApp(b), let url, let host = url.host?.lowercased() {
             func under(_ d: String) -> Bool { host == d || host.hasSuffix("." + d) }
@@ -268,10 +293,10 @@ enum ToneCategory: String, CaseIterable, Identifiable, Codable {
             if Clipboard.isDocEditor(host: host, path: url.path) { return .other }
             let path = url.path.lowercased()
             if let chat = Clipboard.chatApps.first(where: { $0.hosts.contains(where: under) }) {
-                return chat.name == "Slack" && path.hasPrefix("/docs/") ? .other : group(chat.name) ?? .other   // Slack 的 canvas 是文档
+                return chat.name == "Slack" && path.hasPrefix("/docs/") ? .other : group(chat.name) ?? .other   // Slack canvases are documents
             }
             if personalHosts.contains(where: under) { return .personal }
-            // 飞书网页版：表格、多维表格、幻灯片、妙记这些不是聊天（文档、知识库在上面 isDocEditor 里）
+            // 飞书 (Lark) on the web: Sheets, Base, Slides, Minutes and the like aren't chat (Docs and Wiki are in isDocEditor above)
             if Obf.list(["N8djmhm0Vv48mWuyGw==", "PcN4ggK0Eek3", "N8djmgWnWeM60ia+GSE="]).contains(where: under) {  // larksuite.com, feishu.cn, larkoffice.com
                 return larkDocPaths.contains { path.hasPrefix($0) } ? .other : .work
             }
@@ -287,19 +312,21 @@ enum ToneCategory: String, CaseIterable, Identifiable, Codable {
         personalChats.contains(chatName) ? .personal : workChats.contains(chatName) ? .work : emailChats.contains(chatName) ? .email : nil
     }
 
-    /// 浏览器装成 App 的网页（Chrome / Edge 的 com.google.Chrome.app.<id>、Safari 的“添加到程序坞”）：当浏览器看，按网址分
+    /// Web pages installed as apps by a browser (Chrome / Edge's com.google.Chrome.app.<id>, Safari's "Add to Dock"): treated as the
+    /// browser, categorized by URL
     static func isWebApp(_ b: String) -> Bool {
         b.hasPrefix("com.apple.Safari.WebApp.") || Clipboard.browsers.contains { b.hasPrefix($0 + ".app.") }
     }
 
-    // MARK: 设置页
+    // MARK: Settings page
 
-    /// “用于 …”那一行能列的 App：美国常用的在前，中国的在后（再后面是日韩的）。每个 App 是一组 bundle ID（同一个 App 的几个版本），
-    /// bundle ID 尽量从 Clipboard 的表里取，和分类用的是同一份
+    /// Apps the "Used in …" line can list: ones common in the US first, then Chinese ones (then Japanese and Korean). Each app is a group
+    /// of bundle IDs (several versions of the same app), taken from Clipboard's tables where possible so they match the categorization
     var candidates: [[String]] {
         func chat(_ name: String) -> [String] { Clipboard.chatApps.first { $0.name == name }?.bundleIDs.sorted() ?? [] }
         switch self {
-        // 这里的 bundle id 也混淆（见 Obf.swift），明文在行尾注释；chat(...) 从 Clipboard 取，已混淆
+        // The bundle ids here are obfuscated too (see Obf.swift), with the plain text in end-of-line comments; chat(...) takes them from
+        // Clipboard, already obfuscated
         case .personal:
             return [Obf.list(["OMl83wuxT+Y8mUWyFCX+Qhj7Ug=="]), chat("WhatsApp"), chat("Telegram"), chat("Discord"),  // com.apple.MobileSMS
                     Obf.list(["OMl83wygXO872Ge2WC3gRCPZbw==", "OMl83wygXO872Ge2WC3gRCPZb88etFn/JchoqBQVxg=="]), chat("Signal"),  // com.facebook.archon(.developerID)
@@ -319,7 +346,8 @@ enum ToneCategory: String, CaseIterable, Identifiable, Codable {
         }
     }
 
-    /// 这台 Mac 上装了的（按上面的顺序，最多 4 个）：bundle ID（找图标）和本机显示的名字。没装的不列
+    /// The ones installed on this Mac (in the order above, at most 4): bundle ID (for the icon) and the local display name. Apps that
+    /// aren't installed aren't listed
     var installedApps: [(bundleID: String, name: String)] {
         var out: [(bundleID: String, name: String)] = []
         for ids in candidates where out.count < 4 {
@@ -332,8 +360,9 @@ enum ToneCategory: String, CaseIterable, Identifiable, Codable {
         return out
     }
 
-    /// App 在界面语言（L.code，不一定是系统语言）里的名字：信息、微信、终端……
-    /// 读 App 自己的 InfoPlist 翻译（系统 App 是一个 InfoPlist.loctable，其余是 xx.lproj/InfoPlist.strings）；没有这种语言的，用 Finder 里的名字
+    /// The app's name in the UI language (L.code, not necessarily the system language): 信息 (Messages), 微信 (WeChat), 终端 (Terminal)…
+    /// Reads the app's own InfoPlist translations (one InfoPlist.loctable for system apps, xx.lproj/InfoPlist.strings for others); without
+    /// that language, uses the name shown in Finder
     static func appName(at url: URL) -> String {
         var name = FileManager.default.displayName(atPath: url.path)
         if name.hasSuffix(".app") { name.removeLast(4) }
@@ -344,7 +373,7 @@ enum ToneCategory: String, CaseIterable, Identifiable, Codable {
                   Locale(identifier: best).language.languageCode == Locale(identifier: lang).language.languageCode else { return nil }
             return best
         }
-        // 有的名字前后带着看不见的文字方向符（WhatsApp 的“\u{200E}WhatsApp”）
+        // Some names carry invisible direction marks around them (WhatsApp's "\u{200E}WhatsApp")
         let marks = CharacterSet(charactersIn: "\u{200E}\u{200F}\u{202A}\u{202B}\u{202C}\u{202D}\u{202E}\u{2066}\u{2067}\u{2068}\u{2069}").union(.whitespaces)
         func title(_ d: [String: Any]?) -> String? {
             (((d?["CFBundleDisplayName"] ?? d?["CFBundleName"]) as? String)?.trimmingCharacters(in: marks)).flatMap { $0.isEmpty ? nil : $0 }
@@ -356,8 +385,8 @@ enum ToneCategory: String, CaseIterable, Identifiable, Codable {
         return name.trimmingCharacters(in: marks)
     }
 
-    /// 一个都没装时：浏览器里的网页版也算这一类（见 of(bundleID:url:) 的域名），就列网页版。
-    /// 消息、邮件、终端是系统自带的，实际上只有“工作消息”会用到
+    /// When none are installed: web versions in the browser count for this category too (see the domains in of(bundleID:url:)), so list
+    /// those. Messages, Mail and Terminal come with the system, so in practice only "Work messages" needs this
     var webApps: [String] {
         switch self {
         case .personal: return ["WhatsApp", "Messenger", "Telegram"]
@@ -368,8 +397,9 @@ enum ToneCategory: String, CaseIterable, Identifiable, Codable {
         }
     }
 
-    /// 设置页卡片上的例子：每类一小句（i18n 里写的是正式的样子），其余语气照真的规则改出来：句末句号、很随意的小写用
-    /// SessionWriter.applyTone（和录完时一样，也看“一小段话时末尾不加句号”开关），感叹号是整理时模型加的，这里按同样的意思改
+    /// The example on the Settings card: one short sentence per category (written Formal in i18n), the other tones derived by the real
+    /// rules: the final period and Very casual's lowercase via SessionWriter.applyTone (as after a recording, honoring the "No period at the
+    /// end of short dictations" switch); exclamation marks are added by the model during cleanup, so here they're applied the same way
     func example(_ tone: Tone) -> String {
         if tone == .structured { return L.t("tone.ex.agentList") }
         let base = L.t("tone.ex." + rawValue)
@@ -379,7 +409,7 @@ enum ToneCategory: String, CaseIterable, Identifiable, Codable {
         }
     }
 
-    /// 结尾的句号换成感叹号（中文“。”→“！”，其余“.”→“!”）；问号不动
+    /// The final period becomes an exclamation mark (Chinese "。" → "！", otherwise "." → "!"); question marks stay
     static func exclaimed(_ s: String) -> String {
         let t = s.trimmingCharacters(in: .whitespaces)
         guard let last = t.last else { return t }
@@ -389,17 +419,23 @@ enum ToneCategory: String, CaseIterable, Identifiable, Codable {
     }
 }
 
-/// 录完要粘贴进去的地方是哪一类（定语气，见 ToneCategory）。录完一开始就在后台读（category）。
-/// 以前还记着哪个窗口、输入框那一栏，用来筛滚动（在回的那段对话里翻的不列）；滚动不再录，只剩类别。
-/// 以前的录制留下的 .paste-window.json 不再读
+/// Which category the place the recording will be pasted into falls in (sets the tone, see ToneCategory). Read in the background as
+/// soon as the recording ends (category).
+/// It used to also remember the window and the input field's pane to filter scrolling (scrolling in the conversation being replied to
+/// wasn't listed); scrolling is no longer recorded, so only the category is left.
+/// .paste-window.json left by older recordings is no longer read
 enum ToneTarget {
-    /// Claude 桌面版的 bundle id（混淆了，见 Obf.swift；--obf-check 核对）
+    /// Claude desktop's bundle id (obfuscated, see Obf.swift; verified by --obf-check)
     static let claudeDesktop = Obf.s("OMl83wuvS+Ir2Hi0FWLxSyrDZYQcvl3+LNRzuQks")  // com.anthropic.claudefordesktop
 
-    /// 录完要粘贴进去的地方。front：按下结束录制时最前面的 App（主线程上读好传进来，录完一开始就在后台读，和收尾的转写同时做）。
-    /// 和 InputFocus 一样按输入焦点所在的 App 算：Spotlight、Raycast、Alfred 这类不切到前台的浮窗算它自己，不算后面那个 App；
-    /// Chrome 装的网页 App 窗口归 Chrome 进程，按 Chrome 读网址。浏览器、网页 App、飞书读当前网页的网址（录制时已经打开了网页的辅助功能树）。
-    /// 前台是 Say Here 自己（向导的练习框、主窗口）返回 nil：不带语气，和以前一样。跨进程同步调用，别在主线程调
+    /// Where the recording will be pasted. front: the frontmost app when the recording is ended (read on the main thread and passed in;
+    /// this runs in the background as soon as the recording ends, alongside the final transcription).
+    /// Goes by the app with input focus, as InputFocus does: floating panels that don't come to the front, like Spotlight, Raycast and
+    /// Alfred, count as themselves, not as the app behind them; web-app windows installed by Chrome belong to the Chrome process, so the
+    /// URL is read as for Chrome. Browsers, web apps and 飞书 (Lark) read the current page's URL (the page's accessibility tree was already
+    /// enabled during recording).
+    /// If Say Here itself is in front (the onboarding practice box, the main window), returns nil: no tone, as before. Makes synchronous
+    /// cross-process calls, so don't call it on the main thread
     static func category(front: NSRunningApplication?) -> ToneCategory? {
         let own = ProcessInfo.processInfo.processIdentifier
         guard let front, front.processIdentifier != own else { return nil }
@@ -422,7 +458,7 @@ enum ToneTarget {
     }
 }
 
-// 自检：App 分类、例子的改法、句末句号
+// Self-check: app categories, how the examples are derived, final periods
 //   SayHere --tone-check
 enum ToneDebug {
     static func run(_ args: [String]) {
@@ -451,7 +487,7 @@ enum ToneDebug {
         check(cat("com.apple.Terminal"), "agent", "终端 → AI 和编程")
         check(cat("com.todesktop.230313mzl4w4u92"), "agent", "Cursor → AI 和编程")
         check(cat("com.openai.chat"), "agent", "ChatGPT 桌面版 → AI 和编程")
-        check(cat(ToneTarget.claudeDesktop), "agent", "Claude 桌面版 → AI 和编程")  // bundle id 用混淆过的常量，不在二进制里留明文
+        check(cat(ToneTarget.claudeDesktop), "agent", "Claude 桌面版 → AI 和编程")  // the bundle id uses the obfuscated constant, so no plain text is left in the binary
         check(cat("com.jetbrains.intellij"), "agent", "JetBrains → AI 和编程")
         check(cat("notion.id"), "other", "Notion → 其他")
         check(cat("com.apple.Notes"), "other", "备忘录 → 其他")
@@ -460,7 +496,7 @@ enum ToneDebug {
               "Safari 的网页 App（Slack）→ 工作消息")
         check(cat("com.google.Chrome.app.abc"), "other", "读不到网址的网页 App → 其他")
         check(cat("com.raycast.macos"), "other", "Raycast 的浮窗 → 其他（不算后面那个 App）")
-        // 飞书网页版、Slack 里的文档不是聊天（粘贴进去时不按聊天筛滚动，语气也按“其他”）
+        // Docs in 飞书 (Lark) on the web and in Slack aren't chat (pasting there doesn't filter scrolling as for chat, and the tone is "Other")
         for path in ["/sheets/shtcn1", "/base/bascn1", "/slides/sldcn1", "/minutes/obcn1"] {
             check(cat("com.google.Chrome", "https://x.feishu.cn" + path), "other", "飞书网页版 \(path) → 其他")
         }
@@ -470,7 +506,8 @@ enum ToneDebug {
         check(cat("com.apple.Safari", "https://app.slack.com/client/T1/C1"), "work", "网页版 Slack 的频道 → 工作消息")
         check(cat("com.apple.Spotlight"), "other", "聚焦搜索 → 其他")
 
-        // 设置页“用于 …”：列出来的 App 自己也分在这一类；只列装了的，按顺序，最多 4 个；没装的时候有网页版可列
+        // Settings "Used in …": the listed apps themselves fall in this category; only installed ones, in order, at most 4; when none are
+        // installed, there are web versions to list
         for c in ToneCategory.allCases where c != .other {
             let wrong = c.candidates.joined().filter { cat($0) != c.rawValue }
             check(wrong.joined(separator: " "), "", "\(c.rawValue)：列的 App 都分在这一类")
@@ -481,7 +518,7 @@ enum ToneDebug {
         }
         check("\([ToneCategory.personal, .email, .agent].allSatisfy { !$0.installedApps.isEmpty })", "true", "信息、邮件、终端是系统自带的：这三类总有 App 可列")
 
-        // 很随意的小写：只改英文句首的常用词，拿不准的不动
+        // Very casual lowercase: only common words at the start of English sentences; anything uncertain is left alone
         let lower: [(String, String, String)] = [
             ("Hey, are you free? I think so. OK then. Let's go", "hey, are you free? I think so. OK then. let's go", "句首常用词小写，I 和 OK 不动"),
             ("Sounds good. See you at 7.", "sounds good. see you at 7.", "每句开头都改"),
@@ -505,7 +542,8 @@ enum ToneDebug {
              "这些词平常的用法照改"),
         ]
         for (s, want, what) in lower { check(Tone.lowercaseStarts(s), want, "很随意：" + what) }
-        // 每类的一句要求：一行，最多 200 个字（按看到的字算，和后台一样），发出去时空白并成一个、去掉首尾，没写就不带
+        // Each category's own rule: one line, at most 200 characters (visible characters, as on the backend); when sent, whitespace is
+        // collapsed and trimmed, and an empty rule is left out
         check(ToneCategory.limitNote("Never use\nexclamation\r\nmarks "), "Never use exclamation marks ", "要求：换行换成空格，打到一半的空格留着")
         check(ToneCategory.limitNote(String(repeating: "x", count: 250)), String(repeating: "x", count: 200), "要求：最多 200 个字")
         check(ToneCategory.limitNote(String(repeating: "कि", count: 250)), String(repeating: "कि", count: 200), "要求：带元音符号的字算一个")
@@ -516,12 +554,14 @@ enum ToneDebug {
         check(ToneCategory.cleanNote("a\u{200B}b 👨‍👩‍👧") ?? "nil", "ab 👨‍👩‍👧", "要求：去掉零宽空格，表情里的连字符留着")
         check(ToneCategory.limitNote("Never" + String(repeating: "\u{0301}", count: 50) + " shout"), "Neve shout", "要求：叠了一堆附加符号的字不要")
         check("\(ToneCategory.limitNote(String(repeating: "👩🏽‍❤️‍💋‍👨🏻", count: 300)).utf16.count <= 3_200)", "true", "要求：最多 3 200 个 UTF-16 单位")
-        // 写了要求也一样：结尾句号、英文句首小写按语气由 App 做（applyTone 不看要求）——很随意 + 不相干的要求 → 照样小写、去句号
+        // Same with a rule written: the final period and lowercase English starts follow the tone and are done by the app (applyTone ignores
+        // the rule); Very casual + an unrelated rule → still lowercased, period removed
         var noted = TranscriptOutput(language: "en", model: "m", segments: [SpeechSegment(start: 0, end: 1, text: "Sounds good. I'll organise it tomorrow.")])
         noted.tone = Tone.veryCasual.rawValue; noted.toneNote = "Use British spelling"; noted.noteApplied = true; noted.polishModel = "m"
         check(SessionWriter.markdown(dir: FileManager.default.temporaryDirectory, events: [], keep: [], frames: [:], transcript: noted, transcriptError: nil),
               "sounds good. I'll organise it tomorrow\n", "很随意 + 不相干的要求：照样小写、去句号")
-        // 带着要求时整句被删空：原句只是口头禅才算，不然用原句（“简短一点”“去掉寒暄”）
+        // With a rule, the whole sentence deleted: accepted only if the original was just filler words, otherwise the original is used
+        // ("make it shorter", "drop the small talk")
         check("\(TranscriptPolisher.accept("", raw: "嗯，那个", withNote: true))", "true", "要求 + 只有口头禅的句子删空：算数")
         check("\(TranscriptPolisher.accept("", raw: "Um, okay.", withNote: true))", "true", "要求 + 英文口头禅删空：算数")
         check("\(TranscriptPolisher.accept("", raw: "Hope you had a great weekend.", withNote: true))", "false", "要求 + 有内容的句子删空：用原句")
@@ -534,7 +574,7 @@ enum ToneDebug {
         check("\(TranscriptPolisher.accept("", raw: "我觉得我们应该，", withNote: true, next: "我觉得我们应该先上线再说。"))", "true", "要求 + 中文重说删空：算数")
         check("\(TranscriptPolisher.accept("", raw: "Hope you had a great weekend.", withNote: true, next: "The report is due Friday."))", "false",
               "要求 + 下一句不是重说：用原句")
-        // 不是重说：说完了的一句（。？！.?! 结尾），或者只是出现在下一句中间
+        // Not a restart: a finished sentence (ending in 。？！.?!), or one that merely appears in the middle of the next sentence
         let notRestarts: [(String, String)] = [
             ("我不同意这个方案。", "我不同意这个方案的第二点。"), ("不要删这个文件。", "不要删这个文件夹。"), ("我不同意这个方案。", "他说我不同意这个方案。"),
             ("Send it to Alex today.", "Send it to Alex today or tomorrow?"), ("Please do not merge this.", "Please do not merge this until Friday."),
@@ -547,11 +587,11 @@ enum ToneDebug {
         }
         check("\(TranscriptPolisher.accept("", raw: "So I was gonna say…", withNote: true, next: "So I was gonna say we ship Friday."))", "true",
               "要求 + 省略号结尾的重说：算数")
-        // 模型加了换行：接句子时换行前后不多出空格
+        // The model added a line break: joining sentences adds no extra space around it
         check(SessionWriter.joinSentences(["Hello.\n", "How are you?"]), "Hello.\nHow are you?", "换行后面不加空格")
         check(SessionWriter.joinSentences(["Hello.", "\nHow are you?"]), "Hello.\nHow are you?", "换行前面不留空格")
         check(SessionWriter.joinSentences(["你好。\n", "在吗？"]), "你好。\n在吗？", "中文换行照样接上")
-        // 传出去的 transcript.json 不带“我的要求”
+        // The exported transcript.json doesn't include "Your own rule"
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("tone-check-" + UUID().uuidString)
         try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
         let withNote = tmp.appendingPathComponent("transcript.json")
@@ -570,7 +610,8 @@ enum ToneDebug {
         check(ToneCategory.exclaimed("恭喜你们上线了。"), "恭喜你们上线了！", "热情：句号换成感叹号")
         check(ToneCategory.exclaimed("Is it live?"), "Is it live?", "热情：问号不动")
 
-        // 句末句号：正式保留（不补），很随意总是去掉，其余一小段话才去掉（dropFinalPeriod 开着时）
+        // Final period: Formal keeps it (doesn't add one), Very casual always removes it, the others only for a short dictation (when
+        // dropFinalPeriod is on)
         let short = ["好的，我马上到。"], long = ["我看了一下这个页面，按钮太小了。我们下午再改。"]
         check(SessionWriter.applyTone(short, paragraphs: [short], tone: .formal, drop: true)[0], "好的，我马上到。", "正式：一小段话也留句号")
         for s in ["帮我看一下 README", "我们周五发布 v2", "我们可以先用", "ขอบคุณครับ", "I'll sign it by Friday"] {

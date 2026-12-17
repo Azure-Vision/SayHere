@@ -2,53 +2,53 @@ import AVFoundation
 import Foundation
 import WhisperKit
 
-/// 本地边录边转（Whisper，离线、语音不出这台电脑）：录音时在说话的停顿处切段，每切好一段就在后台转写；
-/// 停止时只剩最后一段没转，通常 1 秒左右出结果（整段转写要等录完再从头转，几十秒的录音要等好几秒）。
+/// Local transcribe-while-recording (Whisper, offline, the audio never leaves this Mac): during recording, cut segments at pauses in speech and transcribe each in the background as soon as it's cut;
+/// at stop only the last segment is left, so results usually arrive in about 1 s (whole-recording transcription waits for the recording to end and starts from the beginning: a recording of tens of seconds takes several seconds).
 ///
-/// 怎么切：
-/// - 开始说话：和云端一样，比底噪高 15 dB、最近 6 帧里至少 4 帧这么响（点鼠标、敲键盘这种短促的声音不算）。
-/// - 停顿：比底噪高 6 dB 以上的帧都算“还有声音”——句尾轻声的字、拖音也算，不能在它们中间切（实测按 15 dB 切会切掉句尾的词）。
-/// - 说了一阵后安静超过 0.6 秒、并且这段已经有 4 秒以上 → 在安静的正中间切；安静超过 1.2 秒不管多短都切。
-///   段太短 Whisper 缺上下文，容易认错，所以短停顿不急着切。
-/// - 一直不停地说到 15 秒：在最近 3 秒里最安静的地方切，免得最后一段太长、停止后要等。
-/// - 没人说话的部分不转：安静了 0.5 秒以上的只留最近 0.5 秒，给下一段当开头。
-/// - 语言：用户只选了一种就用它；否则拿已经说过的话（最多 30 秒）识别，累计 3 秒以上、置信度够高就固定下来。
-/// 每段的过滤规则（幻觉、语气词、时间吸附到有声部分）和整段转写共用 Transcriber.decode。
+/// How it cuts:
+/// - Speech starts: as with the cloud, 15 dB above the noise floor with at least 4 of the last 6 frames that loud (short sounds like mouse clicks and keystrokes don't count).
+/// - Pauses: every frame 6 dB or more above the noise floor counts as "still sound": soft words and drawn-out sounds at the end of a sentence count too and mustn't be cut through (measured: cutting at 15 dB cut off sentence-final words).
+/// - After speaking for a while, silence over 0.6 s with the segment already 4 s or longer → cut at the middle of the silence; silence over 1.2 s cuts however short the segment is.
+///   Too-short segments give Whisper too little context and get misrecognized, so short pauses aren't cut right away.
+/// - Speaking non-stop up to 15 s: cut at the quietest spot in the last 3 s, so the last segment isn't too long to wait for after stop.
+/// - Parts where nobody speaks aren't transcribed: after 0.5 s or more of silence, keep only the last 0.5 s as the start of the next segment.
+/// - Language: if the user selected exactly one, use it; otherwise detect it from what's been said so far (up to 30 s), and fix it once there's 3 s or more in total with high enough confidence.
+/// Per-segment filtering (hallucinations, fillers, snapping times to voiced parts) is shared with whole-recording transcription in Transcriber.decode.
 final class LocalStreamTranscriber {
-    /// 录制的 0 点（CACurrentMediaTime）
+    /// The recording's time zero (CACurrentMediaTime)
     var t0: CFTimeInterval
     private let queue = DispatchQueue(label: "sayhere.localstt")
     private let converter = PCM16Converter()
     private let rate = 16_000
-    private let frameLen = 320                     // 20 毫秒
+    private let frameLen = 320                     // 20 ms
 
-    // 音频：只留还没送去转写的部分。base：buffer[0] 是从 startT 起的第几个采样
+    // Audio: keep only the part not yet sent for transcription. base: which sample (counting from startT) buffer[0] is
     private var startT: Double?
     private var buffer: [Float] = []
     private var base = 0
-    // 说话检测
-    private var nextFrame = 0                      // 下一帧（从 startT 起的帧序号）
+    // Speech detection
+    private var nextFrame = 0                      // next frame (frame index counting from startT)
     private var noiseDB = -60.0
     private var loud: [Bool] = []
     private var lastSpeechFrame = -1_000
-    private var lastSoundFrame = -1_000            // 最后一帧“还有声音”（比底噪高 6 dB）
+    private var lastSoundFrame = -1_000            // the last frame with "still sound" (6 dB above the noise floor)
     private var speechSinceCut = false
-    private var frameDB: [Double] = []             // buffer 里每一帧的音量，找最安静的切点用
+    private var frameDB: [Double] = []             // volume of each frame in buffer, for finding the quietest cut point
     private var highPass = HighPass()
-    // 转写（一段接一段，按顺序）
+    // Transcription (one segment after another, in order)
     private var chain: Task<Void, Never>?
     private var segments: [SpeechSegment] = []
     private var speech: [[Double]] = []
     private var language: String?
     private var failure: Error?
     private var closed = false
-    // 只在转写任务里用（任务按顺序执行，不会同时访问）
+    // Used only inside transcription tasks (tasks run in order, never concurrently)
     private var voicedSoFar: [Float] = []
     private var lockedLanguage: String?
 
     init(t0: CFTimeInterval) { self.t0 = t0 }
 
-    /// 每个麦克风采样缓冲（在录屏的采样队列上调用）
+    /// Each mic sample buffer (called on the screen recorder's sample queue)
     func append(_ sb: CMSampleBuffer) {
         guard let pcm = converter.convert(sb) else { return }
         let t = PCM16Converter.recordingTime(sb, t0: t0)
@@ -56,12 +56,12 @@ final class LocalStreamTranscriber {
         appendSamples(floats, at: t)
     }
 
-    /// 16kHz 单声道采样；at：这段开头在录制时间轴上的时间（秒）。调试时可以直接喂
+    /// 16kHz mono samples; at: where this starts on the recording timeline (s). Can be fed directly when debugging
     func appendSamples(_ x: [Float], at t: Double) {
         queue.async {
             guard !self.closed else { return }
             if self.startT == nil { self.startT = max(0, t) }
-            // 中途丢了一段音频（采样时间跳了）：补上静音，保持和录制时间对齐
+            // A stretch of audio got lost midway (the sample time jumped): fill in silence to stay aligned with recording time
             let expected = self.startT! + Double(self.base + self.buffer.count) / Double(self.rate)
             if t - expected > 0.05, t - expected < 5 { self.buffer += [Float](repeating: 0, count: Int((t - expected) * Double(self.rate))) }
             self.buffer += x
@@ -69,17 +69,17 @@ final class LocalStreamTranscriber {
         }
     }
 
-    /// 逐帧判断有没有人说话，到了切点就切一段送去转写
+    /// Decide frame by frame whether someone is speaking, and cut a segment for transcription at each cut point
     private func scan() {
         while (nextFrame + 1) * frameLen <= base + buffer.count {
             let i = nextFrame
             nextFrame += 1
             let from = i * frameLen - base
             var sum: Float = 0
-            for k in from..<(from + frameLen) { let y = highPass.process(buffer[k]); sum += y * y }   // 滤掉低频嗡嗡声再算音量
+            for k in from..<(from + frameLen) { let y = highPass.process(buffer[k]); sum += y * y }   // filter out low-frequency hum before measuring volume
             let db = 10 * log10(Double(sum) / Double(frameLen) + 1e-12)
             frameDB.append(db)
-            // 底噪：往下跟得快，往上跟得慢（说话时不会被抬上去）；补的静音（-120 dB）不算
+            // Noise floor: follows quickly downward, slowly upward (speech doesn't push it up); filled-in silence (-120 dB) doesn't count
             if db > -100 { noiseDB = db < noiseDB ? noiseDB * 0.9 + db * 0.1 : noiseDB + 0.02 }
             loud.append(db > max(noiseDB + 15, -60))
             if loud.count > 6 { loud.removeFirst() }
@@ -91,16 +91,16 @@ final class LocalStreamTranscriber {
             if speechSinceCut {
                 let seconds = Double(end - base) / Double(rate)
                 if (quiet >= 30 && seconds >= 4) || quiet >= 60 {
-                    cut(at: (lastSoundFrame + 1 + quiet / 2) * frameLen)   // 安静的正中间
+                    cut(at: (lastSoundFrame + 1 + quiet / 2) * frameLen)   // the middle of the silence
                 } else if seconds >= 15 {
                     let n = frameDB.count
                     let k = (max(0, n - 150)..<(n - 10)).min { frameDB[$0] < frameDB[$1] } ?? (n - 1)
-                    cut(at: base + k * frameLen)                       // 最近 3 秒里最安静的地方
+                    cut(at: base + k * frameLen)                       // the quietest spot in the last 3 s
                 }
             } else if quiet > 25, end - base > rate {
-                drop(upTo: end - rate / 2)                             // 没人说话、也安静了：只留最近 0.5 秒
+                drop(upTo: end - rate / 2)                             // nobody speaking and it's quiet: keep only the last 0.5 s
             } else if end - base > 10 * rate {
-                drop(upTo: end - 2 * rate)                             // 一直有声音却不像说话（背景音）：别无限攒着
+                drop(upTo: end - 2 * rate)                             // constant sound that doesn't look like speech (background noise): don't accumulate it forever
             }
         }
     }
@@ -119,7 +119,7 @@ final class LocalStreamTranscriber {
         let chunk = Array(buffer[0..<n])
         let offset = startT + Double(base) / Double(rate)
         drop(upTo: base + n)
-        speechSinceCut = lastSpeechFrame * frameLen >= base        // 切点之后还在说（强制切的）
+        speechSinceCut = lastSpeechFrame * frameLen >= base        // still speaking after the cut point (a forced cut)
         let noise = Float(pow(10, noiseDB / 20))
         let prev = chain
         chain = Task.detached(priority: .userInitiated) { [weak self] in
@@ -135,14 +135,14 @@ final class LocalStreamTranscriber {
             let vad = VoiceActivity(samples: chunk, noiseFloor: noise)
             let input = VoiceActivity.normalize(chunk, gain: vad.suggestedGain())
             let voiced = vad.voicedSamples(input, maxSeconds: 30)
-            guard voiced.count > rate / 4 else { return }              // 几乎没有人声
+            guard voiced.count > rate / 4 else { return }              // almost no voice
             var lang = lockedLanguage, detected: String? = nil
             if lang == nil {
                 voicedSoFar += voiced.prefix(max(0, 30 * rate - voicedSoFar.count))
                 (lang, detected) = await Transcriber.chooseLanguage(whisper, voiced: voicedSoFar)
                 if lang != nil, Transcriber.spokenLanguages.count == 1 || voicedSoFar.count >= 3 * rate { lockedLanguage = lang }
             }
-            // 不把前一段的字当提示词：实测错误率不变，停止后反而多等约 0.4 秒
+            // Don't use the previous segment's text as the prompt: measured: accuracy unchanged, and about 0.4 s more waiting after stop
             let r = try await Transcriber.decode(whisper, input: input, vad: vad, lang: lang, offset: offset)
             let iv = vad.intervals().map { $0.map { ((offset + $0) * 100).rounded() / 100 } }
             queue.sync {
@@ -160,7 +160,7 @@ final class LocalStreamTranscriber {
         }
     }
 
-    /// 停止录制时调用：把最后一段送去转写，等全部转完。没收到音频或出错时返回 nil（调用方改用整段转写）
+    /// Called when recording stops: send the last segment for transcription and wait for all of it. Returns nil when no audio arrived or on error (the caller falls back to whole-recording transcription)
     func finish(progress: @escaping (String) -> Void) async -> TranscriptOutput? {
         let gotAudio: Bool = queue.sync {
             closed = true
@@ -177,7 +177,7 @@ final class LocalStreamTranscriber {
         }
     }
 
-    /// 不要结果了（录制没开始成功、保存失败）
+    /// The result is no longer wanted (recording failed to start, saving failed)
     func cancel() {
         queue.sync {
             closed = true

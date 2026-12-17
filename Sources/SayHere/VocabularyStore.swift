@@ -3,31 +3,37 @@ import CryptoKit
 import Foundation
 import Security
 
-/// 词表（四张表：词、自动学到的、删过的、见过一次的）加密存放，不再明文放在 UserDefaults 里：
-/// 以前 `defaults read here.say.mac vocabulary` 就能整份读走，别的软件的“导入”也正是这么读的。
-/// - 文件：~/Library/Application Support/SayHere/vocabulary.<bundle id>.enc，内容是 AES-GCM（CryptoKit）加密的 JSON，
-///   文件头 4 个字节 "SHV1"，之后是 nonce + 密文 + 校验；
-/// - 钥匙：256 位随机数，存在钥匙串里（服务名 <bundle id>.vocabulary）。和登录令牌（Account.swift 的 AuthToken）一样，
-///   是旧式登录钥匙串里的通用密码项：我们的 App 自己建的项，自己读不弹框；别的 App 来读，系统会弹框问用户；
-/// - 正式版（here.say.mac）和测试版（here.say.mac.test）共用 Application Support/SayHere 这个文件夹，
-///   但文件名和钥匙串服务名都带 bundle id：各用各的钥匙、各的文件，各自从自己的 UserDefaults 域迁移；
-/// - 命令行调试版（.build/debug/SayHere）没有 bundle id，每次编译都重新 ad-hoc 签名，钥匙串项每编一次都要弹框：
-///   钥匙改放在文件旁边的 vocabulary.debug.key（只给调试版用，没有加密保护的意义）。
-///   调试时可以用环境变量 SAYHERE_VOCAB_DIR 换个文件夹（只对调试版有效）。
-/// 读一次进内存（加锁），之后读都是内存里的；改的时候同步写回文件。
+/// The dictionary (four lists: words, auto-learned, removed, seen once) is stored encrypted, no longer in plain text in UserDefaults:
+/// `defaults read here.say.mac vocabulary` used to read out the whole thing, which is exactly how other apps' "import" read it.
+/// - File: ~/Library/Application Support/SayHere/vocabulary.<bundle id>.enc, holding JSON encrypted with AES-GCM (CryptoKit):
+///   a 4-byte header "SHV1", then nonce + ciphertext + tag;
+/// - Key: 256 random bits, stored in the keychain (service <bundle id>.vocabulary). Like the sign-in token (AuthToken in
+///   Account.swift), it's a generic password item in the legacy login keychain: our app created the item, so it reads it without a
+///   prompt; when another app reads it, the system prompts the user;
+/// - The release (here.say.mac) and the test build (here.say.mac.test) share the Application Support/SayHere folder,
+///   but the file name and keychain service both include the bundle id: each has its own key and file, and migrates from its own
+///   UserDefaults domain;
+/// - The command-line debug build (.build/debug/SayHere) has no bundle id and is ad-hoc re-signed on every build, so a keychain item
+///   would prompt after every build: its key lives next to the file in vocabulary.debug.key instead (debug build only; encryption
+///   protects nothing there).
+///   When debugging, the SAYHERE_VOCAB_DIR environment variable can point to another folder (debug build only).
+/// Read into memory once (under a lock), and later reads come from memory; changes are written back to the file synchronously.
 ///
-/// 迁移：每次启动第一次读的时候，看 UserDefaults 里还有没有那四个明文的键（老版本留下的，或者旧版 / 调试代码又写回来的），
-/// 有就并进加密文件（已有的词不动，明文里多出来的接在后面），写成功之后删掉明文的键。
+/// Migration: on the first read after each launch, check whether UserDefaults still has the four plain-text keys (left by old
+/// versions, or written back by an old version / debug code); if so, merge them into the encrypted file (existing words untouched,
+/// extra words from the plain text appended), and delete the plain-text keys once the write succeeds.
 final class VocabularyStore: @unchecked Sendable {
     struct Lists: Codable, Equatable {
         var terms: [String] = []
         var auto: [String] = []
-        /// 撤销过、从词表里删掉过的学到的词（小写）：再改对时先问，不自动加（Vocabulary.rejected）。
-        /// 0.6.0、0.6.1 是“先问、点了才加”，那两版不读也不写它；更早的版本记下的照样算
+        /// Learned words that were undone or deleted from the dictionary (lowercase): asked about first when fixed again, not added
+        /// automatically (Vocabulary.rejected).
+        /// 0.6.0 and 0.6.1 were "ask first, add on click" and neither read nor wrote it; entries from earlier versions still count
         var rejected: [String] = []
         var seenOnce: [String] = []
-        /// 输入框还在跟踪时学到、还没定下来的词（CorrectionLearner）：不交给识别；跟踪结算时还成立才去掉这个标记。
-        /// 存在文件里：App 崩了 / 被强制退出时它们还标着，下次读文件时拿掉（见 load）
+        /// Words learned while a text field is still being tracked and not yet final (CorrectionLearner): not passed to recognition; the mark
+        /// is cleared at settling if they still hold.
+        /// Stored in the file: if the app crashes / is force-quit they're still marked, and get removed on the next file read (see load)
         var tentative: [String] = []
 
         init(terms: [String] = [], auto: [String] = [], rejected: [String] = [], seenOnce: [String] = [], tentative: [String] = []) {
@@ -38,7 +44,7 @@ final class VocabularyStore: @unchecked Sendable {
             self.tentative = tentative
         }
 
-        /// 以后加字段时旧文件照样读得出来
+        /// Old files stay readable when fields are added later
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             terms = try c.decodeIfPresent([String].self, forKey: .terms) ?? []
@@ -50,7 +56,8 @@ final class VocabularyStore: @unchecked Sendable {
 
         var isEmpty: Bool { terms.isEmpty && auto.isEmpty && rejected.isEmpty && seenOnce.isEmpty && tentative.isEmpty }
 
-        /// 上次运行留下的“还没定下来”的学到的词（跟踪中 App 崩了 / 被强制退出）：从词表拿掉，标记清空。手动加过的（不在 auto 里）不动
+        /// Learned words left "not final" by the last run (the app crashed / was force-quit while tracking): removed from the dictionary,
+        /// marks cleared. Manually added ones (not in auto) are left alone
         func droppingLeftoverTentative() -> Lists {
             guard !tentative.isEmpty else { return self }
             var out = self
@@ -62,49 +69,56 @@ final class VocabularyStore: @unchecked Sendable {
         }
     }
 
-    /// 钥匙放哪：正式版 / 测试版放钥匙串；命令行调试版放文件
+    /// Where the key lives: the keychain for release / test builds; a file for the command-line debug build
     enum KeySource {
         case keychain(service: String)
         case file(URL)
-        /// 只给自测用：钥匙总是拿不到（模拟钥匙串锁着、用户拒绝）
+        /// Self-tests only: the key is never available (simulates a locked keychain or the user declining)
         case unavailableForTesting
     }
 
-    /// 以前明文存在 UserDefaults 里的四个键（vocabularyAutoLearn、vocabularyRememberRemoved 这类开关还留在 UserDefaults）
+    /// The four keys formerly stored in plain text in UserDefaults (switches like vocabularyAutoLearn, vocabularyRememberRemoved stay in
+    /// UserDefaults)
     static let plainKeys = (terms: "vocabulary", auto: "vocabularyAuto", rejected: "vocabularyRejected", seenOnce: "vocabularySeenOnce")
     static var allPlainKeys: [String] { [plainKeys.terms, plainKeys.auto, plainKeys.rejected, plainKeys.seenOnce] }
 
-    /// 词表改了（主线程上发，同一轮里改几次只发一次）：主窗口收到后重画（见 Prefs.start）
+    /// The dictionary changed (posted on the main thread, once per run-loop turn however many changes): the main window redraws on it
+    /// (see Prefs.start)
     static let changed = Notification.Name("SayHereVocabularyChanged")
 
     let file: URL
     let keySource: KeySource
     private let defaults: UserDefaults
 
-    // 状态都由 lock 保护；锁里不做读文件、钥匙串这类可能卡住的事（钥匙串弹框时会一直等），只改内存里的值
+    // All state is guarded by lock; nothing that can block, like file or keychain reads, happens inside it (a keychain prompt waits
+    // indefinitely), only in-memory changes
     private let lock = NSLock()
-    /// 读到的词表（正常的时候）
+    /// The dictionary as read (normally)
     private var cache: Lists?
-    /// 还没读到（启动时还在读，或者钥匙拿不到）期间加的：读到以后并进去。同时写进 UserDefaults 的明文键暂存，
-    /// 退出了也不丢（下次读到时和老版本留下的明文一样并进去、核对写好后删掉）
+    /// Words added before the dictionary could be read (still reading at launch, or the key unavailable): merged in once it's read.
+    /// Also stashed in the plain-text UserDefaults keys so they survive quitting (merged in on the next successful read like old versions'
+    /// plain text, and deleted once the write is verified)
     private var pending: Lists?
-    /// 文件在，但钥匙拿不到（钥匙串锁着、用户在授权框里点了拒绝、钥匙串出错）：不当成空词表，等会儿再试
+    /// The file exists but the key can't be had (keychain locked, the user clicked Deny in the prompt, a keychain error): not treated as
+    /// an empty dictionary; retry later
     private var keyUnavailable = false
     private var loading = false
     private var key: SymmetricKey?
-    /// 明文的键已经并进内存里了：下一次写好文件、解密核对一致之后才删
+    /// The plain-text keys have been merged into memory: deleted only after the next file write is decrypted and verified to match
     private var plainFolded = false
     private var notifyPending = false
     private var savePending = false
-    /// App 里（preload 之后）：主线程只读内存，读文件、钥匙串、写文件都放到 io 队列；
-    /// 命令行（调试命令、自测）不 preload：照旧在调用的线程上同步读写，结果马上就有
+    /// In the app (after preload): the main thread only reads memory, and file reads, keychain access and file writes go to the io queue;
+    /// the command line (debug commands, self-tests) doesn't preload: reads and writes stay synchronous on the calling thread, with
+    /// results right away
     private var background = false
     private let io = DispatchQueue(label: "sayhere.vocabulary.io", qos: .userInitiated)
     private var retryTimer: Timer?
     private var observers: [Any] = []
 
     private static let magic = Data("SHV1".utf8)
-    /// 附加认证数据：密文只认这个用途，拿别处的同一把钥匙加密的东西冒充不了
+    /// Additional authenticated data: the ciphertext is bound to this purpose, so something encrypted elsewhere with the same key can't
+    /// pass for it
     private static let aad = Data("SayHere vocabulary v1".utf8)
 
     init(file: URL, key: KeySource, defaults: UserDefaults = .standard) {
@@ -113,20 +127,21 @@ final class VocabularyStore: @unchecked Sendable {
         self.defaults = defaults
     }
 
-    /// 这个 App 自己的那一份（按 bundle id 分开）
+    /// This app's own store (separate per bundle id)
     static func standard() -> VocabularyStore {
-        // 和 Storage.appName 是同一个文件夹（正式版、测试版、调试版都在这里，文件名不同）
+        // The same folder as Storage.appName (release, test and debug builds all live here, with different file names)
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("SayHere")
         if let id = Bundle.main.bundleIdentifier, !id.isEmpty {
             return VocabularyStore(file: support.appendingPathComponent("vocabulary.\(id).enc"), key: .keychain(service: id + ".vocabulary"))
         }
-        // 命令行调试版：钥匙放在文件旁边（只给调试用，见上面的说明）
+        // Command-line debug build: the key sits next to the file (debugging only, see the notes above)
         let dir = ProcessInfo.processInfo.environment["SAYHERE_VOCAB_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? support
         return VocabularyStore(file: dir.appendingPathComponent("vocabulary.debug.enc"), key: .file(dir.appendingPathComponent("vocabulary.debug.key")))
     }
 
-    /// 调试命令、自检（--learn-check、--cloud-stream……）用的一次性词表：临时文件夹、钥匙放文件、单独的偏好域，
-    /// 绝不碰这个 App 真正的词表。进程退出时删掉（removeTemporaries，main.swift 里 atexit 调）
+    /// A throwaway dictionary for debug commands and self-checks (--learn-check, --cloud-stream…): a temporary folder, the key in a
+    /// file, a separate preferences domain, never touching the app's real dictionary. Deleted when the process exits
+    /// (removeTemporaries, called via atexit in main.swift)
     static func temporary() -> VocabularyStore {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("SayHere-vocab-selftest-\(UUID().uuidString)", isDirectory: true)
         let s = VocabularyStore(file: dir.appendingPathComponent("vocabulary.enc"), key: .file(dir.appendingPathComponent("vocabulary.key")),
@@ -137,14 +152,15 @@ final class VocabularyStore: @unchecked Sendable {
         return s
     }
 
-    // MARK: 自检用完收拾干净
+    // MARK: Cleaning up after self-checks
 
     nonisolated(unsafe) private static var temporaries: [VocabularyStore] = []
     private static let tempLock = NSLock()
-    /// 一次性词表的临时文件夹（temporary() 建的才有；它的设置只在内存里，见 MemoryDefaults）
+    /// The throwaway dictionary's temporary folder (only set for ones made by temporary(); its settings live only in memory, see
+    /// MemoryDefaults)
     private var scratch: URL?
 
-    /// 删掉这个一次性词表的文件（不是一次性的什么也不做）
+    /// Deletes this throwaway dictionary's files (does nothing for one that isn't throwaway)
     func removeScratch() {
         guard let dir = scratch else { return }
         flush()
@@ -152,18 +168,19 @@ final class VocabularyStore: @unchecked Sendable {
         Self.tempLock.withLock { Self.temporaries.removeAll { $0 === self } }
     }
 
-    /// 删掉这个进程建过、还没删的一次性词表（退出时）
+    /// Deletes the throwaway dictionaries this process created and hasn't deleted yet (at exit)
     static func removeTemporaries() {
         for s in tempLock.withLock({ temporaries }) { s.removeScratch() }
     }
 
-    /// 临时文件夹里记下是哪个进程建的（owner.pid）：收拾时只删建它的进程已经不在了的，跑得再久的评测也不会被别的会话删掉
+    /// Records in the temporary folder which process created it (owner.pid): cleanup only deletes folders whose creating process is
+    /// gone, so even a long-running evaluation won't have its folder deleted by another session
     static func claimScratch(_ dir: URL) {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try? "\(getpid())".write(to: dir.appendingPathComponent("owner.pid"), atomically: true, encoding: .utf8)
     }
 
-    /// 建这个临时文件夹的进程号（owner.pid；SayHere-vocab-store-test-<进程号> 从名字里取）
+    /// The pid of the process that created this temporary folder (owner.pid; for SayHere-vocab-store-test-<pid>, taken from the name)
     static func scratchOwner(_ dir: URL) -> Int32? {
         if let s = try? String(contentsOf: dir.appendingPathComponent("owner.pid"), encoding: .utf8), let pid = Int32(s.trimmingCharacters(in: .whitespacesAndNewlines)) {
             return pid
@@ -172,15 +189,17 @@ final class VocabularyStore: @unchecked Sendable {
         return name.hasPrefix("SayHere-vocab-store-test-") ? Int32(name.dropFirst("SayHere-vocab-store-test-".count)) : nil
     }
 
-    /// 自检、调试命令的临时文件夹的名字开头
+    /// Name prefixes of the temporary folders of self-checks and debug commands
     static let scratchPrefixes = ["SayHere-vocab-selftest-", "SayHere-vocab-store-test-", "sayhere-contrib-check-"]
 
-    /// 以前的版本的自检用过的偏好域的名字开头（现在自检的设置只在内存里，不再建偏好域；以前留下的空文件按这个找出来删）
+    /// Name prefixes of preferences domains used by self-checks in older versions (self-check settings now live only in memory and no
+    /// domain is created; empty files left from before are found by these and deleted)
     static let selfTestPrefixes = ["SayHere.vocab-selftest.", "SayHere.learn-test.", "SayHere.contrib-check.", "SayHere.selftest.",
                                    "SayHere.vocab-store-test"]
 
-    /// 以前的自检留下的：半小时以上没动过的自检偏好域文件（以前清空偏好域后，偏好服务会把空文件写回来）；
-    /// 建它的进程已经不在了的临时文件夹（自检被杀掉时来不及删）。没记进程号的老文件夹按半小时没动过算
+    /// Leftovers from earlier self-checks: self-check preferences domain files untouched for over half an hour (after a domain was
+    /// cleared, the preferences service used to write the empty file back); temporary folders whose creating process is gone (a killed
+    /// self-check had no chance to delete them). Old folders without a recorded pid go by half an hour untouched
     static func sweepStaleSelfTests() {
         let fm = FileManager.default
         let cutoff = Date().addingTimeInterval(-1800)
@@ -188,7 +207,7 @@ final class VocabularyStore: @unchecked Sendable {
         let prefs = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences")
         for name in (try? fm.contentsOfDirectory(atPath: prefs.path)) ?? []
             where name.hasSuffix(".plist") && selfTestPrefixes.contains(where: { name.hasPrefix($0) }) && stale(prefs.appendingPathComponent(name)) {
-            try? fm.removeItem(at: prefs.appendingPathComponent(name))   // 没人在用的空域：直接删文件（清空它反而会让偏好服务再写一个空文件）
+            try? fm.removeItem(at: prefs.appendingPathComponent(name))   // an empty domain nobody uses: delete the file directly (clearing it would make the preferences service write another empty file)
         }
         let tmp = fm.temporaryDirectory
         for name in (try? fm.contentsOfDirectory(atPath: tmp.path)) ?? [] where scratchPrefixes.contains(where: { name.hasPrefix($0) }) {
@@ -199,9 +218,10 @@ final class VocabularyStore: @unchecked Sendable {
         }
     }
 
-    // MARK: 读写
+    // MARK: Reading and writing
 
-    /// 读。App 里在主线程上调用时只读内存：还没读到就先给已知的部分（暂存的），后台读到后发 changed 通知再画一次
+    /// Read. Called on the main thread in the app, it only reads memory: until the file has been read it returns what's known (the
+    /// stash), and once the background read finishes, a changed notification triggers a redraw
     func read() -> Lists {
         let (now, mustLoad): (Lists?, Bool) = lock.withLock {
             if let cache { return (cache, false) }
@@ -212,11 +232,13 @@ final class VocabularyStore: @unchecked Sendable {
         return lock.withLock { cache ?? pending ?? Lists() }
     }
 
-    /// 改一下；真的变了才写文件、发通知。返回有没有变。
-    /// 还没读到（还在读、钥匙拿不到）时改的是暂存的那一份，写进明文键先存着，读到以后并进去
+    /// Make a change; writes the file and notifies only if something actually changed. Returns whether it did.
+    /// Before the dictionary has been read (still reading, key unavailable), changes go to the stash, kept in the plain-text keys and
+    /// merged in once it's read
     @discardableResult
     func update(_ change: (inout Lists) -> Void) -> Bool {
-        // 暂存从明文键里已有的开始（升级后第一次启动、钥匙串又读不到时，老版本的词还在明文键里：不能被新加的覆盖掉）
+        // The stash starts from what's already in the plain-text keys (on the first launch after upgrading with the keychain unreadable, the
+        // old version's words are still there and mustn't be overwritten by new ones)
         let plainNow = hasPlain ? readPlain() : nil
         let result: (changed: Bool, loaded: Bool, snapshot: Lists?) = lock.withLock {
             if var lists = cache {
@@ -237,35 +259,37 @@ final class VocabularyStore: @unchecked Sendable {
         if result.loaded {
             scheduleSave()
         } else if let p = result.snapshot {
-            writePlain(p)   // 暂存：退出了也不丢
+            writePlain(p)   // stash: survives quitting
             if !(background && Thread.isMainThread) { load(allowUI: true) } else { loadInBackground(allowUI: false) }
         }
         notifySoon()
         return true
     }
 
-    /// App 启动时调用：之后主线程上不再等文件和钥匙串；先在后台读一次（第一次允许钥匙串弹框，弹框只卡住后台队列）。
-    /// 读不到时每分钟、屏幕解锁、电脑醒来时再试（不弹框）
+    /// Called at app launch: from then on the main thread never waits on the file or keychain; reads once in the background first (the
+    /// first read may show a keychain prompt, which only blocks the background queue).
+    /// If it can't read, retries every minute, on screen unlock and on wake (without prompting)
     func preload() {
         lock.withLock { background = true }
         loadInBackground(allowUI: true)
         DispatchQueue.main.async { self.watchForRetry() }
     }
 
-    /// 词表暂时读不到（钥匙串锁着或没允许）：界面上提示，现在加的词先暂存
+    /// The dictionary can't be read right now (keychain locked or access not allowed): the UI says so, and words added now are stashed
     var isUnavailable: Bool { lock.withLock { keyUnavailable && cache == nil } }
 
-    /// 用户点了“重试”：再读一次，这次允许钥匙串弹框
+    /// The user clicked "Try Again": read again, this time allowing a keychain prompt
     func retry() { loadInBackground(allowUI: true) }
 
-    /// 等排着队的写文件写完（App 退出前调用，最多等 timeout 秒：后台正卡在钥匙串弹框时不能一直等）
+    /// Waits for queued file writes to finish (called before the app quits, at most timeout seconds: the background may be stuck on a
+    /// keychain prompt, so it can't wait forever)
     func flush(timeout: Double = 2) {
         let done = DispatchSemaphore(value: 0)
         io.async { done.signal() }
         _ = done.wait(timeout: .now() + timeout)
     }
 
-    /// 只给自测用：丢掉内存里的，下次读重新从文件 / 钥匙串读（相当于重新启动）
+    /// Self-tests only: drop the in-memory copy so the next read goes back to the file / keychain (like a relaunch)
     func dropCacheForTesting() {
         lock.withLock {
             cache = nil
@@ -276,13 +300,13 @@ final class VocabularyStore: @unchecked Sendable {
         }
     }
 
-    // MARK: 读文件
+    // MARK: Reading the file
 
     private func loadInBackground(allowUI: Bool) {
         io.async { self.load(allowUI: allowUI) }
     }
 
-    /// 读文件、拿钥匙（不在锁里做），读到了再在锁里换上。同一时间只有一个在读
+    /// Reads the file and gets the key (outside the lock), then swaps the result in under the lock. Only one read at a time
     private func load(allowUI: Bool) {
         let go: Bool = lock.withLock {
             guard cache == nil, !loading else { return false }
@@ -291,7 +315,7 @@ final class VocabularyStore: @unchecked Sendable {
         }
         guard go else { return }
         var lists = Lists()
-        var cleaned = false   // 拿掉了上次留下的“没定下来”的词：要写回文件
+        var cleaned = false   // removed "not final" words left by the last run: the file must be written back
         var gotKey: SymmetricKey?
         var ok = true
         if FileManager.default.fileExists(atPath: file.path) {
@@ -299,15 +323,17 @@ final class VocabularyStore: @unchecked Sendable {
             case .found(let k):
                 gotKey = k
                 if let data = try? Data(contentsOf: file), let l = Self.open(data, key: k) {
-                    // 读文件只在启动后第一次（或者之前读不到、现在读到了）：文件里还标着“没定下来”的是上次运行留下的
+                    // The file is only read on the first read after launch (or when it couldn't be read before and now can): anything still marked
+                    // "not final" in it was left by the last run
                     lists = l.droppingLeftoverTentative()
                     cleaned = lists != l
                 } else {
-                    // 文件坏了，或者和钥匙对不上：带时间戳改名留着（不删），从空的开始
+                    // The file is corrupt, or doesn't match the key: rename it with a timestamp and keep it (no deleting), and start empty
                     setAside("can't decrypt")
                 }
             case .missing, .badLength:
-                // 钥匙串里没有这一项（被删了），或者不是我们写的长度：文件解不开，同样改名留着
+                // The keychain item is missing (deleted), or isn't the length we write: the file can't be decrypted, so it's likewise renamed and
+                // kept
                 setAside("no key")
             case .unavailable:
                 ok = false
@@ -317,7 +343,8 @@ final class VocabularyStore: @unchecked Sendable {
         let changed: Bool = lock.withLock {
             loading = false
             guard ok else {
-                // 读不到：界面上先显示知道的部分（明文键里的：老版本留下的、之前暂存的，再加上这次运行里暂存的）
+                // Can't read: the UI shows what's known for now (from the plain-text keys: left by old versions or stashed before, plus what was
+                // stashed during this run)
                 keyUnavailable = true
                 if let plain { pending = Self.merge(pending ?? Lists(), plain: plain) }
                 return false
@@ -325,7 +352,8 @@ final class VocabularyStore: @unchecked Sendable {
             keyUnavailable = false
             if let gotKey { key = gotKey }
             var merged = lists
-            // 还没读到时加的（内存里的暂存）和明文的键（暂存的、老版本留下的）都并进来；明文的键等写好、核对过再删
+            // Merge in what was added before the read (the in-memory stash) and the plain-text keys (stashed, or left by old versions); the
+            // plain-text keys are deleted only after the write is verified
             if let p = pending { merged = Self.merge(merged, plain: p) }
             if let plain { merged = Self.merge(merged, plain: plain); plainFolded = true }
             pending = nil
@@ -334,7 +362,7 @@ final class VocabularyStore: @unchecked Sendable {
         }
         if !ok {
             DispatchQueue.main.async { self.startRetryTimer() }
-            notifySoon()   // 界面上显示“暂时读不到”
+            notifySoon()   // the UI shows "can't be read right now"
             return
         }
         DispatchQueue.main.async { self.stopRetryTimer() }
@@ -342,9 +370,9 @@ final class VocabularyStore: @unchecked Sendable {
         notifySoon()
     }
 
-    // MARK: 写文件
+    // MARK: Writing the file
 
-    /// App 里：放到 io 队列（连着改几次只写最后一版）。命令行：马上同步写
+    /// In the app: queued on io (several changes in a row write only the last version). Command line: written synchronously right away
     private func scheduleSave() {
         let bg: Bool = lock.withLock {
             if background { if savePending { return true } ; savePending = true }
@@ -369,7 +397,7 @@ final class VocabularyStore: @unchecked Sendable {
         }
         lock.withLock { key = k }
         guard write(lists, key: k) else { return }
-        // 明文的键：写好之后用钥匙重新读一遍、解密核对和刚写的一致，才删
+        // Plain-text keys: deleted only after the file is reread with the key, decrypted, and verified to match what was just written
         let fold = lock.withLock { plainFolded }
         if fold, let data = try? Data(contentsOf: file), Self.open(data, key: k) == lists {
             deletePlain()
@@ -399,7 +427,8 @@ final class VocabularyStore: @unchecked Sendable {
         return try? JSONDecoder().decode(Lists.self, from: plain)
     }
 
-    /// 解不开的文件改名留着：带时间戳，每次一份，从不自动删（以后找回钥匙还能解）
+    /// A file that can't be decrypted is renamed and kept: timestamped, one copy each time, never deleted automatically (it can still be
+    /// decrypted if the key turns up later)
     private func setAside(_ why: String) {
         let f = DateFormatter()
         f.dateFormat = "yyyyMMdd-HHmmss"
@@ -414,7 +443,7 @@ final class VocabularyStore: @unchecked Sendable {
         Diag.log("SayHere vocabulary: \(why), moved \(file.lastPathComponent) aside to \(aside.lastPathComponent)")
     }
 
-    // MARK: 读不到时再试
+    // MARK: Retrying when unreadable
 
     private func watchForRetry() {
         guard observers.isEmpty else { return }
@@ -442,7 +471,7 @@ final class VocabularyStore: @unchecked Sendable {
         retryTimer = nil
     }
 
-    // MARK: 明文的键（迁移、暂存）
+    // MARK: Plain-text keys (migration, stash)
 
     private var hasPlain: Bool { Self.allPlainKeys.contains { defaults.object(forKey: $0) != nil } }
 
@@ -453,7 +482,8 @@ final class VocabularyStore: @unchecked Sendable {
               seenOnce: defaults.stringArray(forKey: Self.plainKeys.seenOnce) ?? [])
     }
 
-    /// 暂存（还没读到时的词表）：整份写进明文键（暂存本来就是从明文键里已有的开始的，老版本留下的词也在里面）
+    /// The stash (the dictionary before it could be read): written whole into the plain-text keys (the stash starts from what's already
+    /// in them, so old versions' words are included)
     private func writePlain(_ p: Lists) {
         defaults.set(p.terms, forKey: Self.plainKeys.terms)
         defaults.set(p.auto, forKey: Self.plainKeys.auto)
@@ -465,8 +495,9 @@ final class VocabularyStore: @unchecked Sendable {
         Self.allPlainKeys.forEach { defaults.removeObject(forKey: $0) }
     }
 
-    /// 明文的并进加密的：第一次迁移时加密的是空的，原样搬过来；
-    /// 以后又冒出明文的键（装回了旧版又加了词、调试代码写回来的）：已有的词不动，明文里多出来的接在后面
+    /// Merges plain text into the encrypted lists: on the first migration the encrypted side is empty, so it's moved over as is;
+    /// plain-text keys that show up later (an old version reinstalled and words added, or debug code writing them back): existing words
+    /// untouched, extra ones from the plain text appended
     static func merge(_ base: Lists, plain: Lists) -> Lists {
         if base.isEmpty { return plain }
         var out = base
@@ -488,18 +519,19 @@ final class VocabularyStore: @unchecked Sendable {
         return out
     }
 
-    // MARK: 钥匙
+    // MARK: Key
 
     private enum KeyState {
         case found(SymmetricKey)
         case missing
-        /// 钥匙串里有这一项，但不是 32 字节（不是我们写的钥匙）
+        /// The keychain has the item, but it isn't 32 bytes (not a key we wrote)
         case badLength
-        /// 有但拿不到（用户拒绝、钥匙串锁着或出错）：不能新建，否则旧文件就再也解不开了
+        /// It exists but can't be had (the user declined, the keychain is locked or failed): don't create a new one, or the old file could
+        /// never be decrypted again
         case unavailable
     }
 
-    /// allowUI = false：要弹框（解锁钥匙串、授权）时直接失败，不弹（自动重试用）
+    /// allowUI = false: fail instead of prompting (keychain unlock, authorization); for automatic retries
     private func fetchKey(allowUI: Bool) -> KeyState {
         switch keySource {
         case .keychain(let service):
@@ -524,7 +556,7 @@ final class VocabularyStore: @unchecked Sendable {
         }
     }
 
-    /// 写文件时用（在 io 队列或命令行里）：有就用，没有就新建一把
+    /// Used when writing the file (on the io queue or the command line): use the existing key, or create one
     private func obtainKey() -> SymmetricKey? {
         switch fetchKey(allowUI: true) {
         case .found(let k): return k
@@ -537,11 +569,12 @@ final class VocabularyStore: @unchecked Sendable {
         case .keychain(let service):
             var q = Self.keychainQuery(service)
             q[kSecValueData as String] = data
-            // 不用 ThisDeviceOnly：换新 Mac（迁移助理搬登录钥匙串）时词表跟着走
+            // Not ThisDeviceOnly: the dictionary moves along to a new Mac (Migration Assistant moves the login keychain)
             q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
             var status = SecItemAdd(q as CFDictionary, nil)
             if status == errSecDuplicateItem {
-                // 已经有一项：别的线程刚建好的就用它；长度不对的（解不开任何东西）才换掉它的内容
+                // An item already exists: if another thread just created it, use it; replace its contents only if the length is wrong (it can't
+                // decrypt anything)
                 switch fetchKey(allowUI: true) {
                 case .found(let existing): return existing
                 case .badLength:
@@ -572,7 +605,7 @@ final class VocabularyStore: @unchecked Sendable {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: "key"]
     }
 
-    /// 只给自测用：删掉钥匙（钥匙串项或钥匙文件）
+    /// Self-tests only: delete the key (keychain item or key file)
     func deleteKeyForTesting() {
         lock.withLock {
             switch keySource {
@@ -584,7 +617,7 @@ final class VocabularyStore: @unchecked Sendable {
         }
     }
 
-    // MARK: 通知
+    // MARK: Notifications
 
     private func notifySoon() {
         let schedule: Bool = lock.withLock {
@@ -600,16 +633,20 @@ final class VocabularyStore: @unchecked Sendable {
     }
 }
 
-// MARK: - 自测
+// MARK: - Self-tests
 
-/// 命令行自测（不碰这个 App 自己的词表：用临时文件夹、只在内存里的设置（MemoryDefaults），测完删掉）：
-///   SayHere --vocab-store-test [keychain] [留下文件的文件夹]
-/// 测：从明文 UserDefaults 迁移（迁完明文的键删掉、开关类的键不动）、“重启”后读回来、文件里看不到明文、
-/// 明文的键又冒出来时并进来、钥匙没了时旧文件改名留着、Vocabulary 的 addManual / addLearned / removeLearned / edited 等照旧。
-/// 带 keychain：钥匙放钥匙串（服务名 SayHere.vocab-store-test，测完删掉），否则放文件。
-/// 要接到 main.swift 里：在 `VocabImportDebug.run(args)` 旁边加一行 `VocabularyStoreDebug.run(args)`
-/// 只在内存里的 UserDefaults：自检、调试命令用（换掉学词开关、词表的明文迁移、“帮助改进”的设置）。
-/// 不建偏好域、不写 ~/Library/Preferences：以前用一次性的偏好域，清空之后偏好服务过几秒又写回一个空文件，删不干净
+/// Command-line self-test (doesn't touch the app's own dictionary: uses a temporary folder and in-memory settings (MemoryDefaults),
+/// deleted afterwards):
+///   SayHere --vocab-store-test [keychain] [folder to keep the files in]
+/// Tests: migration from plain-text UserDefaults (plain-text keys deleted afterwards, switch keys untouched), reading back after a
+/// "relaunch", no plain text visible in the file, plain-text keys that reappear get merged in, the old file renamed and kept when
+/// the key is gone, and Vocabulary's addManual / addLearned / removeLearned / edited etc. working as before.
+/// With keychain: the key goes in the keychain (service SayHere.vocab-store-test, deleted afterwards), otherwise in a file.
+/// To hook it into main.swift: add a line `VocabularyStoreDebug.run(args)` next to `VocabImportDebug.run(args)`
+/// In-memory UserDefaults for self-checks and debug commands (swapping in the learning switch, the dictionary's plain-text
+/// migration, "Help improve Say Here" settings).
+/// Creates no preferences domain and writes nothing to ~/Library/Preferences: one-off domains were used before, and after one was
+/// cleared the preferences service wrote an empty file back a few seconds later, so they never got fully cleaned up
 final class MemoryDefaults: UserDefaults, @unchecked Sendable {
     private var values: [String: Any] = [:]
     private let lock = NSLock()
@@ -645,7 +682,7 @@ enum VocabularyStoreDebug {
         let keep = args.dropFirst(2).first { $0 != "keychain" }.map { URL(fileURLWithPath: $0, isDirectory: true) }
         let dir = keep ?? FileManager.default.temporaryDirectory.appendingPathComponent("SayHere-vocab-store-test-\(getpid())")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let d: UserDefaults = MemoryDefaults()   // 明文迁移那几条要的“旧设置”：只在内存里，不写偏好文件，两个会话同时跑也不互相碰
+        let d: UserDefaults = MemoryDefaults()   // the "old settings" the migration checks need: in memory only, no preferences file, so two sessions running at once don't collide
         let service = "SayHere.vocab-store-test"
         func source(_ name: String) -> VocabularyStore.KeySource {
             useKeychain ? .keychain(service: service + "." + name) : .file(dir.appendingPathComponent(name + ".key"))
@@ -659,7 +696,7 @@ enum VocabularyStoreDebug {
             print(ok ? "✓" : "✗", name, ok ? "" : detail())
         }
 
-        // 1. 迁移：明文的四个键 → 加密文件，明文的键删掉，开关不动
+        // 1. Migration: the four plain-text keys → the encrypted file, plain-text keys deleted, switches untouched
         let words = ["Zorblax", "Kubernetes", "智谱清言", "Wispr"]
         d.set(words, forKey: plainKeysForTest.terms)
         d.set(["Wispr"], forKey: plainKeysForTest.auto)
@@ -680,10 +717,10 @@ enum VocabularyStoreDebug {
         let perms = (try? FileManager.default.attributesOfItem(atPath: s1.file.path))?[.posixPermissions] as? Int
         check(perms == 0o600, "文件：权限 600", "\(String(perms ?? 0, radix: 8))")
 
-        // 2. “重启”：新的实例从文件读
+        // 2. "Relaunch": a new instance reads from the file
         check(store("main").read() == want, "重启后读回来一样")
 
-        // 3. 明文的键又冒出来（旧版 / 调试代码写的）：并进来，已有的不动，然后删掉
+        // 3. Plain-text keys reappear (written by an old version / debug code): merged in, existing ones untouched, then deleted
         d.set(["Newword", "kubernetes"], forKey: plainKeysForTest.terms)
         d.set(["Newword"], forKey: plainKeysForTest.auto)
         d.set(["cloudx", "zzrej"], forKey: plainKeysForTest.rejected)
@@ -693,11 +730,11 @@ enum VocabularyStoreDebug {
               && merged.seenOnce == ["quuxly"], "又冒出明文：并进来（重复的不加）", "\(merged)")
         check(VocabularyStore.allPlainKeys.allSatisfy { d.object(forKey: $0) == nil }, "又冒出明文：并完删掉")
 
-        // 4. 改了马上写回文件
+        // 4. Changes are written back to the file right away
         s3.update { $0.terms.append("Zeta") }
         check(store("main").read().terms.last == "Zeta", "改完写回：新实例读得到")
 
-        // 5. 钥匙没了：旧文件改名留着，从空的开始，之后能正常写
+        // 5. Key gone: the old file is renamed and kept, start empty, and writing works afterwards
         s3.deleteKeyForTesting()
         let s5 = store("main")
         check(s5.read().isEmpty, "钥匙没了：从空的开始")
@@ -712,7 +749,8 @@ enum VocabularyStoreDebug {
         check(asides().count == 2, "又一次钥匙没了：再留一份，前一份不删", "\(asides())")
         store("main").update { $0.terms = ["Base"] }
 
-        // 5b. 钥匙拿不到（钥匙串锁着、点了拒绝）：不当成空的、不改名；这时加的词暂存在明文键里，读到后并进去，核对写好后删明文
+        // 5b. Key unavailable (keychain locked, Deny clicked): not treated as empty, not renamed; words added meanwhile are stashed in the
+        // plain-text keys, merged in once readable, and the plain text is deleted after the write is verified
         let locked = VocabularyStore(file: dir.appendingPathComponent("main.enc"), key: .unavailableForTesting, defaults: d)
         check(locked.read().isEmpty && locked.isUnavailable, "钥匙拿不到：标成读不到")
         check(FileManager.default.fileExists(atPath: locked.file.path) && asides().count == 2, "钥匙拿不到：文件原样不动")
@@ -723,7 +761,8 @@ enum VocabularyStoreDebug {
         check(VocabularyStore.allPlainKeys.allSatisfy { d.object(forKey: $0) == nil }, "钥匙拿到了：写好核对后删掉暂存的明文")
         check(store("main").read().terms == ["Base", "Later"], "钥匙拿到了：重启后读回来")
 
-        // 5c. App 里的样子（preload 之后）：主线程上读、改都不碰文件和钥匙串，读写在后台做完
+        // 5c. As in the app (after preload): reads and changes on the main thread touch neither the file nor the keychain; the I/O finishes
+        // in the background
         let bgFile = dir.appendingPathComponent("bg.enc")
         let seed = store("bg")
         seed.update { $0.terms = ["Seed"] }
@@ -739,7 +778,7 @@ enum VocabularyStoreDebug {
         while store("bg").read().terms != ["Seed", "Fast"], waited < 3 { Thread.sleep(forTimeInterval: 0.05); waited += 0.05 }
         check(store("bg").read().terms == ["Seed", "Fast"], "后台：随后写进文件", "\(bgFile.lastPathComponent)")
 
-        // 6. Vocabulary 的规则照旧（换成临时的词表）
+        // 6. Vocabulary's rules work as before (with a temporary dictionary swapped in)
         let api = store("api")
         let original = Vocabulary.store
         Vocabulary.useStoreForTesting(api)
@@ -760,7 +799,7 @@ enum VocabularyStoreDebug {
         check(Vocabulary.addLearned(["Delta"]) == ["Delta"] && !Vocabulary.seenBefore("Delta"), "addLearned：加进去之后“见过一次”的记录消掉")
         Vocabulary.terms.removeAll { $0 == "Delta" }
         Vocabulary.edited()
-        // 词表满了：后加的学到的词不挤掉 protecting 里的（同一次跟踪里先加的）
+        // Dictionary full: later learned words don't push out those in protecting (added earlier in the same tracking)
         let keepLists = Vocabulary.snapshotForTesting()
         Vocabulary.replaceForTesting(.init())
         Vocabulary.terms = (1...299).map { "M\($0)" }
@@ -773,7 +812,8 @@ enum VocabularyStoreDebug {
         let third = Vocabulary.addLearnedTracked(["Zeta"])
         check(third.added.first?.evicted == "Epsilon", "不保护时照旧挤掉最旧的学到的词")
         Vocabulary.replaceForTesting(keepLists)
-        // 还没定下来的学到的词：标记存在文件里；App 崩了 / 被强制退出后，下次读文件时拿掉（手动加过的不动）
+        // Learned words not yet final: the mark is stored in the file; after a crash / force quit they're removed on the next file read
+        // (manually added ones untouched)
         let crash = store("crash")
         crash.update { $0 = VocabularyStore.Lists(terms: ["Hand", "Wisp", "Kept"], auto: ["Wisp", "Kept"], tentative: ["Wisp", "Hand"]) }
         crash.flush()
@@ -791,7 +831,7 @@ enum VocabularyStoreDebug {
         check(Vocabulary.terms == ["Alpha", "Beta", "Gamma"], "Vocabulary：重启后读回来")
         Vocabulary.useStoreForTesting(original)
 
-        // 收尾：钥匙串项、偏好域、临时文件夹
+        // Cleanup: keychain item, preferences domain, temporary folder
         if useKeychain { [store("main"), store("api")].forEach { $0.deleteKeyForTesting() } }
 
         if keep == nil { try? FileManager.default.removeItem(at: dir) } else { print("文件留在", dir.path) }

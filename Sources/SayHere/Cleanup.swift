@@ -1,23 +1,23 @@
 import Foundation
 
-/// 整理（TranscriptPolisher）帮你改了什么：拿整理前的原文和整理后的文字按词比一遍，
-/// 数出删掉了几个口头禅（嗯、啊、那个、um、uh……）、另外改了几处（改错字、去重复、改说法）。
-/// - 只比词：标点、大小写、空格、换行的变化不算；
-/// - 中日文按字比，其他语言按词比；
-/// - 连在一起的一段改动算一处；一段改动如果只是删掉口头禅，就只算口头禅，不算“改了一处”。
-/// 数据页（Insights.swift）用；每段录制的结果记在 usage.json（UsageEntry.fillers / fixes）。
+/// What cleanup (TranscriptPolisher) changed for you: compare the original text before cleanup with the text after, word by word,
+/// and count how many filler words were removed (嗯, 啊, 那个, um, uh…) and how many other edits were made (typo fixes, repetition removed, rephrasing).
+/// - Words only: changes to punctuation, case, spaces and line breaks don't count;
+/// - Chinese and Japanese are compared by character, other languages by word;
+/// - A contiguous run of changes counts as one edit; a run that only removes filler words counts as fillers only, not as "one edit".
+/// Used by the stats page (Insights.swift); each recording's result is stored in usage.json (UsageEntry.fillers / fixes).
 enum Cleanup {
     struct Count: Equatable {
         var fillers = 0
         var fixes = 0
     }
 
-    /// 整理前 raw、整理后 polished；两边都没字时返回 nil（没说话的录制不算）
+    /// raw before cleanup, polished after; returns nil when neither side has any words (recordings with no speech don't count)
     static func count(raw: String, polished: String) -> Count? {
         let a = tokens(raw), b = tokens(polished)
         guard !a.isEmpty || !b.isEmpty else { return nil }
         guard a != b else { return Count() }
-        // 特别长的录制、或者前后差得太多的不比了：比较的内存和时间随改动数的平方增长
+        // Skip very long recordings and ones that differ too much: the comparison's memory and time grow with the square of the number of changes
         guard a.count + b.count < 8_000, abs(a.count - b.count) < max(200, (a.count + b.count) / 2) else { return nil }
         var removed = Set<Int>(), inserted = Set<Int>()
         for c in b.difference(from: a) {
@@ -49,7 +49,7 @@ enum Cleanup {
         return out
     }
 
-    /// 切词：中日文一个字一个词，其他按字母数字连续的一段；全部小写
+    /// Tokenize: Chinese and Japanese one character per token, otherwise runs of letters and digits; all lowercased
     static func tokens(_ s: String) -> [String] {
         var out: [String] = [], word = ""
         func end() { if !word.isEmpty { out.append(word); word = "" } }
@@ -67,15 +67,17 @@ enum Cleanup {
         return out
     }
 
-    /// 删掉的一段里有几个口头禅（长的先匹配），剩下几个不是口头禅的词
-    /// 一句话里除了口头禅还有几个词（中日文按字）：“嗯，那个”是 0，“好的”是 2。TranscriptPolisher.accept 用：
-    /// 写了“我的要求”时，整句被整理成空的只在它本来就（几乎）只是口头禅时才算数
+    /// How many filler words are in a removed run (longest match first), and how many remaining words aren't fillers
+    /// How many words a sentence has besides filler words (by character for Chinese and Japanese): "嗯，那个" (um, like) is 0,
+    /// "好的" (okay) is 2. Used by TranscriptPolisher.accept:
+    /// with "Your own rule" filled in, cleaning a whole sentence down to nothing only counts if it was (almost) nothing but fillers
     static func nonFillerWords(_ s: String) -> Int { contentTokens(s).count }
 
-    /// raw 是 next 开头的重说（“I think we should,” → “I think we should go with B.”、“我觉得我们应该，” → “我觉得我们应该先上线”）：
-    /// raw 没说完（结尾是逗号、省略号或者没有标点；“。？！.?!”结尾的是说完了的一句，后面跟着引号、括号也一样，不算，见 SessionWriter.endsSentence），
-    /// 而且去掉口头禅后的词就是 next 开头那几个词。“我不同意这个方案。” → “我不同意这个方案的第二点。”、
-    /// “我不同意这个方案” → “他说我不同意这个方案” 都不算
+    /// raw is a restart of the beginning of next ("I think we should," → "I think we should go with B.", "我觉得我们应该，" → "我觉得我们应该先上线"):
+    /// raw is unfinished (ends with a comma, an ellipsis or no punctuation; one ending in "。？！.?!" is a finished sentence,
+    /// also when followed by quotes or brackets, and doesn't count, see SessionWriter.endsSentence),
+    /// and its words minus fillers are exactly the first few words of next. "我不同意这个方案。" → "我不同意这个方案的第二点。" and
+    /// "我不同意这个方案" → "他说我不同意这个方案" don't count
     static func isRestart(_ raw: String, before next: String) -> Bool {
         if SessionWriter.endsSentence(raw.trimmingCharacters(in: .whitespacesAndNewlines)) { return false }
         let a = contentTokens(raw), b = contentTokens(next)
@@ -83,7 +85,7 @@ enum Cleanup {
         return Array(b.prefix(a.count)) == a
     }
 
-    /// 去掉口头禅以后剩下的词
+    /// Words left after removing filler words
     private static func contentTokens(_ s: String) -> [String] {
         let t = tokens(s)
         var out: [String] = [], k = 0
@@ -106,19 +108,19 @@ enum Cleanup {
         return (fillers, rest)
     }
 
-    /// 常见的口头禅（按词切好，长的在前）。只在“整理时被删掉、没换成别的词”时才算
+    /// Common filler words (pre-tokenized, longest first). Only counted when "removed by cleanup and not replaced by another word"
     private static let phrases: [[String]] = {
         let cjk = ["嗯", "啊", "呃", "额", "哦", "噢", "唔", "诶", "欸", "哎", "嘛", "那个", "這個", "这个", "那個", "就是", "然后", "然後",
                    "其实", "其實", "反正", "就是说", "就是說", "对吧", "對吧",
                    "えー", "えーと", "ええと", "えっと", "あのー", "あの", "まあ", "なんか", "うーん", "えと"]
         let words = ["um", "umm", "uh", "uhh", "uhm", "erm", "er", "ah", "eh", "hmm", "hm", "mm", "mhm",
                      "you know", "i mean", "like", "so", "well", "basically", "actually", "literally", "kind of", "sort of", "okay", "ok",
-                     "euh", "ben", "bah", "du coup", "en fait", "genre",            // 法语
-                     "äh", "ähm", "öh", "öhm", "halt", "quasi", "sozusagen",        // 德语
-                     "este", "pues", "o sea", "bueno",                              // 西班牙语
-                     "tipo", "né", "então", "hum", "ehm", "cioè", "allora", "insomma",   // 葡萄牙语、意大利语
-                     "э", "эм", "ну", "типа", "как бы", "вот",                       // 俄语
-                     "음", "어", "아", "그", "저기", "뭐", "막"]                         // 韩语
+                     "euh", "ben", "bah", "du coup", "en fait", "genre",            // French
+                     "äh", "ähm", "öh", "öhm", "halt", "quasi", "sozusagen",        // German
+                     "este", "pues", "o sea", "bueno",                              // Spanish
+                     "tipo", "né", "então", "hum", "ehm", "cioè", "allora", "insomma",   // Portuguese, Italian
+                     "э", "эм", "ну", "типа", "как бы", "вот",                       // Russian
+                     "음", "어", "아", "그", "저기", "뭐", "막"]                         // Korean
         let split = cjk.map { $0.map { String($0) } } + words.map { $0.split(separator: " ").map(String.init) }
         return split.sorted { $0.count > $1.count }
     }()

@@ -1,24 +1,27 @@
 import AppKit
 import SwiftUI
 
-/// 结果卡片里可以改的内容：session.md 拆成一块一块——说的话、操作（大多带截图），可以改字、删掉、拖动换顺序。
-/// 每次改动（停 0.4 秒后）写回 session.md（第一次改之前把原样存成 session.orig.md），并重新放进剪贴板：
-/// 之后粘到 Agent、Lark、Slack、微信……拿到的都是改过的版本（各家的格式都从 session.md 重新生成）。
+/// The editable content of the result card: session.md split into blocks (speech, and actions, mostly with screenshots), which can be edited,
+/// deleted and dragged to reorder.
+/// Each change (after a 0.4 s pause) is written back to session.md (the original is saved as session.orig.md before the first edit) and put on the
+/// clipboard again:
+/// whatever it's pasted into afterwards (an agent, Lark, Slack, WeChat…) gets the edited version (each one's format is regenerated from session.md).
 @MainActor
 final class ResultDraft: ObservableObject {
     enum Kind { case speech, action }
     struct Unit: Identifiable, Equatable {
         var id = UUID()
         var kind: Kind
-        /// 说的话：卡片上显示和编辑的文字；操作：session.md 里的原行（“> 点击 (00:01, App, 截图 `/…/1.jpg`)”，旧的没有“截图”），原样写回
+        /// Speech: the text shown and edited on the card; actions: the original line from session.md ("> Click (00:01, App, screenshot `/…/1.jpg`)",
+        /// older ones have no "screenshot"), written back as is
         var text: String
         var image: URL? = nil
-        /// 操作在卡片上的说明（“点击（Safari）”），没有截图的操作显示成一个小标签
+        /// The action's caption on the card ("Click (Safari)"); actions without a screenshot show as a small tag
         var caption = ""
     }
 
     @Published var units: [Unit] { didSet { if units != oldValue { changed() } } }
-    /// 用户动过卡片（点了、拖了、改了）：不再自动收起
+    /// The user touched the card (clicked, dragged, edited): no longer auto-dismissed
     @Published var touched = false
     var edited: Bool { units != original }
     let dir: URL
@@ -31,7 +34,7 @@ final class ResultDraft: ObservableObject {
         self.dir = dir
         var units: [Unit] = [], footer: [String] = []
         for para in text.components(separatedBy: "\n\n").map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }) where !para.isEmpty {
-            // 最后一行给 Agent 的说明：不显示，原样留在末尾
+            // The last line with the note for the agent: not shown, kept as is at the end
             if para.contains(Storage.guideReference) || para.contains(Storage.agentGuideURL.path) { footer.append(para); continue }
             var speech: [String] = []
             func flush() {
@@ -55,10 +58,10 @@ final class ResultDraft: ObservableObject {
         self.footer = footer
     }
 
-    /// 改过的 session.md 全文。截图全删光了的话，末尾那行补上录屏的路径（和没有截图时生成的一样）
+    /// The full edited session.md. If every screenshot was deleted, the last line gets the screen recording path (same as generated when there are no screenshots)
     func sessionText() -> String {
         var tail = footer
-        // 不带录屏路径的那句（旧版写的网址后面没有空格，也认）
+        // The line without the recording path (also recognized from older versions with no space after the URL)
         if !units.contains(where: { $0.image != nil }),
            let i = tail.firstIndex(where: { $0.contains(Storage.guideReference) && !$0.contains(".mp4") }) {
             tail[i] = Storage.footer(video: "`" + Storage.videoURL(in: dir).path + "`")
@@ -72,7 +75,7 @@ final class ResultDraft: ObservableObject {
 
     func revert() { units = original }
 
-    /// 改过字的那几段话（原来的, 改成的）：用来学用户改对的词（CorrectionLearner）
+    /// The paragraphs whose text was edited (original, edited): used to learn the words the user corrected (CorrectionLearner)
     func speechEdits() -> [(original: String, edited: String)] {
         original.compactMap { o in
             guard o.kind == .speech, let u = units.first(where: { $0.id == o.id }), u.text != o.text else { return nil }
@@ -80,7 +83,8 @@ final class ResultDraft: ObservableObject {
         }
     }
 
-    /// 删掉的操作：session.orig.md 里有、session.md 里没有——“帮助改进”上传的时间线里那几条带 removed（Contribute.removedActions）
+    /// Deleted actions: in session.orig.md but not in session.md; those entries carry removed in the timeline uploaded by "Help improve"
+    /// (Contribute.removedActions)
     func remove(_ id: UUID) {
         touched = true
         units.removeAll { $0.id == id }
@@ -101,7 +105,7 @@ final class ResultDraft: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
     }
 
-    /// 卡片关掉时：还没保存的改动马上保存
+    /// When the card closes: save unsaved changes right away
     func flush() {
         guard let work = saveWork else { return }
         work.cancel()
@@ -115,21 +119,21 @@ final class ResultDraft: ObservableObject {
         let md = dir.appendingPathComponent("session.md"), backup = dir.appendingPathComponent("session.orig.md")
         if !FileManager.default.fileExists(atPath: backup.path) { try? FileManager.default.copyItem(at: md, to: backup) }
         try? text.write(to: md, atomically: true, encoding: .utf8)
-        // 按顺序复制：前一次（生成 Lark 格式、录屏封面）慢的话，不能让它晚于后一次写进剪贴板
+        // Copy in order: if the previous one is slow (generating the Lark format, the recording cover), it mustn't hit the clipboard after the next one
         let dir = dir, prev = copyTask
         copyTask = Task { await prev?.value; await Clipboard.copy(session: text, dir: dir) }
     }
 }
 
-/// 可以编辑的结果卡片：点文字修改（回车或点别处结束），拖动任意一块换位置，悬停出现删除按钮
+/// The editable result card: click text to edit (Return or clicking elsewhere ends it), drag any block to move it, hover to show the delete button
 struct ResultEditor: View {
     @ObservedObject var draft: ResultDraft
-    /// false：画预览图用（ImageRenderer 画不了滚动视图和输入框）
+    /// false: for rendering preview images (ImageRenderer can't draw scroll views and text fields)
     var interactive = true
     var onClose: () -> Void
-    /// 整张卡片（含阴影留白）的大小变了：窗口跟着变
+    /// The size of the whole card (including the shadow margin) changed: the window follows
     var onSize: (CGSize) -> Void = { _ in }
-    /// 内容区最高多少（超出滚动）：设置向导“试一次”的成功页里放得下就行
+    /// Max height of the content area (scrolls beyond it): just enough to fit the setup assistant's "Try it once" success page
     var maxBodyHeight: CGFloat = ResultEditor.maxBody
     @State private var contentHeight: CGFloat = 0
     @State private var dragging: UUID?
@@ -137,7 +141,7 @@ struct ResultEditor: View {
     @State private var hovered: UUID?
     @FocusState private var focused: UUID?
     @State private var shown = false
-    @State private var canRetranscribe = false   // 录屏、原始事件都还在（卡片出来时查一次）
+    @State private var canRetranscribe = false   // the screen recording and raw events are still there (checked once when the card appears)
     @State private var retranscribing = false
     @State private var retranscribeError: String?
     static let width: CGFloat = 420
@@ -156,18 +160,19 @@ struct ResultEditor: View {
             } else {
                 content
             }
-            FreePlanLine()   // 免费版：“本机转写 · 升级获得更快更准的云端转写”（DowngradeNotice.swift）；别的时候什么都不画
+            FreePlanLine()   // Free plan: "Transcribed on this Mac · upgrade for faster, more accurate cloud transcription" (DowngradeNotice.swift); draws nothing otherwise
         }
         .frame(width: Self.width)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
         .shadow(color: .black.opacity(0.22), radius: 18, y: 6)
-        .padding(20)   // 给阴影留地方
+        .padding(20)   // room for the shadow
         .scaleEffect(shown || !interactive ? 1 : 0.92, anchor: .bottom)
         .opacity(shown || !interactive ? 1 : 0)
         .onAppear {
             withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) { shown = true }
-            // 以前改过字的（session.orig.md 在）也不显示：会把改过的换掉（主窗口的录制详情里可以，会先问）
+            // Also hidden if the text was edited before (session.orig.md exists): it would replace the edits (the recording details in the main window allow it,
+            // asking first)
             if interactive { canRetranscribe = Retranscribe.canRun(draft.dir) && !Retranscribe.edited(draft.dir) }
         }
         .onGeometryChange(for: CGSize.self, of: { $0.size }, action: onSize)
@@ -194,7 +199,8 @@ struct ResultEditor: View {
                     .padding(.horizontal, 8).frame(height: 20)
                     .background(Capsule().fill(Color.primary.opacity(0.07)))
             } else if canRetranscribe {
-                // 用录屏重新转写、整理，换掉说的话，截图照旧（Retranscribe）。改过字时不显示（会把改的覆盖掉）
+                // Re-transcribe and clean up from the screen recording, replacing the speech, screenshots unchanged (Retranscribe). Hidden when the text was edited
+                // (it would overwrite the edits)
                 Button(retranscribing ? L.t("retx.running") : L.t("retx.button")) { retranscribe() }
                     .buttonStyle(.plain)
                     .font(.system(size: 11, weight: .medium))
@@ -214,10 +220,11 @@ struct ResultEditor: View {
         .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 10)
     }
 
-    /// 重新转写：新的结果放进剪贴板（卡片里的内容就是剪贴板里的），卡片还开着就换成新的内容
+    /// Re-transcribe: the new result goes on the clipboard (the card's content is what's on the clipboard);
+    /// if the card is still open it switches to the new content
     private func retranscribe() {
         endEditing()
-        draft.touched = true   // 别在转写的时候自动收起
+        draft.touched = true   // don't auto-dismiss while transcribing
         retranscribing = true
         retranscribeError = nil
         let dir = draft.dir
@@ -234,7 +241,7 @@ struct ResultEditor: View {
         }
     }
 
-    /// 连在一起的截图两张一行；说的话、没有截图的操作各占一行
+    /// Consecutive screenshots two per row; speech and actions without a screenshot one row each
     private var groups: [[ResultDraft.Unit]] {
         var out: [[ResultDraft.Unit]] = []
         for u in draft.units {
@@ -264,7 +271,7 @@ struct ResultEditor: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // MARK: 一块块内容
+    // MARK: Blocks
 
     private func speechRow(_ u: ResultDraft.Unit) -> some View {
         Group {
@@ -280,14 +287,14 @@ struct ResultEditor: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
-                    .pointerStyleIfAvailable(.text)   // 点文字就能改
+                    .pointerStyleIfAvailable(.text)   // click the text to edit it
                     .onTapGesture { beginEditing(u.id) }
             }
         }
         .padding(.horizontal, 6).padding(.vertical, 4)
         .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
             .fill(Color.primary.opacity(editing == u.id ? 0.07 : hovered == u.id ? 0.04 : 0)))
-        // 正在改的这段：细描边，和主窗口输入框的焦点环一致
+        // The block being edited: thin outline, matching the focus ring of the main window's text fields
         .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
             .strokeBorder(Color.primary.opacity(editing == u.id ? 0.32 : 0), lineWidth: 1).allowsHitTesting(false))
         .overlay(alignment: .topTrailing) { if hovered == u.id && editing != u.id { deleteButton(u.id).offset(x: 6, y: -6) } }
@@ -323,7 +330,7 @@ struct ResultEditor: View {
         .help(L.t("card.delete"))
     }
 
-    // MARK: 编辑
+    // MARK: Editing
 
     private func textBinding(_ id: UUID) -> Binding<String> {
         Binding(get: { draft.units.first { $0.id == id }?.text ?? "" },
@@ -332,7 +339,7 @@ struct ResultEditor: View {
 
     private func beginEditing(_ id: UUID) {
         draft.touched = true
-        // 卡片平时不抢焦点；要打字时才成为键盘窗口（不会把正在用的 App 切到后台）
+        // The card normally doesn't take focus; it becomes the key window only when typing (so the app in use isn't sent to the background)
         NSApp.windows.first { $0 is EditablePanel && $0.isVisible }?.makeKey()
         editing = id
         DispatchQueue.main.async { focused = id }
@@ -342,18 +349,19 @@ struct ResultEditor: View {
         guard let id = editing else { return }
         editing = nil
         focused = nil
-        // 整段删空了：这一块去掉
+        // The whole block was emptied: remove it
         if let u = draft.units.first(where: { $0.id == id }), u.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             draft.remove(id)
         }
     }
 }
 
-/// 拖动换顺序：拖起一块，经过别的块时就挪到它的位置；同时记录鼠标悬停在哪一块（显示删除按钮）
+/// Drag to reorder: pick up a block, and passing over another block moves it to that position; also tracks which block the mouse hovers over
+/// (shows the delete button)
 private struct Reorderable: ViewModifier {
     let id: UUID
     let enabled: Bool
-    let active: Bool            // false：画预览图（ImageRenderer 画不了拖放）
+    let active: Bool            // false: rendering a preview image (ImageRenderer can't draw drag and drop)
     let draft: ResultDraft
     @Binding var dragging: UUID?
     @Binding var hovered: UUID?
@@ -393,11 +401,11 @@ private struct HeightKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
-/// 结果卡片的窗口：平时不抢焦点（不激活本 App），要在卡片里打字时才成为键盘窗口
+/// The result card's window: normally doesn't take focus (doesn't activate this app); becomes the key window only when typing in the card
 final class EditablePanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
-    // 改字时 ⌘C / ⌘V / ⌘A / ⌘Z 能用（本 App 没有主菜单，见 EditKeys）
+    // ⌘C / ⌘V / ⌘A / ⌘Z work while editing text (this app has no main menu, see EditKeys)
     override func performKeyEquivalent(with e: NSEvent) -> Bool {
         (isKeyWindow && EditKeys.handle(e, from: self)) || super.performKeyEquivalent(with: e)
     }

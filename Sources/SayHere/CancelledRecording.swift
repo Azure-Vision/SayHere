@@ -1,24 +1,27 @@
 import Foundation
 
-/// 按 × 取消的录制先留 1 分钟：胶囊上的“恢复”和菜单里的“恢复刚才取消的录制”能把它找回来，恢复后照常转写、整理、粘贴。
-/// 过了 1 分钟、又取消了一次、或者恢复了，就不再留（过时的直接删掉）。
-/// 留着的时候会话文件夹里有个 .cancelled 标记：App 中途退出、崩溃的话，下次启动时删掉
-/// （主窗口的历史本来就不列没有 session.md 的文件夹，留着的这 1 分钟里它不会出现在历史里）
+/// A recording cancelled with × is kept for 1 minute: "Restore" on the pill and "Restore Cancelled Recording" in the menu bring it back;
+/// once restored it's transcribed, cleaned up and pasted as usual.
+/// After 1 minute, another cancel, or a restore, it's no longer kept (stale ones are deleted).
+/// While kept, the session folder has a .cancelled marker: if the app quits or crashes meanwhile, it's deleted at next launch
+/// (the main window's history never lists folders without session.md, so it doesn't appear in history during that minute)
 @MainActor
 enum CancelledRecording {
     struct Pending {
         let dir: URL
         let events: [InputEvent]
         let meta: SessionMeta
-        let tag: Int        // 胶囊上那条提示的编号（恢复了、过时了要收起它）
+        let tag: Int        // ID of the notice on the pill (dismiss it when restored or stale)
         let until: Date
     }
 
     static let window: TimeInterval = 60
-    /// 胶囊上“已取消录制 · 恢复”显示多久（鼠标停在上面时再多留一会儿）；之后在菜单里恢复，直到 window 过完
+    /// How long "Recording cancelled · Restore" stays on the pill (a bit longer while the mouse is over it);
+    /// after that, restore from the menu until window runs out
     static let noticeSeconds: TimeInterval = 6
 
-    /// 胶囊上显示“已取消录制 · 恢复”：只留几秒、鼠标停在上面时多留一会儿、开始新的一段就作废（AppDelegate 取消时调，自检也走这里）
+    /// Show "Recording cancelled · Restore" on the pill: only a few seconds, a bit longer while the mouse is over it,
+    /// void once a new recording starts (called by AppDelegate on cancel; the self-check goes through here too)
     static func showNotice(tag: Int, restore: @escaping () -> Void) {
         PillController.shared.notice(L.t("cancel.notice"), tag: tag, action: L.t("cancel.restore"), done: L.t("cancel.restoring"),
                                      icon: "arrow.uturn.backward.circle.fill", seconds: noticeSeconds, urgent: true,
@@ -29,16 +32,16 @@ enum CancelledRecording {
     private(set) static var pending: Pending?
     private static var expiry: DispatchWorkItem?
     private static var count = 0
-    /// 过时、被新的取消顶掉时调用（收起胶囊上的提示）
+    /// Called when it goes stale or is replaced by a newer cancel (dismisses the notice on the pill)
     static var onDiscard: (Pending) -> Void = { _ in }
 
-    /// 现在还能恢复吗（没过时、文件夹还在）
+    /// Can it still be restored (not stale, folder still there)
     static var available: Bool {
         guard let p = pending else { return false }
         return p.until > Date() && FileManager.default.fileExists(atPath: Storage.videoURL(in: p.dir).path)
     }
 
-    /// 取消时调用：留下这次录制（上一次没恢复的就不要了）
+    /// Called on cancel: keep this recording (drop the previous one if it wasn't restored)
     @discardableResult
     static func keep(dir: URL, events: [InputEvent], meta: SessionMeta) -> Pending {
         discard()
@@ -52,7 +55,7 @@ enum CancelledRecording {
         return p
     }
 
-    /// 恢复：拿走留着的录制（之后由调用的一方照常处理），不再删
+    /// Restore: take the kept recording (the caller then handles it as usual); no longer deleted
     static func take() -> Pending? {
         guard available, let p = pending else { return nil }
         expiry?.cancel(); expiry = nil
@@ -61,7 +64,7 @@ enum CancelledRecording {
         return p
     }
 
-    /// 不要了：删掉文件夹
+    /// Not wanted: delete the folder
     static func discard() {
         expiry?.cancel(); expiry = nil
         guard let p = pending else { return }
@@ -70,7 +73,7 @@ enum CancelledRecording {
         try? FileManager.default.removeItem(at: p.dir)
     }
 
-    /// 启动时：上次留着、没来得及删的（App 在那 1 分钟里退出了）
+    /// At launch: one kept last time that didn't get deleted (the app quit during that minute)
     nonisolated static func removeLeftovers() {
         let fm = FileManager.default
         let root = Storage.sessionsRoot

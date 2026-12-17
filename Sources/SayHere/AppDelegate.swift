@@ -7,31 +7,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private var statusItem: NSStatusItem!
     private var state: State = .idle { didSet { refreshUI(); updatePill(); stateChangedAt = ProcessInfo.processInfo.systemUptime } }
-    private var stateChangedAt = 0.0   // 自动更新：录完 20 秒内不重启（见 Updater.start 那里）
+    private var stateChangedAt = 0.0   // Auto-update: no restart within 20 s of a recording (see Updater.start)
     private var recorder: ScreenRecorder?
     private var tracker: InputTracker?
-    private var cloud: CloudTranscriber?   // 云端实时转写：录制时边录边转
-    /// 按下快捷键那一刻开始的读屏（见 ScreenContext）：开流的配置等它，停止后拼音兜底用
+    private var cloud: CloudTranscriber?   // Cloud live transcription: transcribes while recording
+    /// The screen read started the moment the shortcut is pressed (see ScreenContext): the
+    /// stream's config waits for it; after stopping, the pinyin fallback uses it
     private var keyDownContext: ScreenContextRead?
-    /// 按下快捷键的时刻：到录屏开始（t0）、到第一段麦克风采样各隔了多久，录完记进诊断
+    /// When the shortcut was pressed: how long until screen recording started (t0) and until
+    /// the first microphone samples; logged in the diagnostics after recording
     private var keyDownAt: CFTimeInterval = 0
-    private var liveShots: LiveShots?   // 录制时就截图、OCR，停止后少等几秒
-    private var screenShots: ScreenShots?   // 别的屏幕上的操作：单独截的图（MultiScreen.swift）
+    private var liveShots: LiveShots?   // Screenshots and OCR during recording, so less waiting after stop
+    private var screenShots: ScreenShots?   // Actions on other screens: screenshots taken separately (MultiScreen.swift)
     private var liveTimer: Timer?
-    private var localStream: LocalStreamTranscriber?   // 本地转写（模型已下载时）：同样边录边转
+    private var localStream: LocalStreamTranscriber?   // Local transcription (when the model is downloaded): also transcribes while recording
     private var sessionDir: URL?
     private var startedAt = Date()
     private var tickTimer: Timer?
     private var hotKey: HotKey?
-    private var pasteLastKey: HotKey?   // 粘贴上一次的结果（默认 ⌃⌥V）
+    private var pasteLastKey: HotKey?   // Paste the last result (default ⌃⌥V)
     private let fnKey = FnKey()
-    private let mouseKey = MouseTalkKey()   // 鼠标中键 / 侧键按住说话（设置里选，默认关）
-    private var stopWhenStarted = false   // 还在启动时就要求结束（按住 fn 很快松开）
-    private var cancelWhenStarted = false // 还在启动时就点了取消：启动完立刻丢掉
+    private let mouseKey = MouseTalkKey()   // Hold the middle / side mouse button to talk (chosen in Settings, off by default)
+    private var stopWhenStarted = false   // Asked to stop while still starting (fn held and released quickly)
+    private var cancelWhenStarted = false // Cancel clicked while still starting: discard as soon as it has started
     private var lastSessionMD: URL?
-    private var flash = false   // 刚完成：顶栏图标短暂显示对勾
+    private var flash = false   // Just finished: the menu bar icon briefly shows a checkmark
 
-    /// 登录网页完成后跳回 sayhere://auth?code=…（测试版 sayhere-test://auth）；付完款从网页回来 sayhere://account（见 Account）
+    /// After signing in on the web page, it jumps back to sayhere://auth?code=… (test build:
+    /// sayhere-test://auth); after paying, the web page comes back to sayhere://account (see Account)
     func application(_ application: NSApplication, open urls: [URL]) {
         guard Features.account else { return }
         for url in urls { Account.shared.handle(url) }
@@ -39,49 +42,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         WebAXSession.shared.restoreNow()
-        AudioDucker.shared.restore()   // 录音中退出：把调低的音量还回去
-        // 跟踪中学到、还没定下来的词：不成立的拿掉，成立的定下来。放在最后：等词表写进文件最多要 2 秒（钥匙串弹框时），不能拖住还音量
+        AudioDucker.shared.restore()   // Quitting while recording: restore the lowered volume
+        // Words learned during tracking that aren't settled yet: drop the ones that don't hold up, settle the ones that do. Done last:
+        // writing the dictionary to file can take up to 2 s (when the keychain prompts) and must not hold up restoring the volume
         CorrectionLearner.shared.settleNow()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // 从安装盘打开：先移到应用程序文件夹；已经有一个在运行：交给它（见 AppInstall）
+        // Opened from the install disk: move to the Applications folder first; another one already running: hand over to it (see AppInstall)
         if AppInstall.handleLaunch() { return }
-        Telemetry.appLaunched()   // 匿名统计：启动事件、发出上次没发完的、开始收闪退 / 卡死（设置里可关）
-        AudioDucker.shared.restore()   // 上次录音中崩了：把调低的系统音量还回去（之后没人动过才还）
-        WebAXSession.shared.restoreLeftovers()   // 上次闪退、被强制退出：给别的 App 打开的网页辅助功能树还开着的关回去
+        Telemetry.appLaunched()   // Anonymous analytics: launch event, send what didn't get sent last time, start collecting crashes / hangs (can be turned off in Settings)
+        AudioDucker.shared.restore()   // Crashed while recording last time: restore the lowered system volume (only if nobody has touched it since)
+        WebAXSession.shared.restoreLeftovers()   // Crashed or force-quit last time: turn back off the web accessibility trees left open for other apps
         if Features.account {
-            // 登录了的话核对一下登录状态和套餐（之后每天一次）。录制 / 整理中不弹登录、升级窗口，空闲了再弹
-            // 和自动更新一样：录制 / 整理中、结果卡片开着、刚录完不到 20 秒（正在粘贴、用户还在看）都不弹窗口
+            // If signed in, check the sign-in state and plan (then once a day). No sign-in or
+            // upgrade window while recording / processing; show it once idle
+            // Same as auto-update: no windows while recording / processing, while the result card is
+            // open, or within 20 s of a recording (still pasting, the user still looking)
             Account.shared.isBusy = { [weak self] in
                 guard let self else { return false }
                 if case .idle = self.state {} else { return true }
                 if NSApp.windows.contains(where: { $0 is EditablePanel && $0.isVisible }) { return true }
                 return ProcessInfo.processInfo.systemUptime - self.stateChangedAt < 20
             }
-            Account.shared.showNote = { [weak self] text in   // 试用快到头了：空闲时在胶囊上提示一句
+            Account.shared.showNote = { [weak self] text in   // Trial almost over: a hint on the pill when idle
                 guard let self, case .idle = self.state else { return }
                 PillController.shared.finish(text, seconds: 6)
             }
             Account.shared.start()
         }
         if Features.contribute {
-            // 录制、整理中不编截图、不开始传（编 HEIC 会和录屏抢编码器），空闲了再传
+            // No screenshot encoding and no uploads while recording or processing (HEIC encoding
+            // competes with screen recording for the encoder); upload once idle
             Contribute.isBusy = { [weak self] in
                 guard let self else { return false }
                 if case .idle = self.state { return false }
                 return true
             }
-            Contribute.start()    // “帮助改进”：上次没传完的录制接着传
+            Contribute.start()    // "Help improve Say Here": resume uploading the recordings that didn't finish last time
         }
-        // 别的实例（用户又双击了一次）让我们把主窗口叫出来
+        // Another instance (the user double-clicked again) asks us to bring up the main window
         DistributedNotificationCenter.default().addObserver(forName: AppInstall.showMainNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { MainWindow.shared.show() }
         }
         Storage.migrateLegacyModels()
         Storage.migrateLegacyDefaults()
-        // 顶栏图标放在最右边、紧挨控制中心（图标多时左边的会被刘海挡住）。
-        // 只在第一次设置；之后用户按住 ⌘ 拖动换了位置，系统会记住，不再覆盖
+        // The menu bar icon goes on the far right, next to Control Center
+        // (with many icons, the ones on the left get hidden behind the notch).
+        // Only set the first time; after that, if the user ⌘-drags it somewhere else, the system remembers and we don't override it
         let positionKey = "NSStatusItem Preferred Position Item-0"
         if !UserDefaults.standard.bool(forKey: "placedStatusItem") {
             UserDefaults.standard.set(40, forKey: positionKey)
@@ -94,21 +102,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
             button.imagePosition = .imageLeading
         }
-        // 测试版：正式版开着时快捷键让给它（两个 App 都注册了同样的组合键，都会收到）
+        // Test build: yields the shortcut to the release build while that is running
+        // (both apps register the same key combination, and both receive it)
         hotKey = HotKey { [weak self] in if !TestBuild.yieldKeys { self?.toggle() } }
         pasteLastKey = HotKey(id: 2, shortcut: { Shortcuts.pasteLast }) { [weak self] in if !TestBuild.yieldKeys { self?.pasteLast() } }
         TestBuild.startWatching()
-        RecordingLimit.pasteLast = { [weak self] in self?.pasteLast() }   // 录满上限的提示上“粘贴上一次的结果”
+        RecordingLimit.pasteLast = { [weak self] in self?.pasteLast() }   // "Paste Last Result" on the recording-limit notice
         fnKey.isRecording = { [weak self] in
             switch self?.state { case .starting, .recording: return true; default: return false }
         }
         fnKey.onStart = { [weak self] in self?.requestStart() }
         fnKey.onStop = { [weak self] in self?.requestStop() }
-        // 设置向导里练习 fn：只报告按键，不真的录
+        // Practicing fn in the setup guide: only report the key presses, don't actually record
         fnKey.onPress = { down, held in Onboarding.shared.model.fnPress(down: down, held: held) }
         fnKey.practiceOnly = { Onboarding.shared.practiceOnly }
         fnKey.install()
-        // 打字提醒（TypingNudge.swift）：在别的 App 里连续打字时，小胶囊上轻轻提示一句；正在录 / 处理时不提示
+        // Typing nudge (TypingNudge.swift): while typing continuously in another app, a gentle hint on the pill; not while recording / processing
         TypingNudge.shared.isBusy = { [weak self] in
             guard let self else { return false }
             if case .idle = self.state { return false }
@@ -131,30 +140,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Storage.cleanup()
             TranscriptOutput.removeLeftoverShareableCopies()
         }
-        // 新版本第一次加载转写模型要编译 1~2 分钟：启动后在后台先做掉
+        // A new version's first load of the transcription model takes 1~2 minutes to compile: do it in the background after launch
         Task.detached(priority: .utility) { await WhisperHost.shared.prewarmIfNeeded() }
-        // 第一次启动：打开设置向导（权限一项项带着开）。向导走完以后，自己打开 App 时（不是开机自动启动）显示主窗口，
-        // 免得双击了只多一个顶栏图标、以为没打开
-        // 登录项启动时不一定带“作为登录项启动”的标记（SMAppService 注册的），开机后 3 分钟内启动的也当成是自动启动
+        // First launch: open the setup guide (walks through the permissions one by one). Once the guide
+        // is done, opening the app yourself (not launch at login) shows the main window,
+        // so that double-clicking doesn't just add a menu bar icon and look like nothing opened
+        // A login item launch doesn't always carry the "launched as a login item" flag (registered
+        // via SMAppService); a launch within 3 minutes of boot also counts as automatic
         let launchedAtLogin = NSAppleEventManager.shared().currentAppleEvent?
             .paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
             || ProcessInfo.processInfo.systemUptime < 180
-        // 开机自动启动默认打开：只在第一次设一次，之后用户在设置里关掉就不再自动打开
+        // Launch at login is on by default: set only once, the first time; after the user turns it off in Settings, it stays off
         if !UserDefaults.standard.bool(forKey: "defaultedLaunchAtLogin") {
             UserDefaults.standard.set(true, forKey: "defaultedLaunchAtLogin")
             if !Prefs.launchAtLogin { Prefs.launchAtLogin = true }
         }
         Onboarding.shared.showIfNeeded()
         let showMainOnLaunch = Onboarding.done && !launchedAtLogin && !Onboarding.shared.isShowing
-        // 自动检查更新（每天一次）。点了“重启更新”但这些时候先不重启、空闲了再装：录制 / 整理中；结果卡片开着；
-        // 录完不到 20 秒（自动粘贴的图片可能还在从我们的剪贴板里取，历史也还在保存）
+        // Check for updates automatically (once a day). After "Restart to update" is clicked, don't restart
+        // yet at these times, install once idle: recording / processing; result card open;
+        // less than 20 s after a recording (an auto-pasted image may still be being read from our clipboard, and history is still saving)
         Updater.shared.start { [weak self] in
             guard let self else { return false }
             if case .idle = self.state {} else { return true }
             if NSApp.windows.contains(where: { $0 is EditablePanel && $0.isVisible }) { return true }
             return ProcessInfo.processInfo.systemUptime - self.stateChangedAt < 20
         }
-        // 主窗口（历史、设置）：设置改了（主窗口或右键菜单）就刷新顶栏图标、底部胶囊、录制中的鼠标提示
+        // Main window (history, settings): when a setting changes (in the main window or the right-click
+        // menu), refresh the menu bar icon, the bottom pill and the mouse hints during recording
         MainWindow.shared.install()
         if showMainOnLaunch { MainWindow.shared.show() }
         NotificationCenter.default.addObserver(forName: MainWindow.settingsChanged, object: nil, queue: .main) { [weak self] _ in
@@ -166,7 +179,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// App 已经在运行时又从 Finder / 聚焦搜索打开，或点了程序坞图标：打开主窗口
+    /// Opened again from Finder / Spotlight while already running, or the Dock icon clicked: open the main window
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         MainWindow.shared.show()
         return false
@@ -174,8 +187,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - UI
 
-    /// 点顶栏图标（左键、右键都一样）弹出菜单，第一项是开始 / 结束录制。
-    /// 以前左键直接开始录制，用户不小心点到就录上了，也不知道还有菜单
+    /// Clicking the menu bar icon (left or right click alike) opens the menu; its first item starts / stops recording.
+    /// Left-click used to start recording directly: users started recordings by accident and didn't know there was a menu
     @objc private func statusClicked(_ sender: NSStatusBarButton) {
         showMenu()
     }
@@ -186,25 +199,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = nil
     }
 
-    /// 顶栏菜单的内容（`--menu-preview` 也用它画图）
+    /// The menu bar menu's contents (`--menu-preview` also uses it to draw an image)
     func buildStatusMenu() -> NSMenu {
         let menu = NSMenu()
         switch state {
         case .recording, .idle:
-            // “按住说话”的键（默认 fn，设置里可改）也能按一下开始、再按一下结束，是最常用的：写在下面一行小字里。
-            // 系统菜单右边只能显示“修饰键 + 普通键”，放不下单独的 fn——这时右边就不放备用的“开始 / 结束”快捷键（⌥⌘R），
-            // 免得看着像只能按它；fn 没开（或没有辅助功能权限）时右边照常显示它
+            // The "hold to talk" key (fn by default, changeable in Settings) can also be pressed once to start
+            // and again to stop, the most common way: shown in small text on the line below.
+            // The system menu can only show "modifier + regular key" on the right and can't fit fn alone;
+            // then the backup "Start / stop" shortcut (⌥⌘R) isn't shown on the right either,
+            // so it doesn't look like that's the only key; when fn is off (or there's no Accessibility permission), it's shown on the right as usual
             let recording: Bool
             if case .recording = state { recording = true } else { recording = false }
             let talk = FnKey.enabled && AX.isTrusted
             let it = item(L.t(recording ? "menu.stop" : "menu.start"), #selector(toggleAction), key: talk ? "" : "r")
-            if talk, #available(macOS 14.4, *) {   // 菜单项的副标题 14.4 才有；更早的系统上只是少了这行提示
+            if talk, #available(macOS 14.4, *) {   // Menu item subtitles need 14.4; on older systems this hint line is just missing
                 it.subtitle = recording ? L.t("menu.stopHint", Shortcuts.talk.display) : L.t("pill.hint.fn", Shortcuts.talk.display)
             }
             menu.addItem(it)
         default: menu.addItem(NSMenuItem(title: L.t("menu.processing"), action: nil, keyEquivalent: ""))
         }
-        // 菜单只放常用操作，开关类的设置都在主窗口里
+        // The menu only has common actions; toggle-type settings are all in the main window
         let paste = item(L.t("menu.pasteLast"), #selector(pasteLast))
         paste.isEnabled = Storage.latestSessionMD() != nil
         if HotKey.pasteLast?.isRegistered == true {
@@ -213,7 +228,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             paste.keyEquivalentModifierMask = k.mods
         }
         menu.addItem(paste)
-        // 刚才按 × 取消的录制：1 分钟内可以恢复（CancelledRecording）
+        // A recording just cancelled with ×: can be restored within 1 minute (CancelledRecording)
         if case .idle = state, CancelledRecording.available {
             menu.addItem(item(L.t("menu.restoreCancelled"), #selector(restoreCancelled)))
         }
@@ -223,20 +238,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         update.target = Updater.shared
         menu.addItem(update)
         menu.addItem(.separator())
-        // “设置…”：处理方法不能叫 openSettings（macOS 26 会给这个标准动作自动加齿轮图标，整组跟着往右缩进，实测）
+        // "Settings…": the handler can't be named openSettings (macOS 26 automatically adds a gear icon
+        // to that standard action, and the whole group gets indented to the right; tested)
         menu.addItem(item(L.t("menu.settings"), #selector(showSettingsPage)))
         menu.addItem(item(L.t("menu.shortcuts"), #selector(openShortcuts)))
         menu.addItem(microphoneMenu())
         menu.addItem(languagesMenu())
-        // 需要用户处理的提醒（有才显示）
+        // Reminders that need the user to act (shown only when there are any)
         var notes: [NSMenuItem] = []
         if FnKey.enabled, Shortcuts.talk.usesFn, let action = FnKey.systemFnAction {
-            // 系统设置里按 🌐 键还会切输入法 / 开表情：提示改成“不执行任何操作”
+            // In System Settings, pressing the 🌐 key also switches input source / opens emoji: suggest changing it to "Do Nothing"
             notes.append(item(L.t("menu.fnSystemAction", action), #selector(openKeyboardSettings)))
         }
         if FnKey.enabled, Shortcuts.talk.usesFn, let other = FnKey.conflictingApp {
-            // 别的 App 也在用 fn：按住会两边同时录
-            // 点了打开设置里的快捷键页（fn 开关和换键都在那里）
+            // Another app also uses fn: holding it records in both
+            // Clicking opens the Shortcuts page in Settings (the fn switch and changing the key are both there)
             notes.append(item(L.t("menu.fnConflict", other), #selector(openShortcuts)))
         }
         if !AX.isTrusted { notes.append(item(L.t("menu.enableAX"), #selector(enableAccessibility))) }
@@ -246,14 +262,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
         menu.addItem(item(L.t("menu.help"), #selector(openHelp)))
-        menu.addItem(item(L.t("menu.community"), #selector(openCommunity)))   // 加入社区：Discord 邀请链接（MainUI 里的 Community）
-        menu.addItem(item(L.t("menu.feedback"), #selector(openFeedback)))   // 发送反馈（FeedbackWindow.swift）
+        menu.addItem(item(L.t("menu.community"), #selector(openCommunity)))   // Join the community: Discord invite link (Community in MainUI)
+        menu.addItem(item(L.t("menu.feedback"), #selector(openFeedback)))   // Send feedback (FeedbackWindow.swift)
         menu.addItem(.separator())
         menu.addItem(item(L.t("menu.quit"), #selector(quit), key: "q"))
         return menu
     }
 
-    /// “麦克风”子菜单：跟随系统默认，或者固定用某个输入设备（蓝牙耳机连上时系统会自动切成耳机麦克风，音质差很多）
+    /// "Microphone" submenu: follow the system default, or always use a specific input device (when Bluetooth
+    /// headphones connect, the system switches to their mic automatically, which sounds much worse)
     private func microphoneMenu() -> NSMenuItem {
         let sub = NSMenu()
         let current = ScreenRecorder.microphoneID
@@ -278,7 +295,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ScreenRecorder.microphoneID = sender.representedObject as? String
     }
 
-    /// “语言”子菜单：说话用的语言（可以多选，都不选 = 自动识别）。常用的几种直接勾，其余在设置里
+    /// "Language" submenu: the languages you speak (several allowed; none selected =
+    /// auto-detect). A few common ones can be checked here, the rest in Settings
     private func languagesMenu() -> NSMenuItem {
         let sub = NSMenu()
         let chosen = Transcriber.spokenLanguages
@@ -287,7 +305,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sub.addItem(auto)
         sub.addItem(.separator())
         let names = Dictionary(Transcriber.languageChoices().map { ($0.code, $0.name) }, uniquingKeysWith: { a, _ in a })
-        // 已选的在前，再补几种常用的
+        // Selected ones first, then a few common ones
         var codes = chosen
         for c in ["zh", "en", "ja", "ko", "es", "fr", "de"] where !codes.contains(c) { codes.append(c) }
         for c in codes {
@@ -310,13 +328,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Transcriber.spokenLanguages = l
     }
 
-    /// 粘贴上一次的结果（菜单或全局快捷键默认 ⌃⌥V）：重新复制最近一次录制，再替用户按 ⌘V 贴进当前的输入框
+    /// Paste the last result (menu, or the global shortcut, default ⌃⌥V): copy the most recent
+    /// recording again, then press ⌘V for the user into the current text box
     @objc private func pasteLast() {
         guard let md = Storage.latestSessionMD(), let text = try? String(contentsOf: md, encoding: .utf8) else { NSSound.beep(); return }
         Task { @MainActor in
             await Clipboard.copy(session: text, dir: md.deletingLastPathComponent())
-            // 从菜单点的：等菜单收起、焦点回到原来的 App；用快捷键的：等 ⌃⌥ 这些键松开（最多 1.5 秒），
-            // 不然有的 App 按当前按住的键算，收到的是 ⌃⌥⌘V 而不是 ⌘V
+            // From the menu: wait for the menu to close and focus to return to the previous app;
+            // from the shortcut: wait for ⌃⌥ and the like to be released (up to 1.5 s),
+            // otherwise some apps go by the keys currently held and receive ⌃⌥⌘V instead of ⌘V
             try? await Task.sleep(for: .milliseconds(150))
             let mods: CGEventFlags = [.maskControl, .maskAlternate, .maskShift, .maskCommand]
             for _ in 0..<30 where !CGEventSource.flagsState(.combinedSessionState).intersection(mods).isEmpty {
@@ -331,7 +351,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func openCommunity() { NSWorkspace.shared.open(Community.invite) }
 
     @objc private func openMain() { MainWindow.shared.show(.home) }
-    @objc private func showSettingsPage() { MainWindow.shared.show(.general) }   // 不叫 openSettings：macOS 26 认得这个标准动作名，会自动加齿轮图标、整组往右缩进
+    @objc private func showSettingsPage() { MainWindow.shared.show(.general) }   // Not named openSettings: macOS 26 recognizes that standard action name, adds a gear icon and indents the whole group to the right
     @objc private func openFeedback() { FeedbackWindow.shared.show() }
 
     @objc private func toggleFn() {
@@ -344,13 +364,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let url = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension") { NSWorkspace.shared.open(url) }
     }
 
-    /// 底部胶囊跟着录制状态变
+    /// The bottom pill follows the recording state
     private func updatePill() {
         let pill = PillController.shared
         pill.model.hint = FnKey.enabled && AX.isTrusted ? L.t("pill.hint.fn", Shortcuts.talk.display) : L.t("pill.hint.key", Shortcuts.toggle.display)
         switch state {
         case .idle:
-            if case .done = pill.model.phase { return }   // 正在显示“已粘贴 / 已复制”
+            if case .done = pill.model.phase { return }   // Showing "Pasted / Copied"
             pill.set(.idle)
         case .starting: PasteCheck.cancel(); pill.set(.starting)
         case .recording: pill.set(.recording)
@@ -359,7 +379,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// 取消录制（胶囊左边的 ×）：不转写、不粘贴，录下的文件删掉
+    /// Cancel recording (the × on the left of the pill): no transcription, no paste, the recorded files are deleted
     private func requestCancel() {
         switch state {
         case .recording: Task { @MainActor in await cancelRecording() }
@@ -368,12 +388,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// 开始录制（fn、胶囊上的按钮）：只在空闲时
+    /// Start recording (fn, the button on the pill): only when idle
     private func requestStart() {
         if case .idle = state { toggle() }
     }
 
-    /// 结束录制（fn、胶囊上的停止按钮）。还在启动时就要求结束（按住 fn 很快松开）：启动完立刻结束
+    /// Stop recording (fn, the stop button on the pill). Asked to stop while still
+    /// starting (fn held and released quickly): stop as soon as it has started
     private func requestStop() {
         switch state {
         case .recording: toggle()
@@ -384,7 +405,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func item(_ title: String, _ sel: Selector, key: String = "") -> NSMenuItem {
         let it = NSMenuItem(title: title, action: sel, keyEquivalent: key)
-        if key == "r" {   // 开始 / 结束：显示设置里的快捷键（默认 ⌥⌘R）
+        if key == "r" {   // Start / stop: show the shortcut from Settings (default ⌥⌘R)
             let k = Shortcuts.toggle.menuEquivalent
             it.keyEquivalent = k.key
             it.keyEquivalentModifierMask = k.mods
@@ -396,7 +417,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func refreshUI() {
         guard let button = statusItem?.button else { return }
         let symbol: String, title: String, tint: NSColor?
-        var logo: NSImage?   // Say Here 标志；没打包进 App（swift run）时为 nil，退回系统符号
+        var logo: NSImage?   // Say Here logo; nil when not bundled into the app (swift run), falls back to a system symbol
         switch state {
         case .idle:
             symbol = flash ? "checkmark.circle" : "record.circle"; title = ""; tint = nil
@@ -406,7 +427,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .recording(let since):
             let s = Int(Date().timeIntervalSince(since))
             symbol = "stop.circle.fill"; title = String(format: " %d:%02d", s / 60, s % 60); tint = .systemRed
-            logo = StatusIcon.recording()   // 红点亮起
+            logo = StatusIcon.recording()   // Red dot lit
         case .stopping, .processing:
             symbol = "hourglass"; title = ""; tint = nil
         }
@@ -422,25 +443,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         button.toolTip = L.t("status.tooltip", FnKey.enabled ? L.t("shortcut.fnOr", Shortcuts.talk.display, toggleKey) : toggleKey)
     }
 
-    // MARK: - 录制
+    // MARK: - Recording
 
     @objc private func toggleAction() { toggle() }
 
-    /// 登录服务连不上、先用本机转写录：这次启动里提示过没有
+    /// Sign-in service unreachable, recording with on-device transcription for now: whether this launch has already said so
     private var signInLaterShown = false
 
     private func toggle() {
         switch state {
         case .idle:
-            // 必须登录（见 Account）：没登录先登录，不录。登录服务连不上（还没上线、没联网）时不拦：
-            // 照常录（云端能用就用云端），胶囊上提示稍后登录（每次启动提示一次），顺便再探测一次登录服务
+            // Sign-in required (see Account): if not signed in, sign in first, no recording. When the
+            // sign-in service can't be reached (not live yet, offline), don't block:
+            // record as usual (cloud if available), say "sign in later" on the pill (once per launch), and probe the sign-in service again
             if Account.shared.needsSignIn {
                 if Account.shared.signInServiceDown {
                     Account.shared.reprobeSignInIfDown()
                     if !signInLaterShown {
                         signInLaterShown = true
-                        // 点“登录”打开登录页（和向导、设置 → 账户里的是同一个），同时再探测一次登录服务：
-                        // 还连不上的话登录页上写着连不上、给“重试”，不摆出点了也没用的登录按钮（见 SignInStep）
+                        // "Sign In" opens the sign-in page (the same one as in the guide and Settings → Account), and probes the sign-in service again:
+                        // if it's still unreachable, the sign-in page says so and offers "Try Again"
+                        // instead of a sign-in button that wouldn't work (see SignInStep)
                         PillController.shared.notice(L.t("account.signInLater"), action: L.t("account.signIn"),
                                                      icon: "person.crop.circle.badge.exclamationmark", seconds: 6, hold: true) {
                             Onboarding.shared.showSignIn()
@@ -449,38 +472,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     }
                 } else {
                     Onboarding.shared.showSignIn()
-                    Task { await Account.shared.probeSignInService() }   // 万一是登录服务连不上：下次按就先让录
+                    Task { await Account.shared.probeSignInService() }   // In case the sign-in service is unreachable: let the next press record
                     NSSound.beep()
                     return
                 }
             }
-            // 有模态对话框开着（比如“检查更新”的结果框）：主线程被它占着，录制启动不了，胶囊会一直停在“准备中”。
-            // 先把对话框叫到眼前，关掉之后再录
+            // A modal dialog is open (e.g. the "Check for Updates…" result): it holds the main
+            // thread, so recording can't start and the pill would stay on "Starting…".
+            // Bring the dialog to the front first; record once it's closed
             if let modal = NSApp.modalWindow {
                 NSApp.activate(ignoringOtherApps: true)
                 modal.makeKeyAndOrderFront(nil)
                 NSSound.beep()
                 return
             }
-            // 本机存的套餐是 Free：顺便向后台核对一下（不等结果，这段照旧按现在的套餐；在别处付了款的下一段就用回云端）
+            // The plan stored locally is Free: check with the backend while we're at it (no waiting for the result; this
+            // recording uses the current plan; if they paid elsewhere, the next one uses the cloud again)
             Account.shared.refreshIfFreeStale()
-            // 记下此刻光标位置：录制光标所在的那块屏幕（多显示器时）
+            // Note the cursor position now: record the screen the cursor is on (with multiple displays)
             let cursor = CGEvent(source: nil)?.location
             stopWhenStarted = false
             cancelWhenStarted = false
-            state = .starting   // 立即占住状态：权限提示框弹着时再点一次也不会启动第二个录制
+            state = .starting   // Claim the state immediately: clicking again while a permission prompt is up won't start a second recording
             keyDownAt = CACurrentMediaTime()
-            // 尽早打开各 App 的网页辅助功能树：Electron 要约 2 秒才能读到内容。
-            // 最前面的 App（多半就是要贴进去的地方）不认 AXManualAccessibility 时可以用 AXEnhancedUserInterface；屏幕上别的只用前一个（见 WebAXSession）
+            // Open each app's web accessibility tree as early as possible: Electron needs about 2 s before its content can be read.
+            // The frontmost app (most likely where we'll paste) may use AXEnhancedUserInterface when it doesn't
+            // honor AXManualAccessibility; other apps on screen only get the former (see WebAXSession)
             let front = NSWorkspace.shared.frontmostApplication
-            WebAXSession.shared.beginRecording(front: front?.processIdentifier)   // 录制中什么都不关；上一段给别的 App 开的 EUI 先关掉
+            WebAXSession.shared.beginRecording(front: front?.processIdentifier)   // Nothing is turned off while recording; the EUI opened for another app during the previous recording is turned off first
             if AX.isTrusted {
                 if let front { WebAXSession.shared.enable(front.processIdentifier, allowEUI: true) }
                 Windows.onScreen().forEach { WebAXSession.shared.enable($0.pid) }
             }
-            // 读光标所在窗口里用户多半要回应的文字，切成词给语音识别（在后台读，开流的配置最多等它 0.7 秒）。
-            // 只在用云端转写时读：本机转写说好了声音和屏幕都不离开这台 Mac，也不白读。
-            // 用哪一家是拿令牌时后台才定的（Soniox 出错时才给 ElevenLabs），按下这一刻还不知道：照读，连上的是 ElevenLabs 时停止后丢掉（见 PostProcessor）
+            // Read the text in the cursor's window that the user will most likely reply to, split into words for
+            // speech recognition (read in the background; the stream's config waits up to 0.7 s for it).
+            // Only read with cloud transcription: on-device transcription promises that audio and
+            // screen never leave this Mac, and there's no point reading for nothing.
+            // Which provider is used is decided by the backend when it issues the token (ElevenLabs only when Soniox fails),
+            // unknown at key-down: read anyway, and discard after stopping if connected to ElevenLabs (see PostProcessor)
             keyDownContext = CloudTranscriber.available ? ScreenContextRead.start(front: front) : nil
             Task { @MainActor in await startRecording(displayAt: cursor) }
         case .recording: Task { @MainActor in await stopRecording() }
@@ -490,12 +519,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @MainActor
     private func startRecording(displayAt cursor: CGPoint?) async {
-        RecordingPlayback.pauseAll()   // 记录详情里正在放的录屏先停：要在麦克风开始录之前，不然外放的声音会录进去一点
-        // 上一次贴进输入框的话改完了没有，到这里结算（在后台读输入框，学词推迟到录制开始之后，不拖住开始录制）
+        RecordingPlayback.pauseAll()   // Pause any screen recording playing in a record's details first: before the microphone starts, or a bit of its sound gets recorded
+        // Settle whether the text pasted last time was edited (reads the text box in the background; word
+        // learning is deferred until after recording starts, so it doesn't hold up the start)
         CorrectionLearner.shared.finish(recordingStarts: true)
         flash = false
         var started = false
-        // 没开始成（没有屏幕录制权限、录屏启动失败……）：开始前打开的网页辅助功能树照样排上关回去（打开时取消了待执行的关闭，没人再排就一直开着）
+        // Didn't start (no screen recording permission, screen recording failed to start…): still schedule closing the web accessibility
+        // trees opened before the start (opening cancelled the pending close; if nobody schedules it again, they stay open)
         defer { if !started { state = .idle; keyDownContext = nil; WebAXSession.shared.endRecording() } }
         guard CGPreflightScreenCaptureAccess() else {
             CGRequestScreenCaptureAccess()
@@ -508,8 +539,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
             alert(L.t("perm.mic.title"), L.t("perm.mic.body"))
         }
-        // 辅助功能（读取选中的原文、按钮名）：只主动问一次，之后可从右键菜单开启。
-        // 系统自带的授权弹窗只在 App 处于前台时才显示，顶栏 App 平时不在前台，所以用自己的提示框来问。
+        // Accessibility (reading the selected original text, button names): ask proactively
+        // only once; after that it can be turned on from the right-click menu.
+        // The system's own permission prompt only shows when the app is in the foreground,
+        // and a menu bar app usually isn't, so we ask with our own dialog.
         if !AX.isTrusted, !UserDefaults.standard.bool(forKey: "askedAccessibility") {
             UserDefaults.standard.set(true, forKey: "askedAccessibility")
             NSApp.activate(ignoringOtherApps: true)
@@ -520,37 +553,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             a.addButton(withTitle: L.t("perm.ax.later"))
             if a.runModal() == .alertFirstButtonReturn {
                 enableAccessibility()
-                return   // 先去授权，这次不开始录制
+                return   // Grant permission first; no recording this time
             }
         }
 
         do {
             let dir = try Storage.newSessionDir()
-            // “帮助改进”：这段归谁、凭什么传，处理完时还一样才排队；本机转写的不传（声音不离开这台 Mac）。
-            // 只看开始录制时：云端转写半路出错、改用本机转写的那一段照样排队——它的声音已经发给云端识别了，“不离开这台 Mac”说的是选了本机转写
+            // "Help improve Say Here": who this recording belongs to and on what basis it may be uploaded; queued only if still the
+            // same when processing ends; on-device transcriptions aren't uploaded (audio doesn't leave this Mac).
+            // Only the start of recording counts: a recording whose cloud transcription failed midway and fell back to on-device is still
+            // queued; its audio was already sent to the cloud; "doesn't leave this Mac" means having chosen on-device transcription
             if Features.contribute { Contribute.recordingStarted(dir: dir, local: !CloudTranscriber.available) }
             let rec = ScreenRecorder()
             rec.onLevel = { level in DispatchQueue.main.async { PillController.shared.push(level: level) } }
             rec.onUnexpectedStop = { [weak self] _ in
                 Task { @MainActor in
                     guard let self, case .recording = self.state else { return }
-                    await self.stopRecording()   // 自动结束并保存已经录下的部分
+                    await self.stopRecording()   // Stop automatically and save what has been recorded
                 }
             }
-            // 提示层（激光笔、点击标记）先建好：本 App 有了窗口，录屏才能按 App 把自己排除掉
+            // Build the hint layer (laser pointer, click markers) first: once this app has a window, screen recording can exclude it by app
             let overlay = PointerOverlay(displayBounds: ScreenRecorder.displayBounds(at: cursor))
-            // 别的屏幕：也显示激光笔、点击标记（同样先建好），在那上面的操作单独截图
+            // Other screens: also show the laser pointer and click markers (also built first); actions there are screenshotted separately
             let mainID = ScreenRecorder.displayID(at: cursor ?? CGEvent(source: nil)?.location ?? .zero) ?? CGMainDisplayID()
             let others = OtherScreen.current(excluding: mainID).map { (screen: $0, overlay: Optional(PointerOverlay(displayBounds: $0.bounds))) }
-            // 云端实时转写：先换令牌、建连接（约 0.4 秒，和启动录屏同时进行），录制开始后把麦克风的声音边录边传
-            // 这段录制的编号：要云端令牌、整理、报用量时都带上（见 Account.reportUsage）
+            // Cloud live transcription: exchange the token and connect first (about 0.4 s, in parallel with starting
+            // screen recording); once recording starts, stream the microphone audio as it's recorded
+            // This recording's ID: sent along when getting the cloud token, cleaning up and reporting usage (see Account.reportUsage)
             let recordingID = UUID().uuidString.lowercased()
             try? recordingID.write(to: dir.appendingPathComponent(".recording-id"), atomically: true, encoding: .utf8)
             let stream = CloudTranscriber.available ? CloudTranscriber(t0: 0) : nil
             stream?.recordingID = recordingID
             stream?.screenContext = keyDownContext
             stream?.start()
-            // 本地转写：模型已经下载好就边录边转（还没下载的话录完整段转，期间显示下载进度）
+            // Local transcription: if the model is already downloaded, transcribe while recording (if not,
+            // transcribe the whole thing after recording, showing download progress meanwhile)
             let local = stream == nil && Transcriber.modelDownloaded ? LocalStreamTranscriber(t0: 0) : nil
             do { try await rec.start(to: Storage.videoURL(in: dir), displayAt: cursor) } catch {
                 overlay.close(); others.forEach { $0.overlay?.close() }; stream?.cancel(); throw error
@@ -565,7 +602,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             cloud = stream
             localStream = local
             let tr = InputTracker()
-            // 录屏实际选的屏幕和上面算的不一样（光标刚好在两块屏幕交界处）：那块不算“别的屏幕”
+            // The screen the recorder actually picked differs from the one computed above (cursor right
+            // at the border of two screens): that one doesn't count as an "other screen"
             let otherScreens = others.filter { o in
                 if o.screen.bounds == rec.displayBounds { o.overlay?.close(); return false }
                 return true
@@ -574,9 +612,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             tr.screenShots = shots
             screenShots = shots
             tr.start(t0: rec.t0, displayBounds: rec.displayBounds, overlay: overlay, others: otherScreens)
-            // 录制时就截图、识别屏幕文字：每个操作到了该截图的时刻就从录屏流里取当前画面，后台做 OCR
+            // Screenshots and on-screen text recognition during recording: when an action reaches its screenshot
+            // time, grab the current frame from the screen recording stream and OCR it in the background
             let live = LiveShots()
-            tr.onPress = { [weak rec] t in live.press(at: t, frame: rec?.currentFrame()) }
             let liveTimer = Timer(timeInterval: 0.05, repeats: true) { [weak tr, weak rec] _ in
                 MainActor.assumeIsolated {
                     guard let tr, let rec else { return }
@@ -589,16 +627,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             recorder = rec; tracker = tr; sessionDir = dir; startedAt = Date()
             started = true
             state = .recording(startedAt)
-            Onboarding.shared.recordingStarted()   // 向导“说话打字”那一步：输入框显示“正在听”、开始计时
-            Sounds.play(.start)   // 听到这声就可以说了
-            AudioDucker.shared.duck()   // 提示音之后把其他 App 的声音调低（设置里可选不变 / 调低 / 静音）
-            // 本地转写：录制的同时在后台加载模型（约 5 秒），停止时就不用再等
+            Onboarding.shared.recordingStarted()   // The guide's "Dictate" step: the text box shows "Listening…" and the timer starts
+            Sounds.play(.start)   // Once you hear this, you can talk
+            AudioDucker.shared.duck()   // After the start sound, lower other apps' audio (Settings: unchanged / lower / mute)
+            // Local transcription: load the model in the background while recording (about 5 s), so there's no wait at stop
             if cloud == nil { Task { await WhisperHost.shared.preload() } }
             PillController.shared.model.elapsed = 0
-            // 最长录制时间跟着套餐走（见 RecordingLimit）：套餐的单次上限（免费版默认 3 分钟、Pro 和试用 60 分钟，后台下发）；
-            // 没有套餐（登录功能关着、没登录、后台没开收费）时 60 分钟。到了自动停止并照常保存，忘了停也不会一直录下去。
-            // 云端转写再看这次连接能录多久（转写令牌带的 max_seconds，拿到令牌后才知道；没有时按 60 分钟）：
-            // 超了连接会断、只能整段重推。都在开始时定下，录到一半不改
+            // The maximum recording length follows the plan (see RecordingLimit): the plan's per-recording
+            // limit (Free 3 minutes by default, Pro and trial 60 minutes, set by the backend);
+            // without a plan (sign-in off, not signed in, backend not charging), 60 minutes. When reached, it
+            // stops automatically and saves as usual, so forgetting to stop won't record forever.
+            // With cloud transcription, also check how long this connection may record (max_seconds on the
+            // transcription token, known only once we have the token; 60 minutes if absent):
+            // past that, the connection drops and the whole recording has to be re-sent. All decided at the start, never changed midway
             let planLimit = Account.shared.recordingLimitSeconds
             let free = Account.shared.plan?.isFree == true && planLimit != nil
             let cap: () -> Int = { RecordingLimit.cap(planLimit: planLimit, cloud: stream != nil, cloudMax: stream?.maxSeconds) }
@@ -610,15 +651,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 PillController.shared.model.elapsed = elapsed
                 guard case .recording = self.state, !finishing else { return }
                 let c = cap()
-                // 快到上限（免费版剩 30 秒、Pro 和没有套餐时剩 1 分钟）：胶囊上改成倒计时，响一声很轻的提示。只一次，不提升级
+                // Near the limit (30 s left on Free, 1 minute on Pro and without a plan): the pill
+                // switches to a countdown, with a very soft sound. Only once, no upgrade pitch
                 if c - elapsed <= RecordingLimit.warnLead(cap: c, free: free) {
                     PillController.shared.model.remaining = max(0, c - elapsed)
                     if !warned { warned = true; Sounds.warn() }
                 }
                 guard elapsed >= c else { return }
-                // 到点：等下一个停顿再停（最多再等 3 秒），走和点 ■ 一样的路径（转写、粘贴、存进历史），粘贴完再提示
+                // Time's up: wait for the next pause to stop (up to 3 more seconds), the same path as
+                // clicking ■ (transcribe, paste, save to history); notify after pasting
                 finishing = true
-                // 没有套餐时也提示：设置里已经没有“最长录制时间”了，不说的话不知道为什么停了
+                // Notify even without a plan: Settings no longer has "maximum recording length", and without a word the user wouldn't know why it stopped
                 self.stopAtPause { RecordingLimit.noteHit(seconds: c, free: free) }
             }
             RunLoop.main.add(timer, forMode: .common)
@@ -635,8 +678,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// 录到上限：等一个停顿（最近几个音量都低）再停，最多等 3 秒；这期间用户自己停了或取消了就不管了。
-    /// 停下（转写、粘贴都做完）后调 after
+    /// At the recording limit: wait for a pause (the last few levels all low) before
+    /// stopping, up to 3 s; if the user stops or cancels meanwhile, leave it.
+    /// Calls after once stopped (transcription and paste done)
     @MainActor
     private func stopAtPause(after: @escaping @MainActor () -> Void) {
         let deadline = Date().addingTimeInterval(RecordingLimit.graceSeconds)
@@ -655,23 +699,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         RunLoop.main.add(t, forMode: .common)
     }
 
-    /// 丢掉这次录音：停掉录屏、转写连接和截图，删掉会话目录，回到空闲（按住 fn 时点了取消，松开 fn 也不会再结束一次：状态已经不是录制中）
+    /// Discard this recording: stop screen recording, the transcription connection and screenshots, delete the session folder, return to
+    /// idle (cancel clicked while holding fn: releasing fn won't stop it again, since the state is no longer recording)
     @MainActor
     private func cancelRecording() async {
         guard let rec = recorder, let tr = tracker, let dir = sessionDir else { return }
         AudioDucker.shared.restore()
         tickTimer?.invalidate(); tickTimer = nil
         state = .stopping
-        Onboarding.shared.recordingStopped()   // 取消了也要让向导里的“正在听”停下
+        Onboarding.shared.recordingStopped()   // Cancelled too: stop "Listening…" in the guide
         let events = await tr.stop()
-        WebAXSession.shared.endRecording()   // 不会再贴：EUI 约 60 秒后关
+        WebAXSession.shared.endRecording()   // Won't paste: EUI turns off after about 60 s
         recorder = nil; tracker = nil; sessionDir = nil
         liveTimer?.invalidate(); liveTimer = nil
         liveShots?.stop(); liveShots = nil
         screenShots?.cancel(); screenShots = nil
         cloud?.cancel(); cloud = nil
         localStream?.cancel(); localStream = nil
-        // 读屏的结果存进录制文件夹：恢复这段录制时拼音兜底还能用
+        // Save the screen read into the recording folder: the pinyin fallback still works when this recording is restored
         if let ctx = keyDownContext {
             DispatchQueue.global(qos: .utility).async {
                 if let r = ctx.wait(until: ctx.keyDown + ScreenContext.readDeadline), r.source != "none" { r.save(in: dir) }
@@ -679,8 +724,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         keyDownContext = nil
         try? await rec.stop()
-        Task { await WhisperHost.shared.release() }   // 录制时预加载的模型
-        // 先留 1 分钟（点错了还能恢复，见 CancelledRecording）：胶囊上显示“已取消”和“恢复”，菜单里也有。没录下视频的直接删
+        Task { await WhisperHost.shared.release() }   // The model preloaded during recording
+        // Keep it for 1 minute first (can be restored after a mis-click, see CancelledRecording): the pill shows
+        // "Recording cancelled" and "Restore", and the menu has it too. Delete right away if no video was recorded
         guard FileManager.default.fileExists(atPath: Storage.videoURL(in: dir).path) else {
             try? FileManager.default.removeItem(at: dir)
             state = .idle
@@ -692,12 +738,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Self.saveRaw(dir: dir, events: events, meta: meta)
         let kept = CancelledRecording.keep(dir: dir, events: events, meta: meta)
         state = .idle
-        // 胶囊上只留几秒（和别的撤销提示一样，鼠标停在上面时先不收）：以前要挂满 1 分钟。
-        // 1 分钟里菜单的“恢复刚才取消的录制”照样能恢复；开始新的一段就收起，录完也不再弹出来
+        // Stays on the pill only a few seconds (like the other undo notices, not dismissed while the mouse is
+        // on it): it used to stay a full minute.
+        // Within that minute the menu's "Restore Cancelled Recording" still restores it; starting a
+        // new recording dismisses it, and it doesn't pop up again after that recording
         CancelledRecording.showNotice(tag: kept.tag) { [weak self] in self?.restoreCancelled() }
     }
 
-    /// 恢复刚才取消的录制：照常转写、整理、复制、粘贴（录制时的实时转写已经断了，从录屏里的声音重新转）
+    /// Restore the recording just cancelled: transcribe, clean up, copy and paste as usual (the live
+    /// transcription during recording was cut off, so re-transcribe from the screen recording's audio)
     @objc private func restoreCancelled() {
         guard case .idle = state, let p = CancelledRecording.take() else { return }
         PillController.shared.cancelNotice(tag: p.tag)
@@ -714,40 +763,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @MainActor
     private func stopRecording() async {
         guard let rec = recorder, let tr = tracker, let dir = sessionDir else { return }
-        // 要粘贴进去的地方是哪一类（ToneTarget.category：语气按它）：按下结束这一刻的，在后台读，和收尾的转写同时做
+        // What kind of place we're pasting into (ToneTarget.category: the tone follows it): as of the
+        // moment stop is pressed, read in the background alongside the final transcription
         let front = NSWorkspace.shared.frontmostApplication
         let target = Task.detached(priority: .userInitiated) { ToneTarget.category(front: front) }
-        // 结束时最前面的 App 多半就是要贴进去的地方（录到一半切过去的也算）：现在就打开它的网页辅助功能树（可以用 AXEnhancedUserInterface），
-        // 转写的时候建好，录完判断时不用再等。下面 tr.stop() 会排上关回去
+        // The frontmost app at stop is most likely where we'll paste (including one switched to
+        // midway): open its web accessibility tree now (AXEnhancedUserInterface allowed),
+        // built while transcribing, so the check after recording doesn't have to wait. tr.stop() below schedules closing it
         if AX.isTrusted, let front { WebAXSession.shared.enable(front.processIdentifier, allowEUI: true) }
-        // 诊断记录：各步耗时、转写方式、出错原因（不含内容），写进 .diag.json，打开了匿名统计时上报（见 Telemetry.swift）
+        // Diagnostics: time for each step, transcription method, failure reasons (no content), written
+        // to .diag.json, reported when anonymous analytics is on (see Telemetry.swift)
         let diag = RecordingDiag()
         RecordingDiag.current = diag
         tickTimer?.invalidate(); tickTimer = nil
         state = .stopping
         Onboarding.shared.recordingStopped()
-        AudioDucker.shared.restore()   // 先把音量还回去，结束的“哒”才是正常音量
+        AudioDucker.shared.restore()   // Restore the volume first, so the stop sound plays at normal volume
         Sounds.play(.stop)
         let events = await tr.stop()
-        // 按下快捷键到录屏开始、到第一段麦克风采样隔了多久（话的开头被吞掉时看这里；读屏在后台，不该拖慢它）
+        // Time from the shortcut press to screen recording start and to the first microphone samples (look here when the
+        // start of speech gets cut off; the screen read runs in the background and shouldn't slow it down)
         if keyDownAt > 0 {
             diag.set("keydown_to_t0_ms", Int((rec.t0 - keyDownAt) * 1000))
             if let a = rec.firstAudioAt { diag.set("keydown_to_audio_ms", Int((a - keyDownAt) * 1000)) }
         }
-        WebAXSession.shared.endRecording(processing: true)   // 接着转写、粘贴：EUI 等贴的时候再定什么时候关（见 armAfterPaste）
+        WebAXSession.shared.endRecording(processing: true)   // Continue with transcription and paste: EUI decides when to turn off at paste time (see armAfterPaste)
         recorder = nil; tracker = nil
         liveTimer?.invalidate(); liveTimer = nil
         let live = liveShots
         liveShots = nil
-        // 最后再看一眼刚到截图时刻的操作，然后不再截
+        // One last look at actions that just reached their screenshot time, then no more screenshots
         live?.poll(events: events, now: CACurrentMediaTime() - rec.t0) { rec.currentFrame() }
         live?.stop()
-        // 别的屏幕上还在截的图：等它截完（最多 3 秒，在后台截，一般早就好了）
+        // Screenshots still being taken on other screens: wait for them (up to 3 s; taken in the background, usually long done)
         let shots = screenShots
         screenShots = nil
         await shots?.finish()
         do { try await rec.stop() } catch {
-            // 录制中途已经停止等情况：已写下的视频通常还能用，照常保存事件并处理
+            // Recording already stopped midway and similar cases: the video written so far
+            // is usually still usable; save the events and process as usual
             guard FileManager.default.fileExists(atPath: Storage.videoURL(in: dir).path) else {
                 state = .idle
                 cloud?.cancel(); cloud = nil
@@ -755,8 +809,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 keyDownContext = nil
                 Self.saveRaw(dir: dir, events: events, meta: SessionMeta(startedAt: startedAt, videoWidth: Int(rec.videoSize.width),
                                                                          videoHeight: Int(rec.videoSize.height)))
-                Task { await WhisperHost.shared.release() }   // 录制时预加载的模型
-                WebAXSession.shared.armAfterPaste()   // 不会再贴了：EUI 约 60 秒后关
+                Task { await WhisperHost.shared.release() }   // The model preloaded during recording
+                WebAXSession.shared.armAfterPaste()   // Won't paste anymore: EUI turns off after about 60 s
                 alert(L.t("error.save"), error.localizedDescription)
                 return
             }
@@ -771,22 +825,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                screen: screen, diag: diag)
     }
 
-    /// 录完（或恢复刚才取消的录制）之后：转写、整理、截图，复制，光标在输入框里就粘贴进去，否则弹出结果卡片
+    /// After recording (or restoring a just-cancelled one): transcribe, clean up, screenshot,
+    /// copy; paste if the cursor is in a text box, otherwise pop up the result card
     @MainActor
     private func processRecording(dir: URL, events: [InputEvent], meta: SessionMeta, cloud stream: CloudTranscriber?,
                                   local: LocalStreamTranscriber?, live: LiveShots?, target: Task<ToneCategory?, Never>,
                                   screen: ScreenContextRead? = nil, diag: RecordingDiag) async {
-        // 贴完、弹了卡片（或者没东西可贴）之后：给粘贴目标开的 AXEnhancedUserInterface 再留约 60 秒，它不在最前面了就关（见 WebAXSession）
+        // After pasting or showing the card (or with nothing to paste): keep the AXEnhancedUserInterface opened for the
+        // paste target about 60 s more, turning it off once that app isn't frontmost (see WebAXSession)
         defer { WebAXSession.shared.armAfterPaste() }
-        // “帮助改进”开始录制时记下的归属：recorded() 读完就删；出错、转写失败没走到它的，这里删掉
+        // The "Help improve Say Here" ownership noted at recording start: recorded() deletes it after
+        // reading; errors and failed transcriptions that never get there delete it here
         defer { Contribute.discardStamp(dir) }
         state = .processing(L.t("progress.processing"))
-        // 处理了 30 秒还没完（测试用户遇到过一直转圈）：先记一条，看卡在哪一步（stages_ms 里最后出现的那一步之后）
+        // Still processing after 30 s (test users saw it spin forever): log an entry to see
+        // which step it's stuck on (the one after the last step in stages_ms)
         DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak diag] in
             guard let diag, RecordingDiag.current === diag else { return }
             diag.write(to: dir)
             var p = diag.props
-            p["where"] = "processing"; p["code"] = "slow"   // 后台只认 app_launch / recording / error / crash / hang
+            p["where"] = "processing"; p["code"] = "slow"   // The backend only accepts app_launch / recording / error / crash / hang
             Telemetry.record("error", p)
         }
         do {
@@ -795,20 +853,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 DispatchQueue.main.async { self.state = .processing(msg) }
             }
             lastSessionMD = md
-            // 什么都没录到（没说话、也没有要列出的操作）：不复制、不粘贴，免得把一句“没有内容”贴进输入框
+            // Nothing recorded (no speech, no actions to list): don't copy or paste, so we don't paste a "nothing here" line into the text box
             if PostProcessor.capturedNothing(dir: dir) {
                 diag.set("nothing", true); diag.setContentCounts(dir: dir); diag.mark("total"); diag.write(to: dir)
                 Telemetry.record("recording", diag.props); RecordingDiag.current = nil
-                Contribute.recorded(dir: dir)   // 没认出内容的录制对改进识别也有用
+                Contribute.recorded(dir: dir)   // Recordings with nothing recognized are useful for improving recognition too
                 state = .idle
                 PillController.shared.finish(L.t("status.nothing"))
                 let active = dir
                 DispatchQueue.global(qos: .utility).async { Storage.cleanup(excluding: active) }
                 return
             }
-            // 转写没成功（要登录、要更新、本机模型没下好、超时……）、也没有要列出的操作：不复制、不粘贴（不把一句报错贴进输入框），
-            // 记录留在历史里（原因写在里面），胶囊上说一句，点“查看”打开首页，那条记录里可以重新转写。
-            // 有截图和操作的照常复制、粘贴：文字那里写着转写失败、可以稍后重新转写
+            // Transcription failed (sign-in needed, update needed, local model not downloaded, timeout…) and there
+            // are no actions to list: don't copy or paste (don't paste an error into the text box);
+            // the record stays in history (with the reason in it), the pill says so, and "View" opens Home, where that record can be re-transcribed.
+            // With screenshots and actions, copy and paste as usual: the text part says transcription failed and can be re-transcribed later
             if PostProcessor.transcribeFailure(dir: dir) != nil, !PostProcessor.hasListedActions(dir: dir) {
                 diag.set("transcribe_failed", true); diag.setContentCounts(dir: dir); diag.mark("total"); diag.write(to: dir)
                 Telemetry.record("recording", diag.props); RecordingDiag.current = nil
@@ -820,7 +879,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 DispatchQueue.global(qos: .utility).async { Storage.cleanup(excluding: active) }
                 return
             }
-            // 复制 session.md 全文：粘贴到输入框后还可以先修改再发送
+            // Copy the whole session.md: once pasted into the text box, it can still be edited before sending
             let text = try? String(contentsOf: md, encoding: .utf8)
             if let text {
                 await Clipboard.copy(session: text, dir: dir)
@@ -828,15 +887,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 Clipboard.copyPlain(md.path)
             }
             let copiedAt = CFAbsoluteTimeGetCurrent()
-            // 光标在不在输入框里（InputFocus.decide，跨进程的读取都在后台）：在 → 直接粘贴进去；肯定不在 → 从底部胶囊弹出结果卡片；
-            // 看不出来（App 什么都不暴露、网页树建不起来、读超时……）→ 先试着让它能读、等一等，还看不出来就照样按 ⌘V
-            // （文件管理器、画布这类 ⌘V 会出事的 App 除外，见 BlindPaste），贴完核对不了就提示自己按 ⌘V。
-            // 向导“说话打字”那一步、向导在最前：字由向导直接写进它的练习框（AX 不把自己的窗口算作输入框），算已粘贴、不按 ⌘V
+            // Is the cursor in a text box (InputFocus.decide, all cross-process reads in the background): yes → paste
+            // right in; definitely not → pop up the result card from the bottom pill;
+            // can't tell (the app exposes nothing, the web tree can't be built, the read timed out…) →
+            // first try making it readable and wait a bit; if still unclear, press ⌘V anyway
+            // (except apps where ⌘V does damage, such as file managers and canvases, see BlindPaste); if
+            // the paste can't be verified afterwards, tell the user to press ⌘V themselves.
+            // The guide's "Dictate" step with the guide in front: the guide writes the text straight into its
+            // practice box (AX doesn't count our own window as a text box); counts as pasted, no ⌘V
             let practice = Onboarding.shared.takesDictation
             var focus: FocusDecision?
             if !practice, Clipboard.autoPasteIntoInput {
                 var d = await InputFocus.decide()
-                // 判断完到这里换了 App（判断里已经按新的 App 再判断过一次）：⌘V 会发给没判断过的 App，改弹卡片
+                // The app changed between the check and here (the check already re-ran for the new
+                // app): ⌘V would go to an app that wasn't checked, so show the card instead
                 if d.action != .card, NSWorkspace.shared.frontmostApplication?.processIdentifier != d.frontPID {
                     d.action = .card
                     d.moved = true
@@ -846,25 +910,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             let blind = focus?.action == .blindPaste
             var pasted = practice || focus?.action == .paste || blind
-            // 闭眼粘贴（看不出光标在哪，微信就是这样）：剪贴板真的被读走了才说“已粘贴到 …”；按完 ⌘V 等一下（最多 0.3 秒），
-            // 没读走就和光标不在输入框里一样：“已复制”、弹结果卡片；之后核对出贴上了（晚到的读取）收起卡片、改口（见 PasteCheck.pillAction）。
-            // 以前一按 ⌘V 就说“已粘贴到 微信”，焦点在聊天记录上什么都没贴进去也这么说，1.8 秒后才换成“没贴进去？”
+            // Blind paste (can't tell where the cursor is; 微信 (WeChat) is like that): only say "Pasted into
+            // …" if the clipboard was actually read; after ⌘V, wait a moment (up to 0.3 s);
+            // if not read, same as the cursor not being in a text box: "Copied" plus the result card; if it later turns out to
+            // have pasted (a late read), close the card and correct the message (see PasteCheck.pillAction).
+            // Before, pressing ⌘V immediately said "Pasted into 微信", even with focus on the chat history and
+            // nothing pasted, and only after 1.8 s changed to "Didn't paste?"
             var claim = PasteCheck.Claim.pasted
             var pastedLabel = L.t("status.pasted")
             var claimWaitMs: Int?
             let relabel = PillRelabel()
             if pasted, !practice {
-                // 先结算上一次贴的（在按 ⌘V 之前：这次贴进去的字不能算成上一次的修改）
+                // Settle the previous paste first (before pressing ⌘V: text pasted this time must not count as an edit of the previous one)
                 CorrectionLearner.shared.finish(reason: "next_paste")
-                // 按 ⌘V 之前还要核对一次是不是判断的那个 App（读 ChatGPT 的模式、删上一段的说明都要等一会儿；Spotlight 这类浮窗可能关了）：
-                // 不是了就不贴，弹卡片。删上一段说明的要等它删完才知道贴没贴（最多约 1 秒）
+                // Before pressing ⌘V, check once more that it's still the app we checked (reading ChatGPT's mode and deleting the
+                // previous segment's note both take a moment; a floating window like Spotlight may have closed):
+                // if not, don't paste; show the card. When deleting the previous segment's note, whether
+                // it pasted is known only after the deletion finishes (up to about 1 s)
                 if await PasteController.shared.autoPasted(blind: focus?.verifiesByRead == true, expectedPID: focus?.frontPID,
                                                             focusPID: focus?.focusPID, diag: diag) {
-                    // 真按了 ⌘V 才开始跟踪：贴进去之后用户把认错的词改对了，就把改对的词加进词表
+                    // Start tracking only once ⌘V was actually pressed: if the user fixes a misheard
+                    // word after the paste, the corrected word is added to the dictionary
                     if let text { CorrectionLearner.shared.willPaste(session: text, dir: dir) }
-                    // 写清楚贴到了哪（“已粘贴到 Claude”）：用户想确认没贴错地方。焦点在另一个 App 的浮窗里（Spotlight 之类）时写那个 App
+                    // Say exactly where it went ("Pasted into Claude"): the user wants to confirm it didn't land in the wrong
+                    // place. With focus in another app's floating window (Spotlight and the like), name that app
                     if let target = focus?.otherApp ?? PasteController.shared.pasteTargetName() { pastedLabel = L.t("main.meta.pastedInto", target) }
-                    // 贴进了通知的回复框：横幅是哪个 App 的在后台读（已经按过 ⌘V，不拖住粘贴；最多 0.1 秒，出错就停），读出来改成“已粘贴到 微信 通知回复”
+                    // Pasted into a notification's reply box: which app the banner belongs to is read in the background (⌘V already pressed, so the
+                    // paste isn't held up; up to 0.1 s, stops on error); once read, it becomes "Pasted into 微信 notification reply"
                     if focus?.notificationReply == true {
                         let before = pastedLabel
                         Task.detached(priority: .userInitiated) {
@@ -882,8 +954,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     pasted = false
                     diag.set("focus_moved", true)
                 }
-                // 贴完读回输入框（后台读、带超时）：读得到却找不到这次的话 = 没贴进去，提示用户自己按 ⌘V（内容已经在剪贴板里）。
-                // 闭着眼贴的（读不到输入框）：放进剪贴板后谁都没读过、按了 ⌘V 也没被读走 = 没贴进去，同样提示
+                // Read the text box back after pasting (in the background, with a timeout): readable but this text isn't there
+                // = not pasted; tell the user to press ⌘V themselves (the content is already on the clipboard).
+                // Blind pastes (text box unreadable): nobody read the clipboard after we put it
+                // there, and ⌘V didn't get it read either = not pasted; same hint
                 if pasted, let text {
                     let c = claim, label = pastedLabel
                     let agentVersion = PasteController.shared.lastPastedAgentVersion
@@ -894,8 +968,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     }, onLanded: {
                         Self.showPill(PasteCheck.pillAction(c, .landed), label: label, text: text, dir: dir)
                     }, focusPID: focus?.focusPID, onVerdict: { verdict in
-                        // 第一次往 Agent 里粘出带操作行的文字：确定贴进去了（核对出来、终端里、按了回车发出去）才说一次那几行是什么；
-                        // 没贴进去、说不准的不说，也不记成说过（ActionLineTip）
+                        // The first time text with action lines is pasted into an agent: explain once what those lines
+                        // are, only when it surely went in (verified, in a terminal, sent with Return);
+                        // when not pasted or uncertain, say nothing and don't record it as said (ActionLineTip)
                         if ActionLineTip.shownVerdicts.contains(verdict) { ActionLineTip.pasted(text, agentVersion: agentVersion) }
                     })
                 }
@@ -903,14 +978,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             flash = true
             state = .idle
             Onboarding.shared.recordingFinished(pasted: pasted, dir: dir)
-            History.shared.recorded(dir: dir, pasted: pasted)   // 主窗口的历史和统计；粘贴目标 = 此刻最前面的 App
-            // 免费版第一段改用本机转写：明确告诉用户体验变了（右上角一张卡片，每个账户一次；几天后再提醒一次）
+            History.shared.recorded(dir: dir, pasted: pasted)   // History and stats in the main window; paste target = the frontmost app right now
+            // The Free plan's first recording switches to on-device transcription: tell the user clearly that the
+            // experience changed (a card in the top right, once per account; one more reminder a few days later)
             if Features.account {
                 let model = (try? JSONDecoder().decode(TranscriptOutput.self, from: Data(contentsOf: dir.appendingPathComponent("transcript.json"))))?.model
                 Account.shared.recordingFinished(usedLocal: model == "local" && CloudTranscriber.mode == "cloud" && CloudGate.block == .plan)
             }
             diag.set("paste", pasted ? "auto" : "card")
-            // 胶囊先说的是“已粘贴到 …”还是只说“已复制”（闭眼粘贴还没看到被读走），等被读走等了多久
+            // Whether the pill first said "Pasted into …" or only "Copied" (blind paste not yet seen being read), and how long we waited for the read
             if pasted, !practice {
                 diag.set("paste_claim", claim == .pending ? "pending" : "pasted")
                 if let claimWaitMs { diag.set("paste_claim_wait_ms", claimWaitMs) }
@@ -918,12 +994,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             diag.set("target", PasteController.shared.contentKind())
             diag.set("screenshots", ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
                 .filter { $0.range(of: #"^\d+\.jpg$"#, options: .regularExpression) != nil }.count)
-            diag.setContentCounts(dir: dir)   // 指了几处、说了几个字（只是数）
+            diag.setContentCounts(dir: dir)   // How many places were pointed at and how many words were spoken (counts only)
             diag.mark("total"); diag.write(to: dir)
             Telemetry.record("recording", diag.props); RecordingDiag.current = nil
-            Contribute.recorded(dir: dir)   // 开着“帮助改进”：200 秒后上传（等用户在结果卡片里改完字、等修改跟踪结束）
+            Contribute.recorded(dir: dir)   // With "Help improve Say Here" on: upload after 200 s (once the user is done editing in the result card and edit tracking has ended)
             if pasted {
-                // 闭眼粘贴还没看到被读走：先只说“已复制”（是真的），核对出来再说（见上面的 onLanded / onMissed，PasteCheck.pillAction）
+                // Blind paste not yet seen being read: say only "Copied" for now (which is true), say
+                // more once verified (see onLanded / onMissed above, PasteCheck.pillAction)
                 Self.showPill(PasteCheck.pillAction(claim, .pasteDone), label: relabel.label ?? pastedLabel, text: text, dir: dir)
             } else {
                 PillController.shared.finish(L.t("status.copied"), seconds: 4)
@@ -943,7 +1020,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DispatchQueue.global(qos: .utility).async { Storage.cleanup(excluding: active) }
     }
 
-    /// 胶囊上“已粘贴到 …”后来读出了更好的写法（通知横幅是哪个 App 的）：还没显示就记下、等显示时用；已经显示着原来那句就换掉
+    /// A better wording for the pill's "Pasted into …" was read later (which app the notification banner is
+    /// from): if not shown yet, keep it for when it is; if the original is already showing, replace it
     @MainActor
     final class PillRelabel: Sendable {
         nonisolated(unsafe) private(set) var label: String?
@@ -953,7 +1031,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// 照 PasteCheck.pillAction 的结果改胶囊（录完自动粘贴之后）
+    /// Update the pill per the result of PasteCheck.pillAction (after the auto-paste at the end of a recording)
     @MainActor
     private static func showPill(_ action: PasteCheck.PillAction, label: String, text: String?, dir: URL) {
         let pill = PillController.shared
@@ -963,18 +1041,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             pill.finish(L.t("status.copied"), seconds: 4)
             if let text { pill.showResult(session: text, dir: dir) }
         case .closeCardPastedLabel:
-            // 0.3 秒没被读走时弹的结果卡片：其实贴上了，收起来免得两边矛盾。只收这次录制的（期间用户打开了别的录制的卡片就不动）
+            // The result card shown when nothing was read within 0.3 s: it did paste after all, so close it to avoid a
+            // contradiction. Only this recording's card (leave it if the user opened another recording's card meanwhile)
             if pill.shownResultDir?.standardizedFileURL == dir.standardizedFileURL { pill.closeResult() }
             pill.finish(label)
         case .missedNotice:
             pill.notice(L.t("paste.missed"), tag: PasteCheck.noticeTag, action: "", icon: "doc.on.clipboard", seconds: 8, urgent: true)
-            if case .done = pill.model.phase { pill.set(.idle) }   // 换掉“已粘贴到 …”
-        case .cancelMissedNotice: pill.cancelNotice(tag: PasteCheck.noticeTag)   // 晚到的：其实贴上了，收回提示
+            if case .done = pill.model.phase { pill.set(.idle) }   // Replace "Pasted into …"
+        case .cancelMissedNotice: pill.cancelNotice(tag: PasteCheck.noticeTag)   // Late arrival: it did paste after all; take back the hint
         case .nothing: break
         }
     }
 
-    /// 原始事件与元数据另存一份，后处理失败时可用命令行重跑：SayHere --process <目录>
+    /// Save the raw events and metadata separately, so post-processing can be re-run
+    /// from the command line if it fails: SayHere --process <folder>
     static func saveRaw(dir: URL, events: [InputEvent], meta: SessionMeta) {
         let enc = JSONEncoder()
         enc.dateEncodingStrategy = .iso8601
@@ -982,7 +1062,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         try? enc.encode(meta).write(to: dir.appendingPathComponent(".meta.json"))
     }
 
-    // MARK: - 其他动作
+    // MARK: - Other actions
 
     @objc private func enableAccessibility() {
         AX.requestTrust()

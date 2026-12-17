@@ -1,20 +1,25 @@
 import AVFoundation
 import Foundation
 
-/// “重新转写”（主窗口的录制详情、结果卡片）：用会话文件夹里的录屏 rec.mp4 重新转写、整理，换掉 session.md 里说的话。
-/// 截图照旧：用上次的 1.jpg、2.jpg…，不重新截（录制时实时截的图比从录屏里取的清楚，重截还可能换掉编号）。
-/// 操作照旧（列出来的还列、编号不变），只有以前的版本录的光标停住（悬停）、滚动这次去掉：都不再列（见 PostProcessor.importantEvents）；
-/// 去掉的截图文件留着（旧版 session.md 还引用着它；“帮助改进”、反馈附件不带，见 PostProcessor.shownShots），
-/// events.jsonl 里 shown 跟着改、shot 记着编号。
-/// 转写出错、整理得不好、录制时网络断了只转出一半时，可以再来一次。
-/// 要有录屏和录制时存下的原始事件（.raw-events.json、.meta.json）；录屏过 1 天会被清理（Storage.cleanup），之后就不能重新转写了
+/// "Re-transcribe" (the main window's recording details, the result card): re-transcribe and clean up from the session folder's screen recording
+/// rec.mp4, replacing the speech in session.md.
+/// Screenshots stay: reuse last time's 1.jpg, 2.jpg…, no new captures (shots taken live while recording are sharper than frames from the video,
+/// and recapturing could change the numbering).
+/// Actions stay (listed ones stay listed, numbers unchanged); only pointer pauses (hover) and scrolls recorded by older versions are dropped this
+/// time: they're no longer listed (see PostProcessor.importantEvents);
+/// the dropped screenshot files are kept (older session.md files still reference them; "Help improve" and feedback attachments leave them out,
+/// see PostProcessor.shownShots),
+/// shown in events.jsonl is updated to match and shot records the number.
+/// For another try when transcription went wrong, cleanup came out badly, or the network dropped during recording and only half was transcribed.
+/// Needs the screen recording and the raw events saved while recording (.raw-events.json, .meta.json);
+/// screen recordings are cleaned up after 1 day (Storage.cleanup), after which it can't re-transcribe
 enum Retranscribe {
     enum Failure: LocalizedError {
-        case missing                 // 录屏或原始事件没了
-        case mismatch                // 上次的截图和操作对不上（不动，免得截图配错操作）
-        case transcribe(String)      // 转写失败（原来的文字不动）
+        case missing                 // the screen recording or raw events are gone
+        case mismatch                // last time's screenshots and actions don't match (leave it alone so screenshots aren't paired with the wrong actions)
+        case transcribe(String)      // transcription failed (the original text is untouched)
         case timeout
-        case busy                    // 这个录制正在重新转写
+        case busy                    // this recording is already being re-transcribed
 
         var errorDescription: String? {
             switch self {
@@ -27,20 +32,20 @@ enum Retranscribe {
         }
     }
 
-    /// 这个录制能不能重新转写：录屏、原始事件、上次的事件清单都还在
+    /// Whether this recording can be re-transcribed: the screen recording, raw events and last time's event list are all still there
     static func canRun(_ dir: URL) -> Bool {
         let fm = FileManager.default
         return fm.fileExists(atPath: Storage.videoURL(in: dir).path)
             && [".raw-events.json", ".meta.json", "events.jsonl", "session.md"].allSatisfy { fm.fileExists(atPath: dir.appendingPathComponent($0).path) }
     }
 
-    /// 这个录制里的文字改过（结果卡片里改字时会先把原样存成 session.orig.md）：重新转写前要问一下
+    /// The text of this recording was edited (editing in the result card first saves the original as session.orig.md): ask before re-transcribing
     static func edited(_ dir: URL) -> Bool {
         FileManager.default.fileExists(atPath: dir.appendingPathComponent("session.orig.md").path)
     }
 
-    /// 正在重新转写的文件夹和那一次的编号：同一个不同时跑两次；超时了就作废这个编号，
-    /// 那次转写就算还在后台跑完，也不会再往文件夹里写（写之前要核对编号还算不算数）
+    /// Folders being re-transcribed and that run's token: the same folder never runs twice at once; on timeout the token is voided,
+    /// so even if that transcription finishes in the background, it won't write into the folder (it checks the token is still valid before writing)
     private final class Runs: @unchecked Sendable {
         private let lock = NSLock()
         private var tokens: [URL: UUID] = [:]
@@ -57,19 +62,20 @@ enum Retranscribe {
     }
     private static let runs = Runs()
 
-    /// 重新转写，成功返回新的 session.md 全文。失败、超时时原来的文件都不动。
-    /// 原来的 session.md（改过的话还有 session.orig.md）带时间戳另存一份，不删
+    /// Re-transcribe; on success returns the full new session.md. On failure or timeout the original files are untouched.
+    /// The original session.md (and session.orig.md if edited) is saved as a timestamped copy, not deleted
     @MainActor
     static func run(dir: URL) async throws -> String {
         guard let token = runs.begin(dir) else { throw Failure.busy }
         defer { runs.end(dir, token) }
         let duration = (try? await AVURLAsset(url: Storage.videoURL(in: dir)).load(.duration).seconds) ?? 60
-        // 最多等多久：转写按录音长度留时间（重推云端约 8 倍速、本地模型第一次加载要编译 1～2 分钟），再加整理
+        // How long to wait at most: transcription gets time by recording length (cloud resend runs at about 8× speed,
+        // the local model's first load compiles for 1–2 minutes), plus cleanup
         let limit = 180 + duration * 1.5
         let result: Result<String, Error>? = await withDeadline(limit) {
             do { return .success(try await work(dir: dir, token: token)) } catch { return .failure(error) }
         }
-        guard let result else { throw Failure.timeout }   // defer 里作废编号：跑丢的那次之后不会再写
+        guard let result else { throw Failure.timeout }   // the token is voided in defer: a run that got lost won't write afterwards
         return try result.get()
     }
 
@@ -81,7 +87,8 @@ enum Retranscribe {
               let list = try? String(contentsOf: dir.appendingPathComponent("events.jsonl"), encoding: .utf8) else { throw Failure.missing }
         let events = PostProcessor.markStaleSelections(raw)
 
-        // 上次列出了哪些操作、截图是几号（对不上就不动，免得截图配错操作）
+        // Which actions were listed last time and what number each screenshot has (if they don't match,
+        // leave it alone so screenshots aren't paired with the wrong actions)
         let lineDec = JSONDecoder()
         let lines = list.split(separator: "\n")
         let listed = lines.map { try? lineDec.decode(InputEvent.self, from: Data($0.utf8)) }
@@ -92,37 +99,40 @@ enum Retranscribe {
         })
         let (shown, shot) = try screenshots(indices: indices, listed: listed, jpgs: jpgs)
 
-        // 转写：录制时的实时连接早就断了，从录屏里的声音重新转（云端重推，或本地模型）
+        // Transcribe: the live connection from recording time is long gone, so re-transcribe from the screen recording's audio (resend to the cloud,
+        // or the local model)
         let videoURL = Storage.videoURL(in: dir)
         let (rawTranscript, transcriptError) = await PostProcessor.transcribe(asset: AVURLAsset(url: videoURL), videoURL: videoURL,
                                                                              events: events, progress: { _ in })
         Task { await WhisperHost.shared.release() }
         if let transcriptError, rawTranscript.segments.isEmpty { throw Failure.transcribe(transcriptError) }
 
-        // 以前的版本列出的停住、滚动去掉
+        // Drop pauses and scrolls listed by older versions
         let keep = relist(shown: shown, events: events)
         var frames: [Int: KeyFrame] = [:]
         for i in keep {
             if let n = shot[i] { frames[i] = KeyFrame(eventIndex: i, file: dir.appendingPathComponent("\(n).jpg"), selectedText: events[i].selectedText) }
         }
 
-        // 整理（屏幕上认出来的字当词表，和录完时一样）；最多等 45 秒，不行就用原文
+        // Cleanup (text recognized on screen serves as vocabulary, same as after recording); wait at most 45 seconds, otherwise use the original text
         let ocr = keep.compactMap { shot[$0] }.compactMap { try? String(contentsOf: dir.appendingPathComponent("\($0).txt"), encoding: .utf8) }
-        // 按新的转写重新筛（不会整理时不筛）；.screen-filter.json 等这次的结果真的写下去时再记（见下面）
+        // Filter again for the new transcription (no filtering when cleanup won't run); .screen-filter.json is only recorded once this run's result is
+        // really written (see below)
         let parts = TranscriptPolisher.willRun(cloudAtStart: false)
             ? TranscriptPolisher.screenParts(events: events, ocrTexts: ocr, transcript: rawTranscript.segments.map { $0.raw ?? $0.text })
             : nil
         let screen = parts?.text ?? ""
-        // 拼音兜底：录制时按下快捷键读到了屏幕文字才做（见 PinyinBackstop），和录完时一样
+        // Pinyin backstop: only if screen text was read when the shortcut was pressed during recording (see PinyinBackstop), same as after recording
         let base = ScreenContext.Read.load(in: dir).flatMap { $0.source == "none" ? nil : $0 }
             .map { PinyinBackstop.apply(rawTranscript, screenWords: $0.backstopWords + ScreenContext.backstopWords(from: ocr)).0 } ?? rawTranscript
         var transcript = base
-        // 带上录制编号：后台按录制算试用字数，重新转写不会把同一段再算一次
+        // Pass the recording ID: the server meters trial words and clean-ups per recording, so re-transcribing doesn't count as a new recording
         let recording = PostProcessor.recordingID(in: dir)
-        // 语气、那一类的要求用录完时记下的（现在最前面的是主窗口，不是当时的粘贴目标）；旧录制没记，就不带
+        // Tone and that kind of instruction come from what was saved after recording (the frontmost app now is the main window,
+        // not the paste target back then); older recordings didn't save it, so leave it out
         let before = (try? Data(contentsOf: dir.appendingPathComponent("transcript.json")))
             .flatMap { try? JSONDecoder().decode(TranscriptOutput.self, from: $0) }
-        let tone = before?.tone.flatMap(Tone.init(rawValue:)), note = before?.toneNote.flatMap(ToneCategory.cleanNote)   // 手改过的也按上限清一遍
+        let tone = before?.tone.flatMap(Tone.init(rawValue:)), note = before?.toneNote.flatMap(ToneCategory.cleanNote)   // hand-edited ones are also cleaned against the limits
         if let r = await withDeadline(45, { await TranscriptPolisher.apply(to: base, screen: screen, recording: recording,
                                                                          tone: tone, note: note, progress: { _ in }) }) {
             transcript = r.0
@@ -135,9 +145,9 @@ enum Retranscribe {
 
         Storage.installGuideIfNeeded()
         let md = SessionWriter.markdown(dir: dir, events: events, keep: keep, frames: frames, transcript: transcript, transcriptError: transcriptError)
-        // 写之前再核对一次：超时了（编号作废）或者被取消了，就什么都不写
+        // Check once more before writing: if it timed out (token voided) or was cancelled, write nothing
         guard runs.isCurrent(dir, token), !Task.isCancelled else { throw Failure.timeout }
-        // 原来的版本带时间戳另存（不删）：session.md → session.before-<时间>.md；改过的话 session.orig.md → session.orig-<时间>.md
+        // Save the original version as a timestamped copy (not deleted): session.md → session.before-<time>.md; if edited, session.orig.md → session.orig-<time>.md
         let fm = FileManager.default
         let f = DateFormatter()
         f.dateFormat = "yyyyMMdd-HHmmss"
@@ -153,8 +163,9 @@ enum Retranscribe {
         let transcriptURL = dir.appendingPathComponent("transcript.json")
         if fm.fileExists(atPath: transcriptURL.path) { try? fm.copyItem(at: transcriptURL, to: dir.appendingPathComponent("transcript.before-\(stamp).json")) }
         try enc.encode(transcript).write(to: transcriptURL)
-        TranscriptPolisher.ScreenParts.record(parts, in: dir)   // 和这次的 transcript.json 对得上；这次没有截图文字就删掉旧的
-        // events.jsonl：shown 换成这次列出的，记上截图编号（旧版没记，按上面对出来的补上）；解不出来的行原样留着
+        TranscriptPolisher.ScreenParts.record(parts, in: dir)   // matches this run's transcript.json; if there's no screen text this time, delete the old one
+        // events.jsonl: replace shown with this run's list, record screenshot numbers (older versions didn't, so fill in what was matched above);
+        // lines that can't be decoded stay as they are
         let lineEnc = JSONEncoder()
         lineEnc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let listedNow = Set(keep)
@@ -172,9 +183,11 @@ enum Retranscribe {
         return md
     }
 
-    /// 上次列出了哪些操作（shown）、每个操作的截图是几号。indices：除光标移动以外的事件，和 events.jsonl 一行一个、顺序一样；
-    /// listed：events.jsonl 每行解出来的；jpgs：文件夹里有的 N.jpg。
-    /// 新版记着 shot；旧版没记，按列出的顺序编号（没截到图的操作不占号），数量对得上才能一一对应
+    /// Which actions were listed last time (shown) and each action's screenshot number. indices: events other than pointer moves,
+    /// one per line of events.jsonl in the same order;
+    /// listed: what each line of events.jsonl decodes to; jpgs: the N.jpg files in the folder.
+    /// Newer versions record shot; older ones didn't, so number them in listed order (actions without a screenshot take no number),
+    /// which only pairs up one-to-one if the counts match
     static func screenshots(indices: [Int], listed: [InputEvent?], jpgs: Set<Int>) throws -> (shown: [Int], shot: [Int: Int]) {
         guard indices.count == listed.count else { throw Failure.mismatch }
         let shown = zip(indices, listed).filter { $0.1?.shown == true }.map(\.0)
@@ -189,19 +202,20 @@ enum Retranscribe {
         return (shown, shot)
     }
 
-    /// 这次列出哪些：别的操作照上次；以前的版本列出的停住（悬停）、滚动这次去掉（停住、滚动一律不列，见 PostProcessor.importantEvents）
+    /// What to list this time: other actions as last time; pauses (hover) and scrolls listed by older versions are dropped this time
+    /// (pauses and scrolls are never listed, see PostProcessor.importantEvents)
     static func relist(shown: [Int], events: [InputEvent]) -> [Int] {
         shown.filter { events[$0].kind != .hover && events[$0].kind != .scroll }
     }
 
-    /// 自检（--scroll-check 里跑）：截图编号怎么对、重新转写时停住和滚动去掉
+    /// Self-check (run in --scroll-check): how screenshot numbers are matched, and pauses and scrolls dropped on re-transcription
     static func selfCheck() -> Bool {
         var ok = true
         func check<T: Equatable>(_ name: String, _ got: T, _ want: T) {
             print(got == want ? "✓" : "✗", name, "→", got)
             if got != want { ok = false }
         }
-        // 点击（0）、Claude 里的滚动（1，以前的版本录的）、光标移动（2，events.jsonl 里没有）、点击（3）
+        // Click (0), a scroll in Claude (1, recorded by an older version), a pointer move (2, not in events.jsonl), click (3)
         var click = InputEvent(kind: .click, t: 0.5, x: 0.2, y: 0.2, button: "left", clickCount: 1); click.windowID = 2
         var scroll = InputEvent(kind: .scroll, t: 5, x: 0.5, y: 0.5); scroll.endT = 6; scroll.scrollDY = -300; scroll.windowID = 1
         let move = InputEvent(kind: .move, t: 7, x: 0.1, y: 0.1)
@@ -210,7 +224,7 @@ enum Retranscribe {
         let indices = [0, 1, 3]
         func line(_ e: InputEvent, shown: Bool, shot: Int? = nil) -> InputEvent { var e = e; e.shown = shown; e.shot = shot; return e }
 
-        // 旧版：没记 shot，三个都列了、有三张图
+        // Older version: no shot recorded, all three listed, three screenshots
         let legacy = [line(click, shown: true), line(scroll, shown: true), line(click2, shown: true)]
         if let r = try? screenshots(indices: indices, listed: legacy, jpgs: [1, 2, 3]) {
             let (shown, shot) = r
@@ -220,7 +234,7 @@ enum Retranscribe {
         } else { check("旧版：对得上截图", false, true) }
         check("旧版：截图数量对不上就不动", (try? screenshots(indices: indices, listed: legacy, jpgs: [1, 2])) == nil, true)
 
-        // 新版（重新转写过一次）：滚动 shown = false、shot 还记着 2：不放回来
+        // Newer version (re-transcribed once): scroll shown = false, shot still records 2: don't bring it back
         let rewritten = [line(click, shown: true, shot: 1), line(scroll, shown: false, shot: 2), line(click2, shown: true, shot: 3)]
         if let r = try? screenshots(indices: indices, listed: rewritten, jpgs: [1, 2, 3]) {
             let (shown, shot) = r
@@ -228,7 +242,8 @@ enum Retranscribe {
             check("新版：去掉过的滚动不放回来", relist(shown: shown, events: events), [0, 3])
         } else { check("新版：对得上截图", false, true) }
 
-        // 以前的版本录的 3gei（往飞书里口述，飞书窗口里的停住、滚动都列了、各有一张截图）：重新转写时都去掉，只剩说的话
+        // 3gei recorded by an older version (dictating into Lark; the pauses and scrolls in the Lark window were all listed, each with a screenshot):
+        // all dropped on re-transcription, only the speech remains
         var hover = InputEvent(kind: .hover, t: 2.42, x: 0.6, y: 0.4); hover.windowID = 214; hover.window = "Lark"
         var larkScroll = InputEvent(kind: .scroll, t: 2.54, x: 0.6, y: 0.4); larkScroll.endT = 2.82; larkScroll.scrollDY = 362
         larkScroll.windowID = 214; larkScroll.window = "Lark"
@@ -237,7 +252,7 @@ enum Retranscribe {
             check("3gei：重新转写时停住、滚动都不列", relist(shown: r.shown, events: [hover, larkScroll]), [Int]())
         } else { check("3gei：对得上截图", false, true) }
 
-        // “帮助改进”、反馈附件只带列出来的操作的截图（PostProcessor.shownShots）
+        // "Help improve" and feedback attachments only carry screenshots of listed actions (PostProcessor.shownShots)
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("relist-check-" + UUID().uuidString)
         try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
         let enc = JSONEncoder()

@@ -1,41 +1,41 @@
 import AVFoundation
 import Foundation
 
-/// 云端实时转写：录音时边说边传，停止后约 0.1 秒就拿到完整转写，带逐字时间戳。
-/// 用哪家由后台决定（令牌接口返回 provider），两家都支持：
-/// - Soniox stt-rt-v6（默认）：按连接时长计费。
-/// - ElevenLabs Scribe v3 实时：按上传的音频计费。
+/// Cloud realtime transcription: audio is streamed while speaking, and the full transcript with per-word timestamps arrives ~0.1 s after stop.
+/// The backend decides which provider (the token endpoint returns provider); both are supported:
+/// - Soniox stt-rt-v6 (default): billed by connection time.
+/// - ElevenLabs Scribe v3 realtime: billed by uploaded audio.
 ///
-/// 怎么连：
-/// - 鉴权：App 不带任何 Key，每次录音向我们的后台（say.here/api/stt-token）要一个临时令牌，拿着它直连服务商。
-/// - 音频：麦克风原始采样 → 16kHz 单声道 16 位 PCM，攒满 100 毫秒发一块（Soniox 直接发二进制；ElevenLabs 要 base64 放在 JSON 里）。
-///   连接还没建好时先缓存，建好后补发；不能一下子猛推，会被服务端断开（queue_overflow）。
-/// - 时间：服务端的时间从本次会话收到的第一块音频算起；记下这块音频在录制时间轴上的位置，加回去。
-/// - 停止：发完剩下的音频，要求服务端把结果定下来（Soniox 发 finalize；ElevenLabs 最后一块带 commit），等最终结果（最多 3 秒），然后关掉连接。
-///   中途出错（断网、额度用完…）就拿新令牌把录好的音频约 8 倍速重推一遍，再不行用本地 Whisper。
+/// How it connects:
+/// - Auth: the app carries no key; for each recording it asks our backend (say.here/api/stt-token) for a temporary token and uses it to connect to the provider directly.
+/// - Audio: raw mic samples → 16kHz mono 16-bit PCM, sent in 100 ms chunks (Soniox takes binary directly; ElevenLabs wants base64 inside JSON).
+///   Buffered until the connection is up, then sent; it can't be pushed all at once or the server disconnects (queue_overflow).
+/// - Time: server times count from the first audio chunk this session received; we note where that chunk sits on the recording timeline and add it back.
+/// - Stop: send the remaining audio, ask the server to finalize (Soniox: finalize; ElevenLabs: commit on the last chunk), wait for the final result (up to 3 s), then close.
+///   On errors midway (network drop, quota used up…), get a new token and replay the recorded audio at ~8× speed; failing that, local Whisper.
 final class CloudTranscriber: NSObject, URLSessionWebSocketDelegate {
-    /// 转写方式：cloud（默认，有 Key 时）/ local（本地 Whisper，离线、语音不出这台电脑）
+    /// Transcription mode: cloud (default, when there's a key) / local (local Whisper, offline, the audio never leaves this Mac)
     static var mode: String {
         get { UserDefaults.standard.string(forKey: "transcriptionMode") ?? "cloud" }
         set { UserDefaults.standard.set(newValue, forKey: "transcriptionMode") }
     }
-    /// 选了云端、而且后台给用（登录了、试用或 Pro，见 Account / CloudGate）。Free 时改用本机转写，不改用户的选择：付了款就回到云端
+    /// Cloud is selected and the backend allows it (signed in, trial or Pro; see Account / CloudGate). On Free, transcribe on-device without changing the user's choice: once they pay it's back to cloud
     static var available: Bool { mode == "cloud" && CloudGate.allowed }
 
     enum Provider: String { case soniox, elevenlabs }
     static func defaultModel(_ p: Provider) -> String { p == .soniox ? "stt-rt-v6" : "scribe_v3_live" }
 
-    /// 只给评测用（--cloud-stream --soniox '<json>'）：合并进 Soniox 的会话配置，值为 null 的键删掉。App 里永远是空的
+    /// Eval only (--cloud-stream --soniox '<json>'): merged into the Soniox session config; keys with null values are removed. Always empty in the app
     nonisolated(unsafe) static var debugSonioxConfig: [String: Any] = [:]
     nonisolated(unsafe) static var keepDebugTokens = false   // --cloud-stream --tokens
-    /// 只给评测用（--cloud-stream --provider soniox|elevenlabs）：只用这一家。nil = 和 App 一样由后台决定
+    /// Eval only (--cloud-stream --provider soniox|elevenlabs): use only this provider. nil = backend decides, as in the app
     nonisolated(unsafe) static var debugProvider: Provider?
 
     enum Failure: LocalizedError {
         case http(String, Int, String), server(String, String), timeout
         var errorDescription: String? {
             switch self {
-            // 不写是哪家（见 Vendor）；服务器返回的原文里带的名字也换掉
+            // Don't say which provider (see Vendor); names in the server's raw message are replaced too
             case .http(_, let c, let m): return "Cloud transcription \(c): " + Vendor.scrub(String(m.prefix(200)))
             case .server(_, let m): return "Cloud transcription: " + Vendor.scrub(String(m.prefix(200)))
             case .timeout: return "Cloud transcription timed out"
@@ -43,45 +43,45 @@ final class CloudTranscriber: NSObject, URLSessionWebSocketDelegate {
         }
     }
 
-    /// 录制的 0 点（CACurrentMediaTime）。可以先建连接、录制真正开始后再设
+    /// The recording's time zero (CACurrentMediaTime). The connection can be set up first and this set once recording actually starts
     var t0: CFTimeInterval
-    /// 这段录制的编号（要令牌时带给后台，见 Backend.sttToken）
+    /// This recording's ID (sent to the backend with the token request, see Backend.sttToken)
     var recordingID: String?
     private let queue = DispatchQueue(label: "sayhere.cloudstt")
     private var _maxSeconds: Int?
-    /// 这次连接最多能录多少秒（后台随转写令牌给的；还没拿到令牌、或者备用服务商没给时是 nil：按 60 分钟算，见 RecordingLimit）
+    /// The most seconds this connection may record (given by the backend with the transcription token; nil before the token arrives or when the fallback provider didn't give one: assume 60 minutes, see RecordingLimit)
     var maxSeconds: Int? { queue.sync { _maxSeconds } }
     private var session: URLSession!
     private var task: URLSessionWebSocketTask?
-    /// 按下快捷键时开始的读屏（start 之前设）：开流的配置等它，见 didOpen
+    /// The screen read started at the shortcut press (set before start): the stream config waits for it, see didOpen
     var screenContext: ScreenContextRead?
-    /// 配置里放了几个屏幕上的词、连上之后配置等了多久（毫秒，没连上是 nil）。只在 queue 上写，录完读
+    /// How many on-screen terms went into the config, and how long the config waited after connecting (ms; nil if it never connected). Written only on queue, read after recording
     private var screenTermsSent = 0
     private var configWaitMs: Int?
     var screenStats: (sent: Int, configWaitMs: Int?) { queue.sync { (screenTermsSent, configWaitMs) } }
-    /// 这次连的服务商用不用得上屏幕词（只有 Soniox 有 context；ElevenLabs 只在 Soniox 出错时才给）
+    /// Whether this connection's provider can use screen terms (only Soniox has context; ElevenLabs is only handed out when Soniox errors)
     var usesScreenContext: Bool { queue.sync { provider == .soniox } }
     private var connected = false
     private let converter = PCM16Converter()
-    private var pending = Data()                   // 还没发出去的 PCM
-    private var firstAudioT: Double?               // 本次会话第一块音频在录制时间轴上的时间（秒）
-    private var stopped = false                       // 已经 cancel / finish：令牌晚到也不要再建连接（会话已失效，建连接会崩溃）
+    private var pending = Data()                   // PCM not yet sent
+    private var firstAudioT: Double?               // where this session's first audio chunk sits on the recording timeline (s)
+    private var stopped = false                       // already cancelled / finished: don't connect even if the token arrives late (the session is gone; connecting would crash)
     private var provider = Provider.soniox
     private var modelID = ""
-    private var soniox: [[String: Any]] = []          // Soniox 定下来的词（结束时一起切句）
-    /// 调试（--cloud-stream --tokens）：Soniox 定下来的 token 原样，包括开了 endpoint detection 时的 <end>
+    private var soniox: [[String: Any]] = []          // words Soniox has finalized (split into sentences together at the end)
+    /// Debugging (--cloud-stream --tokens): Soniox's finalized tokens as is, including <end> when endpoint detection is on
     private var debugFinal: [[String: Any]] = []
     var finalTokens: [[String: Any]] { queue.sync { debugFinal } }
-    /// 切句时数的：带置信度的 token 有几个、标成没把握的字有几个（写进 .diag.json：字段改名了兜底会悄悄不做，这里能看出来）
+    /// Counted while splitting sentences: how many tokens carry a confidence and how many characters are marked unsure (goes into .diag.json: if a field is renamed the backstop silently stops working, and this shows it)
     private var confidenceCounts = (tokens: 0, withConfidence: 0, unsureChars: 0)
     var confidenceStats: (tokens: Int, withConfidence: Int, unsureChars: Int) { queue.sync { confidenceCounts } }
     private var segments: [SpeechSegment] = []
     private var language: String?
     private var failure: Error?
-    private var committed = false                  // 已经发了最后一块（commit）
+    private var committed = false                  // the last chunk (commit) has been sent
     private var gotFinal = false
     private var finishCont: CheckedContinuation<Void, Never>?
-    private let chunkBytes = 3_200                 // 100 毫秒
+    private let chunkBytes = 3_200                 // 100 ms
 
     init(t0: CFTimeInterval) {
         self.t0 = t0
@@ -89,21 +89,21 @@ final class CloudTranscriber: NSObject, URLSessionWebSocketDelegate {
         session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
     }
 
-    /// 开始录制时调用：换令牌、建连接（不等它，期间的音频先缓存）
+    /// Called when recording starts: get a token and connect (without waiting; audio is buffered meanwhile)
     func start() {
         Task {
             do {
                 let (provider, token, model, maxSeconds) = try await Self.token(recording: recordingID)
                 queue.sync { self._maxSeconds = maxSeconds }
                 if provider == .soniox {
-                    // Soniox：令牌放在请求头里；连上后先发配置（见 didOpen），再发音频。
-                    // 不传语言提示：实测自动识别最好（提示了“中文、英文”，中英混说反而更容易错）
+                    // Soniox: the token goes in the request header; once connected, send the config first (see didOpen), then audio.
+                    // No language hints: automatic detection measured best (with a "Chinese, English" hint, mixed Chinese/English actually came out worse)
                     var req = URLRequest(url: URL(string: "wss://stt-rt.soniox.com/transcribe-websocket")!)
                     req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
                     let t: URLSessionWebSocketTask? = queue.sync {
                         guard !self.stopped else { return nil }
                         let t = self.session.webSocketTask(with: req)
-                        // 实时：不跳过静音（跳过时偶尔把词首吃掉，比如 Vercel 认成 Verso）；重推：跳过，见 replay
+                        // Realtime: don't skip silence (skipping sometimes swallowed the start of a word, e.g. Vercel heard as Verso); replay: skip, see replay
                         self.provider = provider; self.modelID = model; self.task = t; self.skipSilence = self.isReplay
                         return t
                     }
@@ -119,10 +119,10 @@ final class CloudTranscriber: NSObject, URLSessionWebSocketDelegate {
                              URLQueryItem(name: "commit_strategy", value: "vad"),
                              URLQueryItem(name: "include_timestamps", value: "true"),
                              URLQueryItem(name: "include_language_detection", value: "true"),
-                             // 静音 0.7 秒就切一句（默认 1.5 秒）：句子更短，和鼠标操作对得更准
+                             // Split a sentence after 0.7 s of silence (default 1.5 s): shorter sentences line up better with mouse actions
                              URLQueryItem(name: "vad_silence_threshold_secs", value: "0.7"),
                              URLQueryItem(name: "token", value: token)]
-                // 用户只选了一种说话语言：直接告诉服务端；选了几种或没选：自动识别
+                // The user picked exactly one spoken language: tell the server; several or none: auto-detect
                 let spoken = Transcriber.spokenLanguages
                 if spoken.count == 1 { items.append(URLQueryItem(name: "language_code", value: spoken[0])) }
                 c.queryItems = items
@@ -144,13 +144,13 @@ final class CloudTranscriber: NSObject, URLSessionWebSocketDelegate {
         }
     }
 
-    /// 每个麦克风采样缓冲（在录屏的采样队列上调用）：转成 16kHz PCM 攒起来，连上了就按 100 毫秒一块发出去
+    /// Each mic sample buffer (called on the screen recorder's sample queue): convert to 16kHz PCM and accumulate; once connected, send in 100 ms chunks
     func append(_ sb: CMSampleBuffer) {
         guard let pcm = converter.convert(sb) else { return }
         appendPCM16(pcm, at: PCM16Converter.recordingTime(sb, t0: t0))
     }
 
-    /// 16kHz 单声道 16 位 PCM；at：这段音频开头在录制时间轴上的时间（秒）。调试时可以直接喂
+    /// 16kHz mono 16-bit PCM; at: where this audio starts on the recording timeline (s). Can be fed directly when debugging
     func appendPCM16(_ pcm: Data, at t: Double) {
         queue.async {
             if self.firstAudioT == nil { self.firstAudioT = max(0, t) }
@@ -159,12 +159,12 @@ final class CloudTranscriber: NSObject, URLSessionWebSocketDelegate {
         }
     }
 
-    // MARK: 只传说话的部分（ElevenLabs 省钱：按传上去的音频时长计费；一边比划一边说时，大半时间没在说话）
+    // MARK: Send only the speech (saves money on ElevenLabs, which bills by uploaded audio length; when gesturing while talking, most of the time isn't speech)
 
-    /// 本机先判断有没有人在说话：音量比环境底噪高 15 dB 以上、并且最近 6 帧（120 毫秒）里至少 4 帧都这么响才算说话——
-    /// 点鼠标、敲键盘这类短促的声音只有一两帧，不算（底噪自动跟着环境走，麦克风声音小也能判断）。
-    /// 说话时连同前 0.4 秒一起发，停了之后再多发 0.8 秒（不切掉开头和尾音）；其余的静音不发。
-    /// 服务端的时间是“收到的音频”的时间，跳过静音后就和录制时间对不上了：每段开始时记一个对应点，换算回去
+    /// First decide locally whether someone is speaking: louder than the ambient noise floor by 15 dB or more, with at least 4 of the last 6 frames (120 ms) that loud —
+    /// short sounds like mouse clicks and keystrokes last only a frame or two and don't count (the noise floor follows the environment, so a quiet mic still works).
+    /// While speaking, send it along with the preceding 0.4 s, and keep sending 0.8 s after it stops (so the start and the tail aren't cut); the rest of the silence isn't sent.
+    /// Server times are times in "the audio received", which no longer match the recording after skipping silence: note an anchor at the start of each stretch to convert back
     private var frameCarry = Data()
     private var carryT = 0.0
     private var noiseDB = -60.0
@@ -172,13 +172,13 @@ final class CloudTranscriber: NSObject, URLSessionWebSocketDelegate {
     private var loudFrames: [Bool] = []
     private var preRoll: [(t: Double, data: Data)] = []
     private var sending = false
-    private var sentSeconds = 0.0                       // 已经放进待发队列的音频时长（服务端时间）
+    private var sentSeconds = 0.0                       // audio length already queued for sending (server time)
     private var anchors: [(stream: Double, rec: Double)] = []
-    private let frameBytes = 640                        // 20 毫秒
-    /// 只在 ElevenLabs 时跳过静音（按上传的音频计费）。Soniox 按连接时长计费，跳过静音省不了钱，还少了上下文，所以照常全发。
-    /// 用哪家要等令牌回来才知道，在那之前先按跳过处理（缓存着开头 0.4 秒，切换时补上）
+    private let frameBytes = 640                        // 20 ms
+    /// Skip silence only for ElevenLabs (billed by uploaded audio). Soniox bills by connection time, so skipping silence saves nothing and loses context: send everything.
+    /// Which provider isn't known until the token comes back, so skip until then (the first 0.4 s stays buffered and is sent when switching)
     var skipSilence = true
-    /// 整段重推（实时连接出了问题之后）：只推有声音的部分
+    /// Replay of the whole recording (after the realtime connection had a problem): push only the parts with sound
     var isReplay = false
     private var highPass = HighPass()
 
@@ -186,7 +186,7 @@ final class CloudTranscriber: NSObject, URLSessionWebSocketDelegate {
         if frameCarry.isEmpty {
             carryT = t
         } else {
-            // 中途丢了一段麦克风音频（换蓝牙耳机等）：补上静音，后面的时间才对得上
+            // A stretch of mic audio got lost midway (switching to Bluetooth headphones etc.): fill in silence so later times line up
             let expected = carryT + Double(frameCarry.count) / 32_000
             if t - expected > 0.05, t - expected < 5 { frameCarry.append(Data(count: Int((t - expected) * 16_000) * 2)) }
         }
@@ -197,20 +197,20 @@ final class CloudTranscriber: NSObject, URLSessionWebSocketDelegate {
             let ft = carryT
             carryT += 0.02
             guard skipSilence else {
-                if !sending { startSending(at: ft) }   // 刚从“跳过静音”切换过来：补上缓存的开头，记对应点
+                if !sending { startSending(at: ft) }   // just switched from "skip silence": send the buffered start, note an anchor
                 emitFrame(frame, at: ft)
                 continue
             }
-            // 音量（dBFS）
+            // Volume (dBFS)
             var sum = 0.0
             frame.withUnsafeBytes { raw in
-                // 滤掉低频嗡嗡声再算音量（见 HighPass）
+                // Filter out low-frequency hum before measuring volume (see HighPass)
                 for v in raw.bindMemory(to: Int16.self) { let x = Double(highPass.process(Float(v) / 32_768)); sum += x * x }
             }
             let db = 10 * log10(sum / Double(frameBytes / 2) + 1e-12)
-            // 底噪：往下跟得快，往上跟得慢（说话时不会被抬上去）
-            if db > -100 { noiseDB = db < noiseDB ? noiseDB * 0.9 + db * 0.1 : noiseDB + 0.02 }   // 补的静音不算
-            // 重推时宽松一些（比底噪响 10 dB、停 1.2 秒才算说完）：实测这样一个字都不漏，也只推约三成的音频
+            // Noise floor: follows quickly downward, slowly upward (speech doesn't push it up)
+            if db > -100 { noiseDB = db < noiseDB ? noiseDB * 0.9 + db * 0.1 : noiseDB + 0.02 }   // filled-in silence doesn't count
+            // More lenient when replaying (10 dB above the noise floor, speech ends after 1.2 s): measured to miss not a single word while pushing only about 30% of the audio
             loudFrames.append(db > max(noiseDB + (isReplay ? 10 : 15), -60))
             if loudFrames.count > 6 { loudFrames.removeFirst() }
             if loudFrames.filter({ $0 }).count >= 4 { lastSpeechT = ft }
@@ -221,12 +221,12 @@ final class CloudTranscriber: NSObject, URLSessionWebSocketDelegate {
             } else {
                 sending = false
                 preRoll.append((ft, frame))
-                if preRoll.count > 20 { preRoll.removeFirst() }   // 只留最近 0.4 秒
+                if preRoll.count > 20 { preRoll.removeFirst() }   // keep only the last 0.4 s
             }
         }
     }
 
-    /// 开始发送：连同缓存的前 0.4 秒一起发，记下服务端时间和录制时间的对应点
+    /// Start sending: send the buffered preceding 0.4 s too, and note the anchor between server time and recording time
     private func startSending(at ft: Double) {
         sending = true
         let start = preRoll.first?.t ?? ft
@@ -241,13 +241,13 @@ final class CloudTranscriber: NSObject, URLSessionWebSocketDelegate {
         sentSeconds += 0.02
     }
 
-    /// 服务端时间（收到的音频里的位置）→ 录制时间
+    /// Server time (position in the received audio) → recording time
     private func recordingTime(_ streamT: Double) -> Double {
         guard let a = anchors.last(where: { $0.stream <= streamT + 1e-6 }) ?? anchors.first else { return streamT + (firstAudioT ?? 0) }
         return a.rec + (streamT - a.stream)
     }
 
-    /// 停止录制时调用：发出剩下的音频并 commit，等最终结果。成功返回转写；失败返回 nil（调用方改用批量接口或本地）
+    /// Called when recording stops: send the remaining audio and commit, wait for the final result. Returns the transcript on success; nil on failure (the caller falls back to the batch API or local)
     func finish(timeout: Double = 3) async -> TranscriptOutput? {
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
             queue.async {
@@ -256,7 +256,7 @@ final class CloudTranscriber: NSObject, URLSessionWebSocketDelegate {
                 }
                 self.finishCont = c
                 self.committed = true
-                if self.connected { self.flush(final: true) }   // 没连上的话，连上时会补发并 commit
+                if self.connected { self.flush(final: true) }   // if not connected yet, it'll send the backlog and commit on connect
                 self.queue.asyncAfter(deadline: .now() + timeout) {
                     if self.finishCont != nil { self.failure = self.failure ?? Failure.timeout; self.resumeFinish() }
                 }
@@ -273,21 +273,21 @@ final class CloudTranscriber: NSObject, URLSessionWebSocketDelegate {
     }
 
     var error: Error? { queue.sync { failure } }
-    /// 统计用：实际用的转写服务商的代号（c1 / c2，见 Vendor）
+    /// For stats: the alias of the transcription provider actually used (c1 / c2, see Vendor)
     var providerName: String { queue.sync { Vendor.alias(provider.rawValue) } }
-    /// 实际传上去的音频时长（秒）：计费按这个
+    /// Length of audio actually uploaded (s): billing goes by this
     var uploadedSeconds: Double { queue.sync { sentSeconds } }
 
-    /// 不要结果了（录制没开始成功、保存失败）：关掉连接
+    /// The result is no longer wanted (recording failed to start, saving failed): close the connection
     func cancel() {
         queue.sync { stopped = true; task?.cancel(with: .normalClosure, reason: nil) }
         session.invalidateAndCancel()
     }
 
-    // MARK: 发送
+    // MARK: Sending
 
-    /// 按 100 毫秒一块发出去；final：把剩下的全发出去，最后一块带 commit。
-    /// 积压多时（连接建好前缓存的）每 50 毫秒最多发 5 块，约 10 倍速——推太快服务端会断开连接
+    /// Send in 100 ms chunks; final: send everything that's left, with commit on the last chunk.
+    /// With a backlog (buffered before the connection was up), send at most 5 chunks every 50 ms, ~10× speed: pushing too fast makes the server disconnect
     private func flush(final: Bool) {
         guard connected, let task else { return }
         var sent = 0
@@ -305,7 +305,7 @@ final class CloudTranscriber: NSObject, URLSessionWebSocketDelegate {
             }
             return
         }
-        // 刚好没有剩余音频：发一块很短的静音带 commit，让服务端给出最后的结果
+        // No audio left at all: send a very short chunk of silence with commit so the server gives the final result
         if final, !sentCommit { send(task, Data(count: 320), commit: true) }
     }
 
@@ -316,7 +316,7 @@ final class CloudTranscriber: NSObject, URLSessionWebSocketDelegate {
         if commit { sentCommit = true }
         if provider == .soniox {
             task.send(.data(data)) { [weak self] err in if let err { self?.fail(err) } }
-            // 要求把到目前为止的音频都定下来：结果末尾会带一个 <fin> 标记
+            // Ask the server to finalize all audio so far: the result ends with a <fin> marker
             if commit { sendJSON(task, ["type": "finalize"]) }
             return
         }
@@ -331,7 +331,7 @@ final class CloudTranscriber: NSObject, URLSessionWebSocketDelegate {
         task.send(.string(s)) { [weak self] err in if let err { self?.fail(err) } }
     }
 
-    /// 不说话时不发音频，连接上会很久没有数据：每 10 秒保持一下连接（Soniox 20 秒没音频就断开，要发 keepalive；ElevenLabs 发 ping）
+    /// When nobody speaks no audio is sent, so the connection can go a long time without data: keep it alive every 10 s (Soniox disconnects after 20 s without audio, so send keepalive; ElevenLabs: ping)
     private func keepAlive(_ t: URLSessionWebSocketTask) {
         queue.asyncAfter(deadline: .now() + 10) { [weak self] in
             guard let self, self.task === t, !self.gotFinal, self.failure == nil else { return }
@@ -340,9 +340,9 @@ final class CloudTranscriber: NSObject, URLSessionWebSocketDelegate {
         }
     }
 
-    /// Soniox：连上后先发本次会话的配置，之后才能发音频。
-    /// 按下快捷键时在读屏（screenContext）：配置等它读完，最多等到按下后 ScreenContext.configDeadline 秒——
-    /// 这期间的音频照旧缓存着，发完配置一起补发，一点不丢；读不到、来不及的，配置和以前一模一样
+    /// Soniox: once connected, send this session's config first; only then can audio be sent.
+    /// If the screen is being read for the shortcut press (screenContext): the config waits for that read, up to ScreenContext.configDeadline seconds after the press —
+    /// audio in the meantime stays buffered and is sent right after the config, so nothing is lost; if it can't be read or isn't ready in time, the config is exactly as before
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
         queue.async {
             if Transcriber.debug { print("[cloud] open", self.provider, webSocketTask === self.task) }
@@ -352,21 +352,21 @@ final class CloudTranscriber: NSObject, URLSessionWebSocketDelegate {
         }
     }
 
-    /// 等按下时的读屏，最多到按下后 ScreenContext.configDeadline；读完、到点或者没有读屏都回调一次（没有读屏时当场回调 nil）
+    /// Wait for the screen read from the key press, up to ScreenContext.configDeadline after the press; calls back once when done, at the deadline, or with no read (with no read, immediately with nil)
     static func awaitScreen(_ ctx: ScreenContextRead?, _ done: @escaping (ScreenContext.Read?) -> Void) {
         guard let ctx else { done(nil); return }
         DispatchQueue.global(qos: .userInitiated).async { done(ctx.wait(until: ctx.keyDown + ScreenContext.configDeadline)) }
     }
 
-    /// 在 queue 上调
+    /// Called on queue
     private func sendConfig(_ webSocketTask: URLSessionWebSocketTask, screen: ScreenContext.Read?, opened: CFTimeInterval) {
         guard webSocketTask === task, !stopped, failure == nil else { return }
-        // 输入框还在跟踪、还没定下来的学到的词先不带（见 Vocabulary）
+        // Learned words still being tracked in the input box and not settled yet are left out for now (see Vocabulary)
         let vocabulary = Vocabulary.termsForRecognition
         let screenTerms = screen?.source == "none" ? [] : screen?.terms ?? []
         var config = Self.sonioxConfig(model: modelID, vocabulary: vocabulary, screen: screenTerms)
         for (k, v) in Self.debugSonioxConfig { if v is NSNull { config.removeValue(forKey: k) } else { config[k] = v } }
-        // 实际发出去的里面有几个屏幕词（评测的 --soniox 会整个换掉 context）
+        // How many screen terms actually went out (the eval's --soniox replaces context entirely)
         let sent = Set(((config["context"] as? [String: Any])?["terms"] as? [String] ?? []).dropFirst(vocabulary.count))
         screenTermsSent = screenTerms.filter(sent.contains).count
         configWaitMs = Int((CACurrentMediaTime() - opened) * 1000)
@@ -376,17 +376,17 @@ final class CloudTranscriber: NSObject, URLSessionWebSocketDelegate {
         flush(final: committed)
     }
 
-    /// 开流的配置：用户词表在前，按下时屏幕上的词接在后面（没有屏幕词时和以前一模一样）
+    /// The stream config: the user's vocabulary first, on-screen terms from the key press after it (without screen terms it's exactly as before)
     static func sonioxConfig(model: String, vocabulary: [String], screen: [String]) -> [String: Any] {
         var config: [String: Any] = ["model": model, "audio_format": "pcm_s16le", "sample_rate": 16_000,
                                      "num_channels": 1, "enable_language_identification": true]
-        // 用户自定义词表：识别时往这些词上靠
+        // The user's custom vocabulary: recognition leans toward these words
         let terms = ScreenContext.merged(vocabulary: vocabulary, screen: screen)
         if !terms.isEmpty { config["context"] = ["terms": terms] }
         return config
     }
 
-    // MARK: 接收
+    // MARK: Receiving
 
     private func receive(_ t: URLSessionWebSocketTask) {
         t.receive { [weak self] result in
@@ -414,27 +414,27 @@ final class CloudTranscriber: NSObject, URLSessionWebSocketDelegate {
         case "committed_transcript_with_timestamps":
             addSegments(obj)
             if sentCommit && !gotFinal {
-                // commit 之后的这一条就是最后的结果；稍等一下，万一还有一条 VAD 切出来的在路上
+                // The message after commit is the final result; wait a moment in case one more VAD-split message is on its way
                 gotFinal = true
                 queue.asyncAfter(deadline: .now() + 0.08) { self.resumeFinish() }
             }
         case "partial_transcript", "committed_transcript":
             break
         default:
-            // session_time_limit_exceeded（服务商一次会话的时长到了）也当失败：录完用新令牌整段重推，不把截断的结果当成功。
-            // 录音最长 60 分钟，一般碰不到；中途换令牌续接要在 ElevenLabs 上实测过再做
+            // session_time_limit_exceeded (the provider's per-session time limit was reached) also counts as failure: after recording, replay everything with a new token rather than treating the truncated result as success.
+            // Recordings are at most 60 minutes, so this rarely happens; switching tokens midway and continuing needs testing on ElevenLabs first
             if type.contains("error") || ["quota_exceeded", "rate_limited", "queue_overflow", "session_time_limit_exceeded",
                                           "chunk_size_exceeded", "transcriber_error", "commit_throttled"].contains(type) {
                 fail(Failure.server("ElevenLabs", type + " " + ((obj["error"] as? String) ?? (obj["message"] as? String) ?? "")))
             } else if type == "insufficient_audio_activity", sentCommit {
-                gotFinal = true          // 最后一段没有声音：没有更多结果了
+                gotFinal = true          // the last stretch has no sound: no more results coming
                 resumeFinish()
             }
         }
     }
 
-    /// Soniox 的回复：tokens 里 is_final 的是定下来的（以后不会再变），其余是临时的、每次都会重发，不用管。
-    /// finalize 之后收到 <fin> 就是全部结果了
+    /// Soniox's replies: tokens with is_final are settled (they won't change); the rest are provisional and resent every time, so ignore them.
+    /// After finalize, receiving <fin> means the result is complete
     private func handleSoniox(_ obj: [String: Any]) {
         if obj["error_code"] != nil || obj["error_type"] != nil {
             return fail(Failure.server("Soniox", "\(obj["error_type"] ?? obj["error_code"] ?? "") \(obj["error_message"] ?? "")"))
@@ -455,7 +455,7 @@ final class CloudTranscriber: NSObject, URLSessionWebSocketDelegate {
         }
     }
 
-    /// Soniox 的词是拆开的小片（“ pag”“e.”、中文一个字一片、空格单独一片）：先拼回词，再和 ElevenLabs 一样切句
+    /// Soniox's words come in small pieces (" pag" "e.", one piece per Chinese character, spaces as their own piece): join them back into words, then split sentences as for ElevenLabs
     private func addSonioxSegments() {
         func cjk(_ c: Character?) -> Bool {
             guard let v = c?.unicodeScalars.first?.value else { return false }
@@ -466,7 +466,7 @@ final class CloudTranscriber: NSObject, URLSessionWebSocketDelegate {
         for tok in soniox {
             let text = tok["text"] as? String ?? ""
             if let l = tok["language"] as? String { langs[l, default: 0] += 1 }
-            // 识别器没把握的 token：记下它的字在词里的位置（拼音兜底只换含这些字的地方）
+            // Tokens the recognizer is unsure of: note where their characters sit in the word (the pinyin backstop only changes spots containing them)
             let unsure = (tok["confidence"] as? Double).map { $0 < PinyinBackstop.unsureBelow } ?? false
             if !text.trimmingCharacters(in: .whitespaces).isEmpty {
                 confidenceCounts.tokens += 1
@@ -478,13 +478,13 @@ final class CloudTranscriber: NSObject, URLSessionWebSocketDelegate {
                 if !words.isEmpty { words[words.count - 1]["text"] = (words[words.count - 1]["text"] as? String ?? "") + text }
                 continue
             }
-            /// 这个 token 拼进第 i 个词之前，那个词已经有 base 个字
+            /// Before this token is joined onto word i, that word already has base characters
             func markUnsure(_ i: Int, base: Int) {
                 guard unsure else { return }
                 let at = text.enumerated().filter { !$0.element.isWhitespace }.map { base + $0.offset }
                 words[i]["unsureIdx"] = (words[i]["unsureIdx"] as? [Int] ?? []) + at
             }
-            // 只有标点的片段（“，”“。”）跟在前一个词后面，时间不算（停顿后才给出的逗号会被当成下一句的开头）
+            // Punctuation-only pieces ("，" "。") attach to the previous word and their time doesn't count (a comma given after a pause would otherwise be taken as the start of the next sentence)
             let punctuationOnly = !text.unicodeScalars.contains { CharacterSet.letters.union(.decimalDigits).contains($0) }
             if punctuationOnly, !words.isEmpty {
                 words[words.count - 1]["text"] = (words[words.count - 1]["text"] as? String ?? "") + text
@@ -510,7 +510,7 @@ final class CloudTranscriber: NSObject, URLSessionWebSocketDelegate {
         addSegments(obj)
     }
 
-    /// 自检用：一串 Soniox 的 token（和服务端发来的一样，带 confidence）→ 切好的句子
+    /// For self-checks: a list of Soniox tokens (as the server sends them, with confidence) → split sentences
     static func segmentsForCheck(_ tokens: [[String: Any]]) -> [SpeechSegment] {
         let c = CloudTranscriber(t0: 0)
         defer { c.session.invalidateAndCancel() }
@@ -521,25 +521,25 @@ final class CloudTranscriber: NSObject, URLSessionWebSocketDelegate {
         }
     }
 
-    /// 一条最终结果 → 按句末标点切成句子，时间加上本次会话的起点
+    /// One final result → split into sentences at sentence-ending punctuation, with this session's start added to the times
     private func addSegments(_ obj: [String: Any]) {
         if let l = obj["language_code"] as? String, !l.isEmpty { language = l }
         guard let words = obj["words"] as? [[String: Any]], !words.isEmpty else { return }
 
         var text = "", start: Double?, end = 0.0
-        var unsure: [Int] = []   // 识别器没把握的字在 text 里的位置
+        var unsure: [Int] = []   // positions in text of characters the recognizer is unsure of
         func emit() {
             defer { unsure = [] }
             let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            // 整句只是语气词（“呃......”“um”）：不要
+            // The whole sentence is just a filler ("呃......" "um"): drop it
             let bare = t.lowercased().unicodeScalars.filter { CharacterSet.letters.union(.decimalDigits).contains($0) }.map(String.init)
             let filler = !bare.isEmpty && (bare.allSatisfy { Transcriber.oneCharFillers.contains($0) }
                                            || ["um", "uh", "er", "erm", "hmm", "mm", "ah"].contains(bare.joined()))
             if let s = start, !bare.isEmpty, !filler {
-                // 繁转简只用于中文：日文（含假名）的汉字不能转
+                // Traditional → simplified only applies to Chinese: kanji in Japanese (with kana) must not be converted
                 let japanese = (language ?? "").hasPrefix("ja") || t.unicodeScalars.contains { (0x3040...0x30FF).contains($0.value) }
                 let final = japanese ? t : Transcriber.toSimplifiedIfNeeded(t)
-                // 位置按去掉开头空白后的 text 算；繁转简改了字数（极少）就不记，兜底不做
+                // Positions count in text with the leading whitespace removed; if traditional → simplified changed the length (rare), don't record them, and the backstop is skipped
                 let lead = text.prefix { $0.isWhitespace || $0.isNewline }.count
                 let at = unsure.map { $0 - lead }.filter { $0 >= 0 && $0 < t.count }
                 segments.append(SpeechSegment(start: recordingTime(s), end: recordingTime(max(end, s)), text: final,
@@ -547,14 +547,14 @@ final class CloudTranscriber: NSObject, URLSessionWebSocketDelegate {
             }
             text = ""; start = nil
         }
-        // 切句：句末标点处，或者两个词之间停了 1 秒以上（批量接口一整段返回，只靠标点会把隔了很久的话连在一起）
+        // Split sentences at sentence-ending punctuation, or where there's a pause of over 1 s between two words (the batch API returns one long block; punctuation alone would join speech separated by long gaps)
         let enders: Set<Character> = ["。", "！", "？", "!", "?"]
         for w in words {
             var piece = w["text"] as? String ?? ""
             let kind = w["type"] as? String ?? "word"
             var ws = w["start"] as? Double, we = w["end"] as? Double
-            // 偶尔会把上一句的句号和隔了很久才说的下一句粘成一个“词”（如 “。OK，OK。”，时间横跨中间的静音）：
-            // 句号归上一句、在这里断开；剩下的如果短却拖得很长，说话多半在这段时间的最后，按字数估一个开始时间
+            // Occasionally the previous sentence's period and the next sentence, said much later, get stuck together as one "word" (e.g. "。OK，OK。", its time spanning the silence in between):
+            // the period goes with the previous sentence and we split here; if what's left is short but stretched out, the speech was most likely at the end of that span, so estimate a start time from its length
             var dropped = 0
             if kind == "word", let first = piece.first, enders.contains(first), piece.count > 1 {
                 text += String(first)
@@ -594,15 +594,15 @@ final class CloudTranscriber: NSObject, URLSessionWebSocketDelegate {
         c?.resume()
     }
 
-    // MARK: 令牌、批量接口
+    // MARK: Tokens, batch API
 
-    /// 临时令牌：向我们的后台要（服务商的 Key 只在后台），后台同时告诉用哪家、哪个模型。
-    /// 开发时设了环境变量 SONIOX_API_KEY / ELEVENLABS_API_KEY 就直接向服务商换：要同时设 SAYHERE_DIRECT=1（评测命令指定了服务商时不用）。
-    /// 只有 Key 不算：从开发者终端 open 起来的 App 会继承终端里的 Key，悄悄绕开后台（遇到过）
+    /// Temporary token: requested from our backend (the provider keys live only on the backend), which also says which provider and model to use.
+    /// In development, with SONIOX_API_KEY / ELEVENLABS_API_KEY set, get it directly from the provider: SAYHERE_DIRECT=1 must be set too (not needed when an eval command names a provider).
+    /// A key alone isn't enough: an app opened from a developer's terminal inherits the terminal's keys and would silently bypass the backend (this happened)
     static func token(recording: String? = nil) async throws -> (Provider, String, String, Int?) {
         var env = ProcessInfo.processInfo.environment
         if debugProvider == nil, env["SAYHERE_DIRECT"] != "1" { env["SONIOX_API_KEY"] = nil; env["ELEVENLABS_API_KEY"] = nil }
-        // 评测指定了服务商（--cloud-stream --provider）：只走这一家。ElevenLabs 后台只在 Soniox 出错时才给，所以要本机的 Key
+        // The eval named a provider (--cloud-stream --provider): use only that one. The backend only hands out ElevenLabs when Soniox errors, so a local key is needed
         if debugProvider == .elevenlabs, (env["ELEVENLABS_API_KEY"] ?? "").isEmpty {
             throw Failure.server("ElevenLabs", "--provider elevenlabs 需要环境变量 ELEVENLABS_API_KEY")
         }
@@ -632,15 +632,15 @@ final class CloudTranscriber: NSObject, URLSessionWebSocketDelegate {
             return (.elevenlabs, t, defaultModel(.elevenlabs), nil)
         }
         let r = try await Backend.sttToken(recording: recording)
-        // 老版本后台不返回 provider：那时只有 ElevenLabs
+        // Older backends don't return provider: back then there was only ElevenLabs
         let provider = r.provider.flatMap(Provider.init(rawValue:)) ?? .elevenlabs
         return (provider, r.token, r.model ?? defaultModel(provider), r.maxSeconds)
     }
 
-    /// 实时连接中途出了问题时：拿新令牌，把录好的音频重推一遍。
-    /// 只推有声音的部分（静音跳过，时间对得上）；Soniox 大约按实时速度处理，推得再快也要等它处理完，
-    /// 所以等结果的时间按推上去的时长算：2 分钟的录音里说了 40 秒话，约 40 秒出结果
-    /// recording：这段录制的编号（要令牌时带上：后台按录制算试用字数，重推、重新转写都算同一段，不会多扣）
+    /// When the realtime connection had a problem midway: get a new token and replay the recorded audio.
+    /// Only the parts with sound are pushed (silence skipped, times still line up); Soniox processes at roughly realtime speed, so however fast we push we wait for it to finish,
+    /// and the wait is scaled to the length pushed: a 2-minute recording with 40 s of speech gives a result in about 40 s
+    /// recording: this recording's ID (sent with the token request: the server meters trial words and clean-ups per recording, so the replay and re-transcriptions count as the same one)
     static func replay(audioURL: URL, recording: String? = nil) async throws -> TranscriptOutput {
         let samples = try await AudioLoader.loadSamples(from: audioURL)
         var pcm = samples.map { Int16(max(-1, min(1, $0)) * 32_767) }
@@ -655,7 +655,7 @@ final class CloudTranscriber: NSObject, URLSessionWebSocketDelegate {
             let n = min(3_200, data.count - i)
             c.appendPCM16(data.subdata(in: i..<(i + n)), at: Double(i / 2) / 16_000)
             i += n
-            if c.error != nil { break }   // 连接已经出错：不再接着推（长录音要推好几分钟），下面马上带着错误返回
+            if c.error != nil { break }   // the connection already errored: stop pushing (a long recording takes minutes to push) and return with the error right below
             try await Task.sleep(nanoseconds: 12_500_000)
         }
         let pushed = CACurrentMediaTime() - begin

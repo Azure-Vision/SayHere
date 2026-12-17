@@ -1,16 +1,17 @@
 import SwiftUI
 
-// 设置向导最后一屏：
-// - 顶上：你现在在用 Pro 试用（14 天或 5,000 字，先到为准，不用绑卡），试用结束后自动转为免费版，功能都在，只是慢一些、没那么准；
-// - 两张卡片对比：免费版（本机转写，边说边指和截图都有，没有 AI 整理）/ Pro（云端边说边转、AI 整理、录得更长）；
-// - Pro 卡片底下：按月 / 按年（省 20%）、价格、“现在升级”（打开结账页）；右下角主按钮“开始使用”（接着试用）。
-// 配色：
-// Pro 卡片淡红底、红色描边、名字和标签是信号红；有的打绿勾，免费版没有的是红叉，一眼看出差别。
-// 还是不用品牌红渐变和实心红按钮（用户觉得向导里亮红按钮太跳）：“现在升级”是红色描边。
-// 只在 Pro 试用中显示（OnboardingModel.planStepApplies）；已付费、后台没开收费的，“试一次”之后直接完成。
+// The setup wizard's last screen:
+// - Top: you're on the Pro trial (14 days or 5,000 words, whichever comes first, no card needed); after the trial it moves to Free automatically, every feature stays,
+//   just slower and less accurate;
+// - Two cards compared: Free (on-device transcription, Talk & point and screenshots included, no AI cleanup) / Pro (cloud transcription as you talk, AI cleanup, longer recordings);
+// - Below the Pro card: monthly / yearly (save 20%), price, "Upgrade Now" (opens the checkout page); bottom-right primary button "Start Using Say Here" (keeps the trial going).
+// Colors:
+// the Pro card has a light-red background, a red outline, and its name and tag in signal red; included features get a green check, what Free lacks a red cross, so the difference is obvious.
+// Still no brand red gradient or solid red button (bright red buttons are too loud in the wizard): "Upgrade Now" has a red outline.
+// Shown only during the Pro trial (OnboardingModel.planStepApplies); for paid users, or when the backend hasn't turned billing on, the wizard finishes right after "Try it once".
 
 extension OnboardingModel {
-    /// 最后一屏要不要出现：登录功能开着、后台给了套餐、现在是 Pro 试用
+    /// Whether the last screen appears: sign-in is on, the backend sent a plan, and it's currently the Pro trial
     static var planStepApplies: Bool {
         Features.account && Account.shared.plan?.isTrial == true
     }
@@ -24,7 +25,7 @@ struct OnboardingPlanView: View {
         let p = account.plan
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
-                // 按月 / 按年放在标题右边（整页的选择；放进 Pro 卡片会把价格挤成两行）
+                // Monthly / yearly sits right of the title (a choice for the whole page; inside the Pro card it would squeeze the price onto two lines)
                 HStack(alignment: .center, spacing: 12) {
                     Text(p?.isTrial == true ? L.t("onb.plan.title") : L.t("onb.plan.titleOther"))
                         .font(.system(size: 24, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
@@ -33,7 +34,7 @@ struct OnboardingPlanView: View {
                 }
                 if let p, p.isTrial {
                     let first = L.t("onb.plan.trialLine", 14, Fmt.number(p.trialWordsLimit ?? 5000))
-                    Text(first + (first.hasSuffix("。") ? "" : " ") + L.t("onb.plan.after"))   // 中文、日文句号后面不加空格
+                    Text(first + (first.hasSuffix("。") ? "" : " ") + L.t("onb.plan.after"))   // No space after a Chinese or Japanese full stop
                         .font(.system(size: 13.5)).foregroundStyle(Palette.muted).lineSpacing(1.5).fixedSize(horizontal: false, vertical: true)
                 } else {
                     Text(L.t("onb.plan.after")).font(.system(size: 14)).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
@@ -41,7 +42,7 @@ struct OnboardingPlanView: View {
             }
             .padding(.bottom, 16)
             HStack(alignment: .top, spacing: 16) {
-                // 两边列同样的功能：免费版没有的打叉（不写成“没有 AI 整理”再打叉，双重否定）；时长上限用中性的时钟
+                // Both sides list the same features: what Free lacks gets a cross (not "no AI cleanup" plus a cross, a double negative); the length limit gets a neutral clock
                 card(name: L.t("onb.plan.free"), tag: L.t("onb.plan.freeTag"), strong: false, rows: [
                     (.yes, L.t("onb.plan.point")), (.yes, L.t("onb.plan.local")),
                     (.no, L.t("onb.plan.cloud")), (.no, L.t("onb.plan.cleanup")),
@@ -61,7 +62,7 @@ struct OnboardingPlanView: View {
         .foregroundStyle(Palette.ink)
     }
 
-    /// 一张卡片：名字、右上角小标签、一列有（绿勾）/ 没有（红叉）；strong：Pro（淡红底、红色描边、名字和标签是红的）
+    /// One card: name, small tag at the top right, a list of included (green check) / not included (red cross); strong: Pro (light-red background, red outline, red name and tag)
     private func card<Extra: View>(name: String, tag: String?, strong: Bool, rows: [(PlanMark, String)],
                                    @ViewBuilder extra: () -> Extra) -> some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -99,13 +100,13 @@ struct OnboardingPlanView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(ZStack {
             shape.fill(Palette.surface)
-            if strong { shape.fill(Palette.red.opacity(0.05)) }   // 白底上叠一层很淡的红
+            if strong { shape.fill(Palette.red.opacity(0.05)) }   // A very faint red over the white background
         })
         .overlay(shape.strokeBorder(strong ? Palette.red.opacity(0.6) : Palette.line, lineWidth: strong ? 1.5 : 1))
         .shadow(color: Palette.red.opacity(strong ? 0.1 : 0), radius: 14, y: 6)
     }
 
-    /// 免费版卡片底下：$0 / 月、一直免费（和 Pro 那边的价格对齐）
+    /// Below the Free card: $0 / month, free forever (aligned with the price on the Pro side)
     private var freePrice: some View {
         VStack(alignment: .leading, spacing: 10) {
             Rectangle().fill(Palette.line).frame(height: 1).padding(.top, 14)
@@ -119,7 +120,7 @@ struct OnboardingPlanView: View {
         }
     }
 
-    /// Pro 卡片底下：按月 / 按年、价格、“现在升级”（打开结账页；打开了就走完向导）
+    /// Below the Pro card: monthly / yearly, price, "Upgrade Now" (opens the checkout page; once it's open, the wizard is finished)
     private func upgrade(_ p: Account.Plan?) -> some View {
         let pct = PlanText.eduPercent(p?.discount)
         let year = interval == "year"
@@ -139,9 +140,9 @@ struct OnboardingPlanView: View {
                 Spacer(minLength: 0)
                 Button {
                     Task {
-                        // 真打开了结账页（或客户中心）才算走完；401（要重新登录）、出错时向导留着
-                        // 结账页开在浏览器里：不把 App 拉回前面（付完款回来会打开账户页）。
-                        // 等结账页的时候用户可能已经点了“开始使用”或者关了向导：那就不再重复收尾
+                        // Only counts as finished if the checkout page (or customer portal) really opened; on 401 (sign in again) or an error the wizard stays
+                        // The checkout page opens in the browser: don't pull the app back to the front (coming back after paying opens the Account page).
+                        // While waiting for the checkout page the user may already have clicked "Start Using Say Here" or closed the wizard: then don't wrap up a second time
                         if await account.checkout(interval), Onboarding.shared.isShowing { Onboarding.shared.finish(openHome: false) }
                     }
                 } label: {
@@ -158,11 +159,11 @@ struct OnboardingPlanView: View {
     }
 }
 
-/// 描边的次要按钮（“现在升级”）：白底红字红边（和 Pro 卡片一个颜色；不用实心红，右下角“开始使用”才是主按钮），按下变淡
+/// Outlined secondary button ("Upgrade Now"): red text and red border on white (the Pro card's color; not solid red, since "Start Using Say Here" at the bottom right is the primary button), fades when pressed
 private struct OutlineButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.system(size: 13.5, weight: .semibold))
-            .foregroundStyle(Palette.cross)   // 浅色时深一点的红：白底上的字对比度够
+            .foregroundStyle(Palette.cross)   // A darker red in light mode: enough contrast for text on white
             .padding(.horizontal, 18).frame(height: 34)
             .background(Capsule().fill(Palette.surface))
             .overlay(Capsule().strokeBorder(Palette.cross.opacity(0.85), lineWidth: 1.2))

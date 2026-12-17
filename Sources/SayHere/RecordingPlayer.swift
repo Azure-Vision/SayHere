@@ -1,12 +1,13 @@
 import AVKit
 import SwiftUI
 
-/// 录屏就在记录详情里放。
-/// - 系统的播放条（AVPlayerView 的 inline 样式）：拖进度、音量、倍速、全屏；出现时就拿到键盘焦点，空格暂停 / 继续；
-///   鼠标在视频上滚轮照样滚动详情
-/// - 圆角、细边框，和详情里的截图一样；大小按视频实际的宽高比算（最高 360pt），竖屏录的窄一些、居中
-/// - 收起、关掉详情就停；开始录音时也暂停（外放的声音会被麦克风录进去）
-/// - 打不开（文件坏了、被删了）就说一句；要拿文件还是用详情底部的“在 Finder 中显示”
+/// The screen recording plays right in the recording details.
+/// - The system playback bar (AVPlayerView's inline style): scrubbing, volume, speed, full screen; it takes keyboard focus when it appears,
+///   Space pauses / resumes; the scroll wheel over the video still scrolls the details
+/// - Rounded corners and a thin border, same as the screenshots in the details; size follows the video's actual aspect ratio
+///   (at most 360pt tall), portrait recordings narrower and centered
+/// - Stops when collapsed or the details close; also pauses when recording starts (sound from the speakers would be picked up by the mic)
+/// - If it can't be opened (file corrupt or deleted) it says so; to get the file, still use "Show in Finder" at the bottom of the details
 struct RecordingPlayer: View {
     @StateObject private var playback: RecordingPlayback
     static let maxHeight: CGFloat = 360
@@ -24,8 +25,9 @@ struct RecordingPlayer: View {
                     .background(MP.soft)
                     .card()
             } else {
-                // 按视频的宽高比定大小，不留黑边：横屏的占满可用宽度（太高就按最高 360 缩），竖屏的窄一些、居中。
-                // 读到实际比例之前先不显示（免得按猜的比例画一下再跳）
+                // Size by the video's aspect ratio, no black bars: landscape fills the available width (scaled down to the 360 max if too tall),
+                // portrait narrower and centered.
+                // Don't show it until the actual ratio is known (so it doesn't draw at a guessed ratio and then jump)
                 ZStack {
                     Color.black
                     PlayerView(player: playback.player)
@@ -43,25 +45,26 @@ struct RecordingPlayer: View {
 }
 
 private extension View {
-    /// 圆角、细边框，和详情里的截图一样
+    /// Rounded corners and a thin border, same as the screenshots in the details
     func card() -> some View {
         clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(MP.line, lineWidth: 1))
     }
 }
 
-/// 一段录屏的播放器（跟着详情里的播放区一起建、一起没）。所有开着的放在一张弱引用表里，开始录音时一起暂停
+/// Player for one screen recording (created and dropped with the playback area in the details). All open ones are kept in a weak table and paused
+/// together when recording starts
 @MainActor
 final class RecordingPlayback: ObservableObject {
     let player: AVPlayer
-    @Published private(set) var aspect: CGFloat = 16 / 10   // 宽 / 高，读到视频轨之前先按常见的屏幕比例
+    @Published private(set) var aspect: CGFloat = 16 / 10   // width / height; a common screen ratio until the video track is read
     @Published private(set) var failed = false
-    @Published private(set) var sized = false   // 读到视频的实际宽高比了（读不到也算，按默认比例）
+    @Published private(set) var sized = false   // the video's actual aspect ratio has been read (unreadable counts too, using the default ratio)
     private var status: NSKeyValueObservation?
 
     private static let open = NSHashTable<AVPlayer>.weakObjects()
 
-    /// 开始录音时叫（AppDelegate）：所有正在放的录屏都暂停
+    /// Called when recording starts (AppDelegate): pauses every screen recording that's playing
     static func pauseAll() {
         for p in open.allObjects where p.rate != 0 { p.pause() }
     }
@@ -77,7 +80,7 @@ final class RecordingPlayback: ObservableObject {
             DispatchQueue.main.async { MainActor.assumeIsolated { if bad { self?.failed = true } } }
         }
         Task { [weak self] in
-            // 竖着录的、外接竖屏：按视频轨实际的方向算宽高比
+            // Recorded in portrait, external portrait display: compute the aspect ratio from the video track's actual orientation
             if let track = try? await item.asset.loadTracks(withMediaType: .video).first,
                let loaded = try? await track.load(.naturalSize, .preferredTransform) {
                 let r = CGRect(origin: .zero, size: loaded.0).applying(loaded.1)
@@ -89,7 +92,7 @@ final class RecordingPlayback: ObservableObject {
     }
 }
 
-/// 系统的播放视图。关掉时停下（免得详情关了声音还在放）
+/// The system playback view. Stops when torn down (so the sound doesn't keep playing after the details close)
 private struct PlayerView: NSViewRepresentable {
     let player: AVPlayer
 
@@ -98,11 +101,11 @@ private struct PlayerView: NSViewRepresentable {
         v.player = player
         v.controlsStyle = .inline
         v.showsFullScreenToggleButton = true
-        v.speeds = AVPlaybackSpeed.systemDefaultSpeeds   // 倍速：录得长的可以快放
-        v.allowsPictureInPicturePlayback = false   // 画中画会比详情活得久，关掉详情时不好收
+        v.speeds = AVPlaybackSpeed.systemDefaultSpeeds   // playback speed: long recordings can be sped up
+        v.allowsPictureInPicturePlayback = false   // picture in picture would outlive the details and be hard to clean up when they close
         v.videoGravity = .resizeAspect
-        v.allowsVideoFrameAnalysis = false   // 暂停时不在画面上找文字（省电，也不挡点击和滚轮）
-        v.updatesNowPlayingInfoCenter = false   // 不当系统的“正在播放”：键盘上的播放键、耳机不会把它放起来
+        v.allowsVideoFrameAnalysis = false   // don't look for text in the frame while paused (saves power, and doesn't block clicks and scrolling)
+        v.updatesNowPlayingInfoCenter = false   // not the system's "Now Playing": the keyboard's play key and headphones won't start it
         return v
     }
 
@@ -116,13 +119,15 @@ private struct PlayerView: NSViewRepresentable {
     }
 }
 
-/// 系统播放视图里面的几层会把滚轮吃掉：鼠标停在视频上时详情滚不动（播放器占了上面一大块）。
-/// 滚轮事件找落点时把自己当落点，再整个交给外面的滚动区；点击、拖进度条、悬停这些照旧交给播放器
+/// Some layers inside the system playback view eat scroll wheel events: with the mouse over the video,
+/// the details won't scroll (the player takes up a big area at the top).
+/// When hit-testing a scroll event, claim it ourselves and hand the whole event to the enclosing scroll view;
+/// clicks, scrubbing and hover still go to the player
 private final class ScrollThroughPlayerView: AVPlayerView {
     private var focused = false
 
-    /// 第一次出现时拿到键盘焦点：空格就是暂停 / 继续，左右方向键快退快进。
-    /// 只拿一次：进出全屏时也会换窗口，那时再抢焦点会把详情里选中的文字弄掉
+    /// Take keyboard focus the first time it appears: Space pauses / resumes, left and right arrows skip back and forward.
+    /// Only once: entering and leaving full screen also changes windows, and grabbing focus then would clear text selected in the details
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard !focused, let w = window else { return }

@@ -1,11 +1,12 @@
 import AppKit
 import SwiftUI
 
-/// 登录按钮：“用 Google 继续”“用邮箱继续”，一样大、一样中性的一对（设置向导的登录这一步、设置 → 账户没登录时）。
-/// Google 按钮照 Google 的登录品牌规范（Sign in with Google branding guidelines）的中性样式：
-/// - 官方的彩色 G：Resources/SignIn/google-g*.png，取自 Google 官方 GoogleSignIn SDK 的图，不自己画
-/// - 浅色：白底 #FFFFFF、1px 描边 #747775、字 #1F1F1F；深色：底 #131314、描边 #8E918F、字 #E3E3E3；字重 medium
-/// 邮箱按钮同一个样式，配信封图标。信号红留给我们自己的主要操作，第三方登录不用
+/// Sign-in buttons: "Continue with Google" and "Continue with email", an equally sized,
+/// equally neutral pair (the onboarding sign-in step, and Settings → Account when signed out).
+/// The Google button follows the neutral style of Google's sign-in branding rules (Sign in with Google branding guidelines):
+/// - the official colored G: Resources/SignIn/google-g*.png, taken from the images in Google's official GoogleSignIn SDK, not drawn ourselves
+/// - light: white background #FFFFFF, 1px outline #747775, text #1F1F1F; dark: background #131314, outline #8E918F, text #E3E3E3; medium font weight
+/// The email button uses the same style with an envelope icon. Signal red is kept for our own primary actions, not used for third-party sign-in
 struct SignInButtons: View {
     var width: CGFloat = 250
     var height: CGFloat = 38
@@ -24,7 +25,7 @@ struct SignInButtons: View {
     }
 }
 
-/// Google 规范里的颜色（跟着深浅色变）
+/// Colors from Google's guidelines (following light / dark mode)
 private enum ProviderColors {
     static func dyn(_ light: UInt32, _ dark: UInt32) -> Color {
         Color(NSColor(name: nil) { a in
@@ -55,7 +56,7 @@ private struct ProviderButton<Icon: View>: View {
             .frame(width: width, height: height)
             .foregroundStyle(ProviderColors.text)
             .background(Capsule().fill(ProviderColors.fill))
-            // 悬停 / 按下：盖一层很淡的字色（Google 规范里的 state layer）
+            // Hover / pressed: a very faint layer of the text color (the state layer in Google's guidelines)
             .overlay(Capsule().fill(ProviderColors.text.opacity(hover ? 0.08 : 0)))
             .overlay(Capsule().strokeBorder(ProviderColors.border, lineWidth: 1))
             .contentShape(Capsule())
@@ -71,11 +72,11 @@ private struct PressFade: ButtonStyle {
     }
 }
 
-/// Google 的彩色 G（官方图，18pt；@2x / @3x 给高分屏）
+/// Google's colored G (official image, 18pt; @2x / @3x for high-res screens)
 private struct GoogleG: View {
     private static let image: NSImage? = {
         if let i = Bundle.main.image(forResource: "google-g") { return i }
-        // 直接跑编译出来的可执行文件（截图预览）时没有 App 包：从源码目录读
+        // Running the built executable directly (screenshot preview) has no app bundle: read from the source folder
         let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Resources/SignIn")
         return NSImage(contentsOf: dir.appendingPathComponent("google-g@3x.png"))

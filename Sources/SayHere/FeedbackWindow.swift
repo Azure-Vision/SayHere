@@ -1,9 +1,10 @@
 import AppKit
 import SwiftUI
 
-/// “发送反馈”窗口：右键菜单“发送反馈…”、主窗口侧边栏和“关于”页都能打开。
-/// 留言（必填）+ 联系方式（可选）+ 可选附上最近一次录制；会自动附上最近 10 次录制的诊断记录（只有耗时、转写方式、出错原因，不含内容）。
-/// 发不出去时（断网、后台接口还没上线）给出提示，可以重试，或者复制诊断信息用别的方式发给我们。
+/// The "Send Feedback" window: opened from the context menu's "Send Feedback…", the main window's sidebar and the "About" page.
+/// Message (required) + contact (optional) + optionally the latest recording; diagnostics of the last 10 recordings are attached automatically
+/// (only timings, transcription method and error reasons, no content).
+/// When it can't be sent (offline, backend endpoint not live yet) it says so, with retry, or copy the diagnostics to send them to us another way.
 @MainActor
 final class FeedbackWindow: NSObject, NSWindowDelegate {
     static let shared = FeedbackWindow()
@@ -32,7 +33,7 @@ final class FeedbackWindow: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
-        window = nil   // 下次打开是空白的新表单
+        window = nil   // next time it opens as a blank new form
     }
 }
 
@@ -45,7 +46,7 @@ final class FeedbackModel: ObservableObject {
     @Published var attach = false
     @Published var phase = Phase.editing
     @Published var copied = false
-    /// 最近一次录制（不管处理成功没有：卡在转写中的那次正是最需要看的）
+    /// The latest recording (whether or not it processed successfully: the one stuck in transcription is exactly the one most worth seeing)
     let latest: (dir: URL, date: Date, preview: String?)?
 
     init() {
@@ -70,7 +71,7 @@ final class FeedbackModel: ObservableObject {
         }
     }
 
-    /// 发不出去时的退路：留言、联系方式和诊断记录整理成一段文字复制下来
+    /// Fallback when it can't be sent: copy the message, contact and diagnostics as one block of text
     func copyDiagnostics() {
         var body: [String: Any] = ["message": message, "version": Telemetry.version,
                                    "os": ProcessInfo.processInfo.operatingSystemVersionString, "diagnostics": Feedback.recentDiagnostics()]
@@ -122,7 +123,7 @@ struct FeedbackView: View {
             .padding(.bottom, 22)
 
             label(L.t("fb.message"))
-            // 输入框外观（悬停、焦点环）见 Fields.swift
+            // Field appearance (hover, focus ring): see Fields.swift
             InkTextEditor(text: $model.message, placeholder: L.t("fb.messagePlaceholder"), focus: $messageFocused)
                 .frame(height: 170)
                 .padding(.bottom, 18)

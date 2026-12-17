@@ -3,29 +3,29 @@ import ApplicationServices
 import NaturalLanguage
 import ScreenCaptureKit
 
-/// 按下快捷键那一刻，读用户多半要回应的屏幕文字，切成词交给语音识别（Soniox `context.terms`）。
+/// At the moment the shortcut is pressed, read the screen text the user is most likely responding to and split it into terms for speech recognition (Soniox `context.terms`).
 ///
-/// 为什么：屏幕上明明写着的常用词会被听成同音的另一个词（内测→那一侧、问一下→炖一下、本机→本期、密钥→迷药）。
-/// 根源是识别器不知道用户在回什么；评测里把输入框上面那条消息切词放进 terms，能复现的 4 个真实错例全改对，
-/// 其余录音的错字也少了。
+/// Why: common words plainly written on screen get heard as a homophone (内测→那一侧, 问一下→炖一下, 本机→本期, 密钥→迷药).
+/// The root cause is that the recognizer doesn't know what the user is replying to; in the eval, putting the terms of the message above the input box into terms fixed all 4 reproducible real errors,
+/// and the other recordings had fewer errors too.
 ///
-/// 读什么（只读光标所在的那一个窗口，只在按下的那一刻；没录音时从不读）：
-/// - 辅助功能：从焦点输入框往上，一层层看前面的兄弟节点，收输入框上沿以上、和输入框同一栏的文字（聊天里就是正在回的那段对话），
-///   ≤1,500 字、≤0.15 秒；窗口标题；选中的文字；输入框里光标前后的字（文档、终端里就是光标附近的内容）。
-/// - 辅助功能读不到或不到 80 字（微信 4.x 什么都不暴露、Electron 的网页树还没建好）：截那一栏做 OCR（约 0.3–0.6 秒）。
+/// What it reads (only the window with the cursor, only at the moment of the press; never when not recording):
+/// - Accessibility: from the focused input box upward, look at preceding siblings level by level, collecting text above the input box's top edge in the same column (in a chat, the conversation being replied to),
+///   ≤1,500 characters, ≤0.15 s; the window title; selected text; the text around the caret in the input box (in documents and terminals, the content near the cursor).
+/// - When Accessibility gives nothing or under 80 characters (WeChat 4.x exposes nothing, Electron's web tree isn't built yet): capture that column and OCR it (~0.3–0.6 s).
 ///
-/// 什么都不读的情况（和以前完全一样）：没有辅助功能权限（没法确认焦点不是密码框）、焦点是密码框或受保护内容、
-/// 最前面是密码管理器、焦点在搜索框、焦点不是输入框、读不到能用的字。窗口里看到密码框时不截图（截图会带上“显示密码”后的明文）。
-/// 每个词再过一遍 CorrectionRules.looksLikeSecret（像密钥、令牌、编号的不要）、长数字串、网址、邮箱都不要。
+/// When nothing is read (exactly as before): no Accessibility permission (can't confirm the focus isn't a password field), the focus is a password field or protected content,
+/// a password manager is frontmost, the focus is in a search field, the focus isn't an input box, no usable text. No screenshot when a password field is seen in the window (it would capture the plain text after "Show password").
+/// Each term also goes through CorrectionRules.looksLikeSecret (anything like a key, token or ID number is dropped); long digit strings, URLs and emails are dropped too.
 ///
-/// 词只发给语音识别服务商（App 直连，不经过我们的服务器）；本机在录制文件夹里存一份 .screen-context.json（拼音兜底、重新转写用）。
-/// .diag.json 里只记数字：从哪读的、几个词、读了多久、开流等了多久。
+/// Terms go only to the speech recognition provider (the app connects directly, not through our servers); a copy is saved locally in the recording folder as .screen-context.json (for the pinyin backstop and re-transcribing).
+/// .diag.json records only numbers: where it was read from, how many terms, how long the read took, how long the stream waited.
 enum ScreenContext {
-    /// 开流的配置最多等到按下后这么久（音频在连上之前本来就缓存着，晚发配置不丢音，停止后出结果的时间不变）
+    /// The stream config waits at most this long after the press (audio is buffered until connected anyway; sending the config later loses no audio and doesn't change how soon results arrive after stop)
     static let configDeadline: Double = 0.7
-    /// 读屏整体的上限（OCR 晚于 configDeadline 才完的，只给停止后的拼音兜底用）
+    /// Overall cap for the screen read (OCR finishing after configDeadline is only used for the pinyin backstop after stop)
     static let readDeadline: Double = 1.6
-    /// 停止后拼音兜底最多等读屏到按下后这么久（很短的录音不多等）
+    /// After stop, the pinyin backstop waits for the screen read up to this long after the press (very short recordings don't wait longer)
     static let stopWait: Double = 1.0
     static let axBudget: Double = 0.15
     static let maxColumnChars = 1_500
@@ -33,17 +33,17 @@ enum ScreenContext {
     static let caretBefore = 600, caretAfter = 300
     static let maxTerms = 100
 
-    // MARK: - 结果
+    // MARK: - Result
 
-    /// 读的结果。读到的原文（标题、选中的、光标前后、上方那一栏、截图识别）只在内存里，用来切词；
-    /// 存进录制文件夹（.screen-context.json）的只有筛过的词：发给识别器的 terms 和拼音兜底用的 2–4 字汉字词
+    /// The read result. The raw text read (title, selection, around the caret, the column above, OCR) stays in memory only, for splitting into terms;
+    /// only filtered terms are saved into the recording folder (.screen-context.json): the terms sent to the recognizer and the 2–4 character Han words for the pinyin backstop
     struct Read: Codable {
-        var source = "none"        // ax / ocr / none（命令行的 --screen-text 是 file）
-        var reason: String?        // none 的原因：no_ax / secure / password_manager / search / no_input / own_app / remote_screen / busy / timeout / nothing
+        var source = "none"        // ax / ocr / none (the command line's --screen-text is file)
+        var reason: String?        // reason for none: no_ax / secure / password_manager / search / no_input / own_app / remote_screen / busy / timeout / nothing
         var title: String?
         var selected: String?
         var caret: String?
-        var column: [String] = []  // 离输入框近的在前
+        var column: [String] = []  // nearest to the input box first
         var ocr: [String] = []
         var readMs = 0
         var terms: [String] = []
@@ -52,13 +52,13 @@ enum ScreenContext {
         static let fileName = ".screen-context.json"
         private enum CodingKeys: String, CodingKey { case source, reason, readMs, terms, backstopWords }
 
-        /// 切词用的文字，按重要程度排：选中的、光标前后、上面那一栏（近的在前）、截图识别、窗口标题
+        /// Text to split into terms, by importance: selection, around the caret, the column above (nearest first), OCR, window title
         var pieces: [String] {
             guard source != "none" else { return [] }
             return [selected, caret].compactMap { $0 } + column + ocr + [title].compactMap { $0 }
         }
 
-        /// 切好词（terms、拼音兜底的词）；切不出词的算 none
+        /// Split into terms (terms, pinyin backstop words); if no terms come out, it counts as none
         func finished() -> Read {
             var r = self
             r.terms = ScreenContext.terms(from: pieces)
@@ -78,9 +78,9 @@ enum ScreenContext {
         }
     }
 
-    // MARK: - 不读的地方
+    // MARK: - Where not to read
 
-    /// 密码管理器（bundle ID 前缀，小写比）：最前面是它们时不读也不截；截图时把它们的窗口排除掉
+    /// Password managers (bundle ID prefixes, compared in lowercase): when one is frontmost, neither read nor capture; their windows are excluded from screenshots
     static let passwordManagerPrefixes = [
         "com.1password", "com.agilebits", "com.bitwarden", "com.dashlane", "com.callpod.keeper", "com.keepersecurity",
         "com.lastpass", "in.sinew.enpass", "me.proton.pass", "ch.protonmail.pass", "org.keepassxc", "com.kpassapp",
@@ -88,7 +88,7 @@ enum ScreenContext {
         "com.markmcguill.strongbox", "com.remembear", "com.okta.passwordless",
     ]
 
-    /// 虚拟机、远程桌面、屏幕共享（窗口里是另一台电脑的画面，辅助功能看不出里面有没有密码框）
+    /// Virtual machines, remote desktops, screen sharing (the window shows another computer's screen; Accessibility can't tell whether there's a password field in it)
     static let remoteScreenPrefixes = [
         "com.parallels", "com.vmware", "com.utmapp", "com.microsoft.rdc", "com.apple.screensharing", "com.realvnc", "com.teamviewer",
         "com.anydesk", "com.citrix", "com.oracle.virtualbox", "org.virtualbox", "com.jumpdesktop", "com.parsec", "com.splashtop",
@@ -99,22 +99,22 @@ enum ScreenContext {
         return remoteScreenPrefixes.contains { id.hasPrefix($0) }
     }
 
-    /// 标题像登录、输密码的窗口
+    /// Window titles that look like signing in or entering a password
     static func looksLikeSignIn(_ title: String) -> Bool {
         let t = title.lowercased()
         return ["password", "passcode", "sign in", "sign-in", "log in", "login", "密码", "登录", "登入", "パスワード", "ログイン", "비밀번호", "로그인"]
             .contains { t.contains($0) }
     }
 
-    /// 辅助功能什么都不暴露、只能截图的聊天 App（没有焦点元素时只对它们截图，猜聊天那一栏）。Chromium / Electron 的不算：
-    /// 网页树没建好时也是“什么都看不到”，里面可能是网页版的密码库、远程桌面
+    /// Chat apps that expose nothing to Accessibility and can only be captured (with no focused element, only these get captured, guessing the chat column). Chromium / Electron ones don't count:
+    /// their web tree also "shows nothing" before it's built, and could be a web password vault or a remote desktop
     static let blindChatApps: Set<String> = ["com.tencent.xinwechat"]
     static func noFocusOCRAllowed(bundleID: String?, chromium: Bool) -> Bool {
         guard let id = bundleID?.lowercased(), !chromium else { return false }
         return blindChatApps.contains(id)
     }
 
-    /// 能不能截图识别：有输入框位置、往上走完了一遍（没被时间或节点数截断）、没看到密码框或别的输入框、标题不像登录页
+    /// Whether OCR is allowed: the input box position is known, the upward walk completed (not cut off by time or node count), no password field or other input box seen, and the title doesn't look like a sign-in page
     static func ocrAllowed(inputKnown: Bool, walkComplete: Bool, sawSecure: Bool, signInTitle: Bool) -> Bool {
         inputKnown && walkComplete && !sawSecure && !signInTitle
     }
@@ -124,7 +124,7 @@ enum ScreenContext {
         return passwordManagerPrefixes.contains { id.hasPrefix($0) }
     }
 
-    /// 搜索框：角色 / 子角色是 AXSearchField，或者说明、占位字、标识里写着“搜索”
+    /// Search field: role / subrole is AXSearchField, or the description, placeholder or identifier says "search"
     static func isSearchField(role: String?, subrole: String?, labels: [String]) -> Bool {
         if role == "AXSearchField" || subrole == "AXSearchField" { return true }
         let words = ["search", "搜索", "搜尋", "検索", "검색", "find in", "查找", "rechercher", "suchen", "buscar"]
@@ -135,9 +135,9 @@ enum ScreenContext {
         AX.isSecure(role: role, subrole: subrole) || protected
     }
 
-    // MARK: - 读（在后台线程调用；按下快捷键时由 ScreenContextRead 开始）
+    // MARK: - Reading (called on a background thread; started by ScreenContextRead when the shortcut is pressed)
 
-    /// 上一次读还没完（对方 App 卡住了）：这次不读，免得每按一次就多压一个线程
+    /// The previous read hasn't finished (the other app is hung): skip this one, so each press doesn't pile up another thread
     private static let busyLock = NSLock()
     nonisolated(unsafe) private static var busy = false
 
@@ -151,9 +151,9 @@ enum ScreenContext {
         let pid = front.processIdentifier
         if pid == ProcessInfo.processInfo.processIdentifier { return .none("own_app", ms: ms()) }
         if isPasswordManager(front.bundleIdentifier) { return .none("password_manager", ms: ms()) }
-        // 虚拟机、远程桌面、屏幕共享：窗口里是另一台电脑的画面，看不出里面有没有密码框
+        // Virtual machines, remote desktops, screen sharing: the window shows another computer's screen; can't tell whether there's a password field in it
         if isRemoteScreen(front.bundleIdentifier) { return .none("remote_screen", ms: ms()) }
-        // 没有辅助功能权限：没法确认焦点不是密码框，一个字都不读
+        // No Accessibility permission: can't confirm the focus isn't a password field, so not a single character is read
         guard AX.isTrusted else { return .none("no_ax", ms: ms()) }
 
         var r = Read()
@@ -166,14 +166,14 @@ enum ScreenContext {
             let el = v as! AXUIElement
             let n = node(el, labels: true)
             if n.secure { return .none("secure", ms: ms()) }
-            // 焦点是不是密码框没问清（超时）：不读。别的几项出错只是不截图
+            // Couldn't get a clear answer on whether the focus is a password field (timeout): don't read. Errors in the other attributes only mean no screenshot
             if n.failed { return .none(n.reason, ms: ms()) }
             var incomplete = n.partial
             if isSearchField(role: n.role, subrole: n.subrole, labels: n.labels) { return .none("search", ms: ms()) }
             guard AX.isTextInput(el, bundleID: front.bundleIdentifier) else { return .none("no_input", ms: ms()) }
             if late() { return .none("timeout", ms: ms()) }
             inputFrame = n.frame
-            // 可编辑的外层（网页里的输入框）：它是不是密码框也要问清；问它的时候超时同样不读
+            // The editable ancestor (an input box in a web page): whether it's a password field must be clear too; a timeout asking it also means no read
             let (rootValue, rootErr) = attrResult(el, AX.editableAncestorAttribute)
             if let rootErr { return .none("timeout:\(rootErr.rawValue)", ms: ms()) }
             if let root = rootValue, CFGetTypeID(root) == AXUIElementGetTypeID() {
@@ -183,7 +183,7 @@ enum ScreenContext {
                 if rn.partial { incomplete = true }
                 inputFrame = rn.frame ?? inputFrame
             }
-            // 窗口：问不清只是不知道位置、标题，不截图
+            // Window: if unclear, we just don't know its position and title, and take no screenshot
             let (winValue, winErr) = attrResult(el, kAXWindowAttribute)
             if winErr != nil { incomplete = true }
             if let w = winValue, CFGetTypeID(w) == AXUIElementGetTypeID() {
@@ -204,16 +204,16 @@ enum ScreenContext {
             mayOCR = ocrAllowed(inputKnown: inputFrame != nil, walkComplete: walkComplete && !incomplete, sawSecure: sawSecure,
                                 signInTitle: r.title.map(looksLikeSignIn) ?? false)
         } else {
-            // 没有焦点元素：界面读得到的 App 是哪个控件都没点中（不读，照旧）。只有名单里的、什么都不暴露的聊天 App（微信 4.x）才截图
+            // No focused element: in apps whose UI is readable, no control is focused (don't read, as before). Only the listed chat apps that expose nothing (WeChat 4.x) get captured
             guard noFocusOCRAllowed(bundleID: front.bundleIdentifier, chromium: AX.isChromiumApp(pid: pid)) else { return .none("no_input", ms: ms()) }
             if AX.exposesContent(pid: pid) { return .none("no_input", ms: ms()) }
             if let w = attr(app, kAXFocusedWindowAttribute) ?? attr(app, kAXMainWindowAttribute), CFGetTypeID(w) == AXUIElementGetTypeID() {
                 let wn = node(w as! AXUIElement)
-                if wn.failed || wn.partial { return .none(wn.reason, ms: ms()) }   // 这一支只靠截图：窗口问不清就不截
+                if wn.failed || wn.partial { return .none(wn.reason, ms: ms()) }   // this branch relies on the screenshot alone: if the window is unclear, don't capture
                 windowFrame = wn.frame
                 r.title = clip(attr(w as! AXUIElement, kAXTitleAttribute) as? String, 200)
             }
-            // 窗口标题像登录、输密码的地方：不截
+            // Window title looks like signing in or entering a password: don't capture
             if let t = r.title, looksLikeSignIn(t) { return .none("secure", ms: ms()) }
             mayOCR = true
         }
@@ -231,12 +231,12 @@ enum ScreenContext {
         return r.finished()
     }
 
-    // MARK: - 辅助功能
+    // MARK: - Accessibility
 
-    /// 每个元素每次问最多等 0.1 秒（卡住的 App 不能把读屏拖上好几秒）
+    /// Each query to an element waits at most 0.1 s (a hung app mustn't drag the read out to several seconds)
     private static let timeout: Float = 0.1
 
-    /// 同 attr，但分得清“没有这一项”（nil, nil）和“问的时候超时、出错”（nil, 错误）
+    /// Like attr, but tells "no such attribute" (nil, nil) apart from "timed out or errored while asking" (nil, error)
     private static func attrResult(_ el: AXUIElement, _ name: String) -> (AnyObject?, AXError?) {
         AXUIElementSetMessagingTimeout(el, timeout)
         var v: AnyObject?
@@ -258,32 +258,32 @@ enum ScreenContext {
 
     struct Node {
         var role = "", subrole: String?
-        var texts: [String] = []      // 值、标题、描述（分组只要描述）；密码框、受保护的没有
-        var labels: [String] = []     // 说明、占位字、标识（认搜索框用）
+        var texts: [String] = []      // value, title, description (groups: description only); none for password fields and protected content
+        var labels: [String] = []     // description, placeholder, identifier (to recognize search fields)
         var frame: CGRect?
         var kids: [AXUIElement] = []
         var secure = false
-        /// 角色、子角色、受保护标记没问清（超时、出错）：不知道它是不是密码框
+        /// Role, subrole or protected flag unclear (timeout, error): we don't know whether it's a password field
         var failed = false
-        /// 别的几项（子节点、位置大小、字数、标题…）出错：它是不是密码框知道，但底下、位置不全——不截图，这一枝当没走完
+        /// Other attributes (children, frame, character count, title…) errored: we know whether it's a password field, but what's below and its position are incomplete — no screenshot, and this branch counts as not fully walked
         var partial = false
-        var error: AXError?           // 出的是哪种错（诊断里记代码）
-        var protectedAnswer: AXError? // AXProtectedContent 那一项答的错（-25205 不支持 = 正常；别的会让这个 App 读不了，--survey 里数）
-        /// failed 或 partial 时诊断里记的原因：timeout:-25204 这种
+        var error: AXError?           // which kind of error it was (the code goes into diagnostics)
+        var protectedAnswer: AXError? // the error answered for AXProtectedContent (-25205 unsupported = normal; others make this app unreadable, counted in --survey)
+        /// The reason recorded in diagnostics when failed or partial: like timeout:-25204
         var reason: String { "timeout:\(error?.rawValue ?? 0)" }
     }
 
-    /// 这些错表示“不支持这一项、没有值”，不算出错（各家 App 答法不一样）
+    /// These errors mean "attribute not supported, no value", not failures (apps answer differently)
     private static let notSupported: Set<AXError> = [.attributeUnsupported, .noValue, .notImplemented, .illegalArgument,
                                                      .parameterizedAttributeUnsupported]
 
     private static let protectedContent = "AXProtectedContent"
-    /// 值（AXValue）不在里面：输入框、编辑器、终端的值可能有几 MB，先看角色，静态文字才去要值
+    /// The value (AXValue) isn't in here: values of input boxes, editors and terminals can be several MB, so check the role first and only ask static text for its value
     private static let nodeNames = [kAXRoleAttribute, kAXSubroleAttribute, kAXNumberOfCharactersAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
                                     kAXPositionAttribute, kAXSizeAttribute, kAXChildrenAttribute, protectedContent] as CFArray
     private static let valueRoles: Set<String> = ["AXStaticText", "AXHeading"]
 
-    /// 一个节点要的几样一次问清（一来一回；静态文字再要一次值）
+    /// Ask for all of a node's attributes at once (one round trip; static text asks once more for its value)
     static func node(_ el: AXUIElement, labels: Bool = false) -> Node {
         AXUIElementSetMessagingTimeout(el, timeout)
         var raw: CFArray?
@@ -291,21 +291,21 @@ enum ScreenContext {
         var n = Node()
         let r = AXUIElementCopyMultipleAttributeValues(el, nodeNames, AXCopyMultipleAttributeOptions(rawValue: 0), &raw)
         if r == .success, let list = raw as? [Any], list.count == 9 {
-            // 不支持、没有值、出错的那项是一个 AXError 类型的 AXValue
+            // An unsupported, valueless or failed attribute comes back as an AXValue of type AXError
             v = list.enumerated().map { i, x -> Any? in
                 guard CFGetTypeID(x as CFTypeRef) == AXValueGetTypeID(), AXValueGetType(x as! AXValue) == .axError else { return x }
                 var err = AXError.success
                 AXValueGetValue(x as! AXValue, .axError, &err)
                 if i == 8 { n.protectedAnswer = err }
-                // 角色、子角色、受保护标记（决定是不是密码框）：只认“不支持”“没有值”，别的回答（包括 -25208 没实现、-25201 参数不对）都算没问清；
-                // 别的几项：各家 App 答法不一样，notSupported 里的都不算错，其余的只是不全
+                // Role, subrole, protected flag (deciding whether it's a password field): only "unsupported" and "no value" are accepted; any other answer (including -25208 not implemented, -25201 illegal argument) counts as unclear;
+                // other attributes: apps answer differently, so nothing in notSupported is an error, and anything else only means incomplete
                 let secureSlot = [0, 1, 8].contains(i)
                 if secureSlot ? (err == .attributeUnsupported || err == .noValue) : notSupported.contains(err) { return nil }
                 if secureSlot { n.failed = true } else { n.partial = true }
                 n.error = n.error ?? err
                 return nil
             }
-            // 连角色都没答：和没问成一样
+            // Didn't even answer the role: same as not asking at all
             if v[0] == nil { n.failed = true }
         } else {
             n.failed = true
@@ -341,10 +341,10 @@ enum ScreenContext {
     }
 
     private static let textRoles: Set<String> = ["AXStaticText", "AXHeading", "AXLink", "AXGroup"]
-    /// 别的输入框（草稿、搜索框）不收、也不往里看
+    /// Other input boxes (drafts, search fields) aren't collected or looked into
     private static let editableRoles: Set<String> = ["AXTextArea", "AXTextField", "AXComboBox", "AXSearchField", "AXSecureTextField"]
 
-    /// 这个框在不在“输入框上方那一栏”：输入框上沿以上（最多往上 900pt），和输入框横向有重叠，在窗口里
+    /// Whether this frame is in "the column above the input box": above the input box's top edge (up to 900pt above), overlapping it horizontally, inside the window
     static func isAbove(_ f: CGRect?, input: CGRect, window: CGRect?) -> Bool {
         guard let f, f.width > 0, f.height > 0 else { return false }
         if let window, !window.intersects(f) { return false }
@@ -352,9 +352,9 @@ enum ScreenContext {
         return f.maxY <= input.minY + 6 && f.maxX > col.minX && f.minX < col.maxX && f.minY > input.minY - 900
     }
 
-    /// 从焦点往上，一层层看兄弟节点（前面的先，倒着看；再看后面的），收“上方那一栏”的文字，离输入框近的在前
-    /// sawSecure：看到了密码框、受保护内容，或者上方那一栏里有别的输入框（这时不截图）。
-    /// complete：一直走到窗口这一层，没被时间、节点数、字数截断（截断了就不知道没走到的地方有没有密码框，不截图）
+    /// From the focus upward, look at siblings level by level (preceding ones first, in reverse; then following ones), collecting text in "the column above", nearest to the input box first
+    /// sawSecure: saw a password field or protected content, or another input box in the column above (then no screenshot).
+    /// complete: walked all the way to the window level without being cut off by time, node count or character count (if cut off, we don't know whether the unvisited part has a password field: no screenshot)
     static func column(from focused: AXUIElement, input: CGRect, window: CGRect?, deadline: CFTimeInterval)
         -> (texts: [String], sawSecure: Bool, complete: Bool) {
         var items: [(text: String, frame: CGRect)] = []
@@ -366,10 +366,10 @@ enum ScreenContext {
             guard depth < 40, visited < 4_000, CACurrentMediaTime() < deadline else { cut = true; return }
             visited += 1
             let n = node(el)
-            if n.failed || n.partial { cut = true; if n.failed { return } }   // 没问清：当作没走完，不截图（是不是密码框都没问清的不往下看）
+            if n.failed || n.partial { cut = true; if n.failed { return } }   // unclear: counts as not fully walked, no screenshot (don't look further down when it's unclear whether it's a password field)
             if n.secure { sawSecure = true; return }
             if editableRoles.contains(n.role) {
-                // 上方那一栏里还有别的输入框（注册表单里“显示密码”后的密码框就是普通输入框）：不截图，免得把明文截进去
+                // Another input box in the column above (in sign-up forms, the password field after "Show password" is an ordinary input box): no screenshot, so the plain text isn't captured
                 if isAbove(n.frame, input: input, window: window) { sawSecure = true }
                 return
             }
@@ -383,7 +383,7 @@ enum ScreenContext {
         var reachedWindow = false
         outer: while level < 30 {
             guard CACurrentMediaTime() < deadline else { cut = true; break }
-            // 没有上一层了才算走到顶；问上一层时超时、出错算没走完
+            // Reaching the top only counts when there's no parent left; a timeout or error asking for the parent counts as not fully walked
             var pv: AnyObject?
             AXUIElementSetMessagingTimeout(cur, timeout)
             let err = AXUIElementCopyAttributeValue(cur, kAXParentAttribute as CFString, &pv)
@@ -406,7 +406,7 @@ enum ScreenContext {
             cur = parent
             level += 1
         }
-        // 离输入框近的在前；一样的字只留一次；合计 ≤1,500 字
+        // Nearest to the input box first; identical text kept once; ≤1,500 characters in total
         let sorted = items.sorted { ($0.frame.maxY, -$0.frame.minX) > ($1.frame.maxY, -$1.frame.minX) }
         var seen = Set<String>(), out: [String] = [], total = 0
         for it in sorted where !seen.contains(it.text) {
@@ -418,7 +418,7 @@ enum ScreenContext {
         return (out, sawSecure, reachedWindow && !cut)
     }
 
-    /// 选中的字（选了一大片的不读：只看前 1,000 字也要先把整片拿过来）
+    /// Selected text (a big selection isn't read: even looking at only the first 1,000 characters means fetching the whole selection first)
     private static func selectedText(_ el: AXUIElement) -> String? {
         guard let sel = attr(el, kAXSelectedTextRangeAttribute), CFGetTypeID(sel) == AXValueGetTypeID() else { return nil }
         var range = CFRange()
@@ -426,7 +426,7 @@ enum ScreenContext {
         return clip(attr(el, kAXSelectedTextAttribute) as? String, 1_000)
     }
 
-    /// 输入框里光标前后的字（文档、终端里就是光标附近；聊天输入框里是草稿）
+    /// The text around the caret in the input box (in documents and terminals, near the cursor; in a chat input box, the draft)
     private static func caretText(_ el: AXUIElement) -> String? {
         guard let sel = attr(el, kAXSelectedTextRangeAttribute), CFGetTypeID(sel) == AXValueGetTypeID() else { return nil }
         var range = CFRange()
@@ -441,12 +441,12 @@ enum ScreenContext {
         return clip(out as? String, caretBefore + caretAfter + 200)
     }
 
-    // MARK: - 截图识别
+    // MARK: - OCR
 
-    /// 截哪一块（全局坐标，左上原点）：
-    /// - 文档类（输入框很高）：输入框看得见的部分；
-    /// - 聊天类：输入框上方那一栏（左右各放 40pt，往上最多 600pt）；
-    /// - 没有输入框位置（微信 4.x）：猜聊天那一栏——窗口右边 68%，标题栏下到窗口高度的 75%（输入框在下面）
+    /// Which area to capture (global coordinates, origin at the top left):
+    /// - Document-like (very tall input box): the visible part of the input box;
+    /// - Chat-like: the column above the input box (40pt extra on each side, up to 600pt high);
+    /// - No input box position (WeChat 4.x): guess the chat column: the right 68% of the window, from below the title bar down to 75% of the window height (the input box is below that)
     static func ocrRegion(input: CGRect?, window: CGRect?) -> CGRect? {
         var region: CGRect
         if let input {
@@ -466,9 +466,9 @@ enum ScreenContext {
         return region
     }
 
-    /// 截屏幕上这一块（排除自己和密码管理器的窗口），做 OCR，返回一行行的字
+    /// Capture this area of the screen (excluding our own and password managers' windows), OCR it, and return the lines of text
     private static func ocr(_ region: CGRect, exclude pid: pid_t, deadline: CFTimeInterval) -> [String] {
-        // 还没给录屏权限（第一次录，开始录制时才会问）：不截，免得在这里先弹出系统的授权框
+        // No screen recording permission yet (only asked when the first recording starts): don't capture, so the system's permission prompt doesn't pop up here first
         guard CGPreflightScreenCaptureAccess() else { return [] }
         guard let content: SCShareableContent = wait(deadline, { try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) }),
               let display = content.displays.first(where: { $0.frame.contains(CGPoint(x: region.midX, y: region.midY)) }) ?? content.displays.first
@@ -479,7 +479,7 @@ enum ScreenContext {
         guard !rect.isNull, rect.width >= 40, rect.height >= 20 else { return [] }
         let filter = SCContentFilter(display: display, excludingApplications: excluded, exceptingWindows: [])
         let cfg = SCStreamConfiguration()
-        // 视网膜屏按实际像素截（CGDisplayPixelsWide 在缩放模式下给的是点数）
+        // Capture Retina screens at actual pixels (CGDisplayPixelsWide gives points in scaled modes)
         let scale = CGDisplayCopyDisplayMode(display.displayID).map { Double($0.pixelWidth) / max(1, Double($0.width)) } ?? 2
         cfg.sourceRect = rect.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
         cfg.width = Int(rect.width * max(1, scale))
@@ -490,7 +490,7 @@ enum ScreenContext {
         return PostProcessor.recognizeText(img).map(\.text)
     }
 
-    /// 在后台线程上等一个异步调用，最多等到 deadline
+    /// Wait on a background thread for an async call, up to deadline
     private final class Box<T>: @unchecked Sendable {
         var value: T?
         let lock = NSLock()
@@ -508,9 +508,9 @@ enum ScreenContext {
         return box.lock.withLock { box.value }
     }
 
-    // MARK: - 切词
+    // MARK: - Splitting into terms
 
-    /// 最常见的虚词、代词、界面字（中文、英文、日文）：到处都有，放进 terms 只会把别的词往它们身上拉
+    /// The most common function words, pronouns and UI words (Chinese, English, Japanese): they're everywhere, and putting them into terms only pulls other words toward them
     static let stopWords: Set<String> = Set(("""
         的 了 是 在 我 你 他 她 它 我们 你们 他们 咱们 这 那 这个 那个 这里 那里 这儿 那儿 就 都 也 和 跟 与 及 以及 或 或者 有 没 没有 不 不是
         吗 呢 吧 啊 呀 嘛 哦 嗯 呃 一 一个 一些 一下 一样 么 着 过 会 能 要 想 说 到 把 被 让 给 对 还 很 更 最 太 为 为了 上 下 中 里 后 前 来 去 个
@@ -532,11 +532,11 @@ enum ScreenContext {
     private static func isKana(_ u: Unicode.Scalar) -> Bool { (0x3040...0x30FF).contains(u.value) || (0x31F0...0x31FF).contains(u.value) }
     private static func isHangul(_ u: Unicode.Scalar) -> Bool { (0xAC00...0xD7AF).contains(u.value) || (0x1100...0x11FF).contains(u.value) }
     static func allHan(_ s: String) -> Bool { !s.isEmpty && s.unicodeScalars.allSatisfy(isHan) }
-    /// 中日韩这种不靠空格分词的字（汉字、假名、韩文）
+    /// Scripts not split into words by spaces (Han, kana, Hangul)
     private static func compact(_ s: String) -> Bool { !s.isEmpty && s.unicodeScalars.allSatisfy { isHan($0) || isKana($0) || isHangul($0) || $0 == "ー" } }
 
-    /// 去掉网址、文件路径、邮箱这种整块的东西，以及像密钥、令牌、密码的整串（在分词之前整串去掉：
-    /// 分词会在 / + - _ 处切开，切开的碎片单看都不像密钥）
+    /// Remove whole chunks like URLs, file paths and emails, and whole runs that look like keys, tokens or passwords (removed as whole runs before tokenizing:
+    /// tokenizing splits at / + - _, and the fragments don't look like keys on their own)
     static func scrub(_ line: String) -> String {
         let cleaned = line.replacingOccurrences(of: #"https?://\S+|www\.\S+|\S+@\S+\.\S+|(?:~|/Users|/private|/var|/tmp)/\S+"#, with: " ",
                                                 options: .regularExpression)
@@ -550,11 +550,11 @@ enum ScreenContext {
         return out
     }
 
-    /// 一整串（中间没有空格、汉字）像不像密钥、令牌、密码：
-    /// - CorrectionRules.looksLikeSecret（带数字的那几种）；
-    /// - 20 个字以上、不全是小写字母（sk-proj-…、长令牌、哈希）；带 + / = 的 12 个字以上（base64）；
-    /// - 三段以上、每段 4 个以上字母或数字、用 - 或 _ 连起来（abcd-efgh-ijkl 这种恢复码）；
-    /// - 8 个字母以上、大小写乱跳（kXpQrTzW；驼峰词 GitHub、iPhone、OpenAI 不算）
+    /// Whether a whole run (no spaces or Han characters inside) looks like a key, token or password:
+    /// - CorrectionRules.looksLikeSecret (the kinds with digits);
+    /// - 20+ characters, not all lowercase letters (sk-proj-…, long tokens, hashes); 12+ characters with + / = (base64);
+    /// - three or more parts of 4+ letters or digits each, joined by - or _ (recovery codes like abcd-efgh-ijkl);
+    /// - 8+ letters with erratic case (kXpQrTzW; camel-case words like GitHub, iPhone, OpenAI don't count)
     static func looksLikeKey(_ run: String) -> Bool {
         guard run.count >= 8 else { return false }
         if CorrectionRules.looksLikeSecret(run) { return true }
@@ -563,7 +563,7 @@ enum ScreenContext {
         if run.range(of: #"^[A-Za-z0-9]{4,}(?:[-_][A-Za-z0-9]{4,}){2,}$"#, options: .regularExpression) != nil { return true }
         let letters = run.filter(\.isLetter)
         guard letters.count >= 8, letters.contains(where: \.isUppercase), letters.contains(where: \.isLowercase) else { return false }
-        // 按大小写切成小段（小写→大写处、大写串→“大写+小写”处），两个字母以内的小段有两个以上就是乱跳
+        // Split into humps by case (at lowercase→uppercase, and where an uppercase run turns into "uppercase+lowercase"); two or more humps of at most two letters means erratic case
         var humps: [Int] = [], len = 0
         let chars = Array(letters)
         for (i, c) in chars.enumerated() {
@@ -576,7 +576,7 @@ enum ScreenContext {
         return humps.filter { $0 <= 2 }.count >= 2
     }
 
-    /// 一行切成词：系统分词（NLTokenizer），中日文按这一行的文字设语言
+    /// Split a line into words: the system tokenizer (NLTokenizer), with the language set from the line's script for Chinese/Japanese
     static func tokens(_ line: String) -> [(word: String, range: Range<String.Index>)] {
         let tok = NLTokenizer(unit: .word)
         tok.string = line
@@ -590,7 +590,7 @@ enum ScreenContext {
         return out
     }
 
-    /// 一个词能不能放进 terms：不是虚词；不是纯数字、不带 4 位以上连着的数字；不像密钥、令牌、编号；不带 @；长度合适
+    /// Whether a word can go into terms: not a function word; not all digits, no run of 4+ digits; not like a key, token or ID; no @; reasonable length
     static func acceptable(_ w: String) -> Bool {
         let w = w.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         guard !w.isEmpty, !stopWords.contains(w.lowercased()), !w.contains("@") else { return false }
@@ -603,8 +603,8 @@ enum ScreenContext {
         return w.count >= 2 && w.count <= 30 && w.contains(where: { $0.isLetter })
     }
 
-    /// 屏幕文字 → 词：系统分词，把被拆成单字的两字词拼回来（本|机、内|测、问|一下），去掉不要的，
-    /// 出现多的在前（一样多的按先出现的，pieces 里近的、重要的在前），一样的（不分大小写）只留一个，≤limit 个
+    /// Screen text → terms: system tokenizer, with two-character words that were split into single characters joined back (本|机, 内|测, 问|一下), unwanted ones removed,
+    /// most frequent first (ties by first appearance; nearer, more important pieces come first), identical ones (case-insensitive) kept once, ≤limit
     static func terms(from pieces: [String], limit: Int = maxTerms) -> [String] {
         var count: [String: Int] = [:]
         var first: [String: Int] = [:]
@@ -630,8 +630,8 @@ enum ScreenContext {
         return out
     }
 
-    /// 拼音兜底用的屏幕词：2–4 个汉字（系统分词，拆开的单字拼回来），繁体写法的折成简体（本来就是简体的照原样，见 PinyinBackstop.spelling）；带假名的行（日文）不要；
-    /// 常用词、带多音字的不要（见 PinyinBackstop）。最多 300 个
+    /// Screen words for the pinyin backstop: 2–4 Han characters (system tokenizer, split single characters joined back), traditional spellings folded to simplified (simplified ones as is, see PinyinBackstop.spelling); lines with kana (Japanese) are dropped;
+    /// common words and words with polyphonic characters are dropped (see PinyinBackstop). At most 300
     static func backstopWords(from pieces: [String]) -> [String] {
         var out: [String] = [], seen = Set<String>()
         for piece in pieces {
@@ -648,11 +648,11 @@ enum ScreenContext {
         return out
     }
 
-    /// 虚字：两个单字拼词时有一个是这些就不拼（系统分词把一整句拆成单字时，“里的”“个字”“这句”这种跨词的两个字到处都是）
+    /// Function characters: when joining two single characters, don't join if either is one of these (when the system tokenizer splits a whole sentence into single characters, cross-word pairs like "里的", "个字", "这句" are everywhere)
     static let functionChars = Set("的了是一不有在和也就都还这那个我你他她它们吗呢吧啊呀把被给让要会能可以后前上下里中多少来去到说好很么着过得地再又才对与及或而")
 
-    /// 一行里的词（没筛过）：系统分词；它常把两字词拆成单字（本|机、密|钥、问|一下），单字和后面一个（≤2 字）、前面一个单字拼回来。
-    /// 打头的单字是虚字不拼（了|是否、在|临时）；两个单字相拼时有一个是虚字也不拼。去掉网址、路径、邮箱
+    /// Words in a line (unfiltered): system tokenizer; it often splits two-character words into single characters (本|机, 密|钥, 问|一下), so a single character is joined with the next one (≤2 characters) or a preceding single character.
+    /// A leading single function character isn't joined (了|是否, 在|临时); two single characters aren't joined if either is a function character. URLs, paths and emails are removed
     static func words(_ line: String) -> [String] {
         let segs = tokens(scrub(line)).map(\.word)
         var out: [String] = []
@@ -670,10 +670,10 @@ enum ScreenContext {
         return out
     }
 
-    /// terms 合计最多这么多字：Soniox 的 context 上限 8,000 token（约 1 万字），超了整个会话报错。词表本身照旧全发，屏幕词按这个上限截
+    /// The most characters the terms may total: Soniox's context limit is 8,000 tokens (~10,000 characters), and going over errors the whole session. The vocabulary is still sent in full; screen terms are cut at this limit
     static let maxContextChars = 6_000
 
-    /// 用户词表在前（照旧），屏幕上的词接在后面（不分大小写去重；合计字数到上限就不再加屏幕词）
+    /// The user's vocabulary first (as before), screen terms after it (deduplicated case-insensitively; no more screen terms once the total reaches the limit)
     static func merged(vocabulary: [String], screen: [String]) -> [String] {
         var seen = Set(vocabulary.map { $0.lowercased() })
         var out = vocabulary
@@ -688,26 +688,26 @@ enum ScreenContext {
     }
 }
 
-/// 一次录制的读屏：按下快捷键时在后台开始，开流的配置最多等到 ScreenContext.configDeadline，停止后拼音兜底再拿一次
+/// One recording's screen read: starts in the background when the shortcut is pressed; the stream config waits for it up to ScreenContext.configDeadline, and the pinyin backstop fetches it again after stop
 final class ScreenContextRead: @unchecked Sendable {
     let keyDown: CFTimeInterval
     private let group = DispatchGroup()
     private let lock = NSLock()
     private var value: ScreenContext.Read?
 
-    /// 按下快捷键那一刻（主线程）：在后台读最前面的 App
+    /// At the moment the shortcut is pressed (main thread): read the frontmost app in the background
     static func start(front: NSRunningApplication?) -> ScreenContextRead {
         let t0 = CACurrentMediaTime()
         return ScreenContextRead(keyDown: t0) { ScreenContext.read(front: front, started: t0) }
     }
 
-    /// 已经有结果的（命令行 --screen-text、自检）
+    /// Already has a result (command-line --screen-text, self-check)
     init(ready: ScreenContext.Read, keyDown: CFTimeInterval = CACurrentMediaTime()) {
         self.keyDown = keyDown
         value = ready
     }
 
-    /// work 在后台线程上跑（自检用来模拟读得慢）
+    /// work runs on a background thread (the self-check uses it to simulate slow reads)
     init(keyDown: CFTimeInterval, work: @escaping () -> ScreenContext.Read) {
         self.keyDown = keyDown
         group.enter()
@@ -718,7 +718,7 @@ final class ScreenContextRead: @unchecked Sendable {
         }
     }
 
-    /// 等结果，最多等到 deadline（CACurrentMediaTime 的时刻）；到点还没读完返回 nil（不在主线程调）
+    /// Wait for the result, up to deadline (a CACurrentMediaTime moment); returns nil if it isn't done by then (don't call on the main thread)
     func wait(until deadline: CFTimeInterval) -> ScreenContext.Read? {
         if let v = lock.withLock({ value }) { return v }
         let left = deadline - CACurrentMediaTime()
@@ -728,7 +728,7 @@ final class ScreenContextRead: @unchecked Sendable {
 
     var result: ScreenContext.Read? { lock.withLock { value } }
 
-    /// 同上，异步等（不占着 Swift 并发的线程）
+    /// Same, but waits asynchronously (without tying up a Swift concurrency thread)
     func value(until deadline: CFTimeInterval) async -> ScreenContext.Read? {
         await withCheckedContinuation { c in
             DispatchQueue.global(qos: .userInitiated).async { c.resume(returning: self.wait(until: deadline)) }

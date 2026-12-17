@@ -1,6 +1,6 @@
-"""把 Resources/i18n/en.json 翻译成其他界面语言（OpenRouter）。用法：python3 -I translate_i18n.py <i18n 目录> [--full] [语言代码…]
-默认只翻译各语言缺的键（新加的文案），已有的不动；--full 全部重新翻译。
-Key 从环境变量 OPENROUTER_API_KEY 读。每种语言检查键和占位符（%@ %d）是否和英文一致，不一致重试一次。"""
+"""Translates Resources/i18n/en.json into the other UI languages (OpenRouter). Usage: python3 -I translate_i18n.py <i18n dir> [--full] [language code…]
+By default only each language's missing keys (new text) are translated and existing ones stay; --full retranslates everything.
+The key is read from the environment variable OPENROUTER_API_KEY. Each language is checked for the same keys and placeholders (%@ %d) as English, with one retry if they differ."""
 import json, os, re, sys, urllib.request, concurrent.futures
 
 DIR = sys.argv[1]
@@ -11,7 +11,7 @@ LANGS = {
     "fi": "Finnish", "cs": "Czech", "tr": "Turkish", "el": "Greek", "he": "Hebrew", "ar": "Arabic", "hi": "Hindi",
     "id": "Indonesian", "ms": "Malay", "th": "Thai", "vi": "Vietnamese", "ro": "Romanian", "hu": "Hungarian", "ca": "Catalan",
 }
-FULL = "--full" in sys.argv[2:]   # 全部重新翻译；默认只补缺的键
+FULL = "--full" in sys.argv[2:]   # retranslate everything; by default only fill in missing keys
 only = [a for a in sys.argv[2:] if a != "--full"]
 en = json.load(open(os.path.join(DIR, "en.json"), encoding="utf-8"))
 zh = json.load(open(os.path.join(DIR, "zh-Hans.json"), encoding="utf-8"))
@@ -19,7 +19,7 @@ KEY = os.environ["OPENROUTER_API_KEY"]
 MODEL = "google/gemini-3.5-flash"
 
 def placeholders(s):
-    # %@ %d 以及带位置的 %1$@，按类型计数
+    # %@ %d and positional ones like %1$@, counted by type
     return sorted(re.sub(r"%\d\$", "%", m) for m in re.findall(r"%(?:\d\$)?[@d]", s))
 
 def prompt(code, name, subset):

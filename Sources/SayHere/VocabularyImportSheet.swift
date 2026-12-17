@@ -2,29 +2,30 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 词表页“导入…”打开的面板：选来源（这台 Mac 上找到的听写软件、系统文本替换、文件、粘贴）→ 预览、勾选 → 并入词表。
-/// 读取逻辑在 VocabularyImport.swift；别的软件的数据只读不写。
+/// The panel opened by "Import…" on the dictionary page: pick a source (dictation apps found on this Mac, system text replacements, a file,
+/// pasting) → preview, check → merge into the dictionary.
+/// The reading logic is in VocabularyImport.swift; other apps' data is only read, never written.
 struct VocabImportSheet: View {
-    /// 关面板：真正加进词表的个数（0 = 没导入）
+    /// Close the panel: number of words actually added to the dictionary (0 = nothing imported)
     var close: (Int) -> Void
-    /// 离屏截图时为 true（滚动区换成普通竖排）
+    /// true for off-screen snapshots (the scroll area becomes a plain vertical stack)
     nonisolated(unsafe) static var snapshot = false
-    /// 截图预览用：一打开就停在某一步（--vocab-import-preview）
+    /// For screenshot previews: open straight at a given step (--vocab-import-preview)
     var initial: PreviewStart? = nil
     var env: VocabImport.Env = .real
 
     enum PreviewStart { case sources, open(VocabImport.App), textReplacements, paste(String), file(URL), guide(VocabImport.App, String?)
-        case guideRead(VocabImport.App, preview: Bool)   // 截图：打开引导页、马上读一次（preview：读完直接到预览）
+        case guideRead(VocabImport.App, preview: Bool)   // screenshot: open the guide page and read once right away (preview: go straight to the preview after reading)
     }
 
-    /// guided：词表只在网上的软件（Willow Voice、Typeless），引导用户从它的词表页面复制、粘贴过来
+    /// guided: apps whose dictionary is only online (Willow Voice, Typeless); guide the user to copy from its dictionary page and paste here
     private enum Step { case sources, paste, preview, message, guided }
 
     enum RowState {
         case loading
         case ready(VocabImport.Scan)
         case needsAccess
-        case noAccess   // 点了也读不了：系统不让（没授权）
+        case noAccess   // can't be read even after clicking: the system won't allow it (not authorized)
         case cloud
         case notFound
         case failed(String)
@@ -32,7 +33,7 @@ struct VocabImportSheet: View {
 
     struct SourceRow: Identifiable {
         var id: String
-        var app: VocabImport.App?   // nil = 系统文本替换
+        var app: VocabImport.App?   // nil = system text replacements
         var name: String
         var icon: NSImage?
         var state: RowState
@@ -43,19 +44,19 @@ struct VocabImportSheet: View {
         var text: String
         var detail: String? = nil
         var offerPaste = false
-        var reading: UUID? = nil   // 正在后台读文件（读完时还停在这条提示上才接着显示结果）
+        var reading: UUID? = nil   // reading the file in the background (results are shown only if still on this notice when reading finishes)
     }
 
     @State private var step: Step = .sources
     @State private var rows: [SourceRow] = []
     @State private var started = false
     @State private var pasteText = ""
-    @State private var pasteOwner = ""   // 粘贴框里的字是哪个来源的（"" = 普通粘贴；引导导入是软件的 rawValue）
+    @State private var pasteOwner = ""   // which source the paste box's text belongs to ("" = plain paste; for guided import, the app's rawValue)
     @State private var guidedApp: VocabImport.App?
-    @State private var windowWords: [String] = []   // 从它打开着的词表页上读到的词（读几次累加）
+    @State private var windowWords: [String] = []   // words read from its open dictionary page (accumulates over several reads)
     @State private var readingWindow = false
     @State private var readNote: String?
-    @State private var guidedInstalled = false   // 打开引导页时查一次装没装（不在 body 里查：粘贴框每敲一个键都会重算 body）
+    @State private var guidedInstalled = false   // check once whether it's installed when the guide page opens (not in body: body is recomputed on every keystroke in the paste box)
     @FocusState private var pasteFocused: Bool
     @State private var previewTitle = ""
     @State private var prepared = VocabImport.Prepared()
@@ -79,7 +80,7 @@ struct VocabImportSheet: View {
         .onAppear(perform: start)
     }
 
-    // MARK: - 第一步：来源
+    // MARK: - Step one: sources
 
     private var sourcesView: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -129,7 +130,7 @@ struct VocabImportSheet: View {
             return p.already > 0 ? L.t("imp.status.allIn") : L.t("imp.status.empty")
         case .needsAccess: return L.t("imp.status.tap")
         case .noAccess: return L.t("imp.status.noAccess")
-        case .cloud: return row.app?.readsWindow == true ? L.t("imp.status.readPage") : L.t("imp.status.online")   // 词存在网上：点开走引导
+        case .cloud: return row.app?.readsWindow == true ? L.t("imp.status.readPage") : L.t("imp.status.online")   // words stored online: clicking leads through the guide
         case .notFound: return L.t("imp.status.notFound")
         case .failed: return L.t("imp.status.failed")
         }
@@ -147,13 +148,13 @@ struct VocabImportSheet: View {
         if let icon = row.icon {
             Image(nsImage: icon).resizable().interpolation(.high).frame(width: 30, height: 30)
         } else if row.app == nil {
-            symbolTile(.shortcuts)   // 系统文本替换：键盘
+            symbolTile(.shortcuts)   // system text replacements: keyboard
         } else {
             symbolTile(.dictionary)
         }
     }
 
-    // MARK: - 粘贴
+    // MARK: - Paste
 
     private var pasteView: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -178,11 +179,11 @@ struct VocabImportSheet: View {
         .onAppear { pasteFocused = true }
     }
 
-    // MARK: - 预览、勾选
+    // MARK: - Preview, checking
 
     private var previewView: some View {
         let list = prepared.candidates
-        let room = VocabImport.room   // 和手动添加一样：自动学到的词会被挤掉，不占位置
+        let room = VocabImport.room   // same as adding by hand: auto-learned words get pushed out and don't take a spot
         let count = selected.count
         let adding = min(count, room)
         return VStack(alignment: .leading, spacing: 0) {
@@ -249,7 +250,7 @@ struct VocabImportSheet: View {
         }
     }
 
-    /// 跳过了哪些、替换规则怎么处理
+    /// What was skipped and how replacement rules are handled
     private func notes(centered: Bool) -> some View {
         var parts: [String] = []
         if prepared.already > 0 { parts.append(L.t("imp.skipped.already", prepared.already)) }
@@ -268,7 +269,7 @@ struct VocabImportSheet: View {
         .font(.system(size: 12)).foregroundStyle(MP.muted).fixedSize(horizontal: false, vertical: true)
     }
 
-    // MARK: - 引导：词表只在网上的软件
+    // MARK: - Guide: apps whose dictionary is only online
 
     private var guidedView: some View {
         let app = guidedApp ?? .willowVoice
@@ -284,7 +285,7 @@ struct VocabImportSheet: View {
                     }
                 }
                 if app.readsWindow {
-                    // 不让复制的：用户停在它的词表页，我们读页面上的词（只读，不点它的按钮）
+                    // Copying not allowed: the user stays on its dictionary page and we read the words on the page (read-only, never clicking its buttons)
                     guideStep(2, L.t("imp.read.step", app.name)) {
                         Button(readingWindow ? L.t("imp.status.reading") : L.t("imp.read.button")) { readWindow(app) }
                             .buttonStyle(InkButtonStyle(small: true)).disabled(readingWindow || !installed)
@@ -312,7 +313,7 @@ struct VocabImportSheet: View {
                 Button(L.t("imp.back")) { step = .sources }.buttonStyle(SoftButtonStyle()).keyboardShortcut(.cancelAction)
                 Spacer()
                 Button(L.t("imp.preview")) {
-                    // 读到的词 + 自己输入 / 粘贴的
+                    // Words read + ones typed / pasted by the user
                     var scan = VocabImport.parsePasted(pasteText, from: app)
                     scan.entries = windowWords.map { VocabImport.Entry(term: $0) } + scan.entries
                     showPreview(title: L.t("imp.from", app.name), scan: scan, source: app.name, from: .guided)
@@ -326,7 +327,7 @@ struct VocabImportSheet: View {
         .onAppear { pasteFocused = true }
     }
 
-    /// 引导的一步：圆圈里的序号、一句话、右边可以放个按钮
+    /// One guide step: number in a circle, a sentence, room for a button on the right
     private func guideStep<Trailing: View>(_ n: Int, _ text: String, @ViewBuilder trailing: () -> Trailing) -> some View {
         HStack(alignment: .center, spacing: 10) {
             Text("\(n)").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(MP.panel)
@@ -337,7 +338,7 @@ struct VocabImportSheet: View {
         }
     }
 
-    // MARK: - 提示（云端、没找到、读不出来）
+    // MARK: - Notices (cloud, not found, unreadable)
 
     private var messageView: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -364,7 +365,7 @@ struct VocabImportSheet: View {
         }
     }
 
-    // MARK: - 小部件
+    // MARK: - Small components
 
     private func header(_ title: String, _ sub: String?) -> some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -390,7 +391,7 @@ struct VocabImportSheet: View {
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(MP.soft))
     }
 
-    // MARK: - 动作
+    // MARK: - Actions
 
     private func start() {
         guard !started else { return }
@@ -400,7 +401,7 @@ struct VocabImportSheet: View {
         rows = apps.map { SourceRow(id: $0.rawValue, app: $0, name: $0.name, icon: env.isReal ? VocabImport.icon($0) : nil, state: .loading) }
         rows.append(SourceRow(id: "textReplacements", app: nil, name: L.t("imp.textReplacements"), icon: nil,
                               state: .ready(VocabImport.textReplacements(env))))
-        // 各软件在后台读（要复制数据库）；文稿等受保护的文件夹先不碰，用户点了再读
+        // Each app is read in the background (databases need copying); protected folders like Documents aren't touched until the user clicks
         for app in apps {
             Task.detached(priority: .userInitiated) {
                 let state = Self.load(app, env: env, allowProtected: false)
@@ -457,7 +458,7 @@ struct VocabImportSheet: View {
         if let i = rows.firstIndex(where: { $0.app == app }) { rows[i].state = state }
     }
 
-    /// retry：没权限的那一行点了先再读一次（用户可能刚在系统设置里允许了），还是不行再提示
+    /// retry: clicking a row without permission first reads once more (the user may have just allowed it in System Settings), and only then shows the notice
     private func open(_ row: SourceRow, retry: Bool = true) {
         let name = row.name
         switch row.state {
@@ -479,7 +480,7 @@ struct VocabImportSheet: View {
         }
     }
 
-    /// 用户点了才读（受保护的文件夹）：读完接着打开这一行（预览，或者说明为什么读不了）
+    /// Read only after the user clicks (protected folders): then go on to open that row (preview, or why it can't be read)
     private func reload(_ app: VocabImport.App) {
         set(app, .loading)
         let env = self.env
@@ -492,7 +493,7 @@ struct VocabImportSheet: View {
         }
     }
 
-    /// 引导导入：打开它的词表页面 → 复制 → 粘贴到这里
+    /// Guided import: open its dictionary page → copy → paste here
     private func guide(_ app: VocabImport.App) {
         beginPaste(app)
         guidedApp = app
@@ -500,13 +501,14 @@ struct VocabImportSheet: View {
         step = .guided
     }
 
-    /// 粘贴框换了来源就清空（免得把一个软件的词带到别的来源下）
+    /// Clear the paste box when the source changes (so one app's words aren't carried over to another source)
     private func beginPaste(_ app: VocabImport.App?) {
         let owner = app?.rawValue ?? ""
         if owner != pasteOwner { pasteText = ""; pasteOwner = owner; windowWords = []; readNote = nil }
     }
 
-    /// 读它打开着的词表页（后台读：辅助功能每次问答都可能等一会儿；词多的要翻着读）。读几次累加（换个标签页再读）
+    /// Read its open dictionary page (in the background: every Accessibility round trip may take a while;
+    /// long lists have to be scrolled through). Accumulates over several reads (switch tabs and read again)
     private func readWindow(_ app: VocabImport.App, then: (@MainActor () -> Void)? = nil) {
         readingWindow = true
         readNote = nil
@@ -544,7 +546,7 @@ struct VocabImportSheet: View {
         openFile(url)
     }
 
-    /// 读文件放到后台（大文件、还没从 iCloud 下载下来的文件会读很久）；超过 maxFileSize 的不读
+    /// Read files in the background (big files, or files not yet downloaded from iCloud, can take long); files over maxFileSize aren't read
     private func openFile(_ url: URL) {
         let token = UUID()
         show(Message(title: L.t("imp.from", url.lastPathComponent), text: L.t("imp.status.reading"), reading: token))
@@ -561,7 +563,7 @@ struct VocabImportSheet: View {
                 outcome = .failed(nil)
             }
             await MainActor.run {
-                guard step == .message, message?.reading == token else { return }   // 用户已经返回了
+                guard step == .message, message?.reading == token else { return }   // the user already went back
                 switch outcome {
                 case .scan(let scan):
                     showPreview(title: L.t("imp.from", url.lastPathComponent), scan: scan, source: nil, from: .sources)
@@ -589,19 +591,20 @@ struct VocabImportSheet: View {
     }
 
     private func commit() {
-        // 和手动添加同一套规则（满了先挤掉自动学到的词、删过的不再算删过），放不下的不加
+        // Same rules as adding by hand (when full, push out auto-learned words first; deleted ones no longer count as deleted); ones that don't fit aren't added
         let added = VocabImport.merge(prepared.candidates.filter { selected.contains($0.id) }.map(\.term))
         Prefs.shared.changed()
         close(added)
     }
 }
 
-/// 面板里的滚动区。离屏截图（--vocab-import-preview）时换成普通竖排：cacheDisplay 画不出 ScrollView 里的内容
+/// The panel's scroll area. For off-screen snapshots (--vocab-import-preview) it becomes a plain vertical stack:
+/// cacheDisplay can't draw content inside a ScrollView
 private struct Scroller<Content: View>: View {
     @ViewBuilder var content: Content
     var body: some View {
         if VocabImportSheet.snapshot {
-            // 占满剩下的高度、内容贴顶，超出的裁掉（不然太长的列表会把整个面板撑开、居中）
+            // Fill the remaining height, content pinned to the top, overflow clipped (otherwise a long list would stretch the whole panel and center it)
             VStack(spacing: 0) { content }.frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top).clipped()
         } else {
             ScrollView { content }
@@ -609,7 +612,7 @@ private struct Scroller<Content: View>: View {
     }
 }
 
-/// 来源列表的一行：图标、名字、一句状态，右边箭头
+/// A row in the source list: icon, name, a status line, arrow on the right
 private struct ChoiceRow<Leading: View>: View {
     var title: String
     var detail: String
@@ -643,7 +646,7 @@ private struct ChoiceRow<Leading: View>: View {
     }
 }
 
-/// 预览里的一条：勾选框、词，替换规则带一句“替换 xxx”
+/// An entry in the preview: checkbox, word, and for replacement rules a line "replaces xxx"
 private struct CandidateRow: View {
     var candidate: VocabImport.Candidate
     var on: Bool
@@ -677,7 +680,7 @@ private struct CandidateRow: View {
     }
 }
 
-/// 方形勾选框：选中是墨色底 + 白勾
+/// Square checkbox: checked is an ink background + white check mark
 struct CheckSquare: View {
     var on: Bool
     var body: some View {
@@ -691,20 +694,20 @@ struct CheckSquare: View {
     }
 }
 
-// MARK: - 调试 / 截图
+// MARK: - Debugging / screenshots
 
-/// 命令行：
-///   SayHere --vocab-import-scan [假 home]          列出找到的软件、每个读到什么（不写任何东西）
-///   SayHere --vocab-import-file <文件>              按导入文件的方式读一个文件
-///   SayHere --vocab-import-preview <输出.png> <步骤> [假 home | real] [dark]
-///       步骤：sources、open:<软件，如 wisprFlow>、text（系统文本替换）、paste:<文字，\n 换行>、file:<路径>、
-///             guide:<软件>[:<粘贴的文字>]（词表只在网上的软件的引导页；给了文字就直接到预览）
-///   给了假 home 时，各软件的数据和偏好都从那里读（样例数据测试用）
+/// Command line:
+///   SayHere --vocab-import-scan [fake home]          list the apps found and what each one reads (writes nothing)
+///   SayHere --vocab-import-file <file>              read one file the way file import does
+///   SayHere --vocab-import-preview <output.png> <step> [fake home | real] [dark]
+///       steps: sources, open:<app, e.g. wisprFlow>, text (system text replacements), paste:<text, \n for newlines>, file:<path>,
+///             guide:<app>[:<pasted text>] (the guide page for apps whose dictionary is only online; with text, go straight to the preview)
+///   With a fake home, every app's data and preferences are read from there (for testing with sample data)
 enum VocabImportDebug {
-    /// main.swift 启动时调用。顺便在后台清掉以前读到一半崩溃留在 $TMPDIR 的数据库副本（不耽误启动）
+    /// Called by main.swift at launch. Also clears, in the background, database copies left in $TMPDIR by earlier crashes mid-read (without delaying launch)
     static func run(_ args: [String]) {
         DispatchQueue.global(qos: .utility).async { SQLiteRead.removeLeftovers() }
-        VocabularyStoreDebug.run(args)   // --vocab-store-test：词表加密存储的自测（见 VocabularyStore）
+        VocabularyStoreDebug.run(args)   // --vocab-store-test: self-test of the encrypted dictionary storage (see VocabularyStore)
         guard args.count >= 2 else { return }
         switch args[1] {
         case "--vocab-import-scan":
@@ -717,8 +720,9 @@ enum VocabImportDebug {
             }
             exit(0)
         case "--vocab-import-merge":
-            // 读一个来源，把默认勾上的并入词表（和面板里点“导入”一样），打印前后。只该用 .build/debug/SayHere 跑：
-            // 那样写的是命令行程序自己的偏好域（SayHere），不是装好的 App（here.say.mac）
+            // Read one source, merge the ones checked by default into the dictionary (same as clicking "Import" in the panel),
+            // print before and after. Only run it with .build/debug/SayHere:
+            // that writes the command-line program's own preferences domain (SayHere), not the installed app's (here.say.mac)
             guard args.count >= 3 else { exit(2) }
             let env = args.count >= 4 ? VocabImport.Env.fake(URL(fileURLWithPath: args[3])) : .real
             MainActor.assumeIsolated {
@@ -735,8 +739,8 @@ enum VocabImportDebug {
             }
             exit(0)
         case "--retranscribe":
-            // 重新转写一个会话文件夹（Retranscribe，和主窗口里的“重新转写”一样）。会改写那个文件夹里的 session.md：
-            // 只拿复制出来的文件夹测，别直接对 ~/.sayhere 里的录制跑
+            // Re-transcribe a session folder (Retranscribe, same as "Re-transcribe" in the main window). Rewrites session.md in that folder:
+            // only test on a copied folder, never run it directly on recordings in ~/.sayhere
             guard args.count >= 3 else { exit(2) }
             let dir = URL(fileURLWithPath: args[2])
             print("canRun:", Retranscribe.canRun(dir))
@@ -746,11 +750,12 @@ enum VocabImportDebug {
             }
             RunLoop.main.run()
         case "--read-window":
-            // 读一个软件打开着的词表页（和导入面板里点“读取这一页”一样，只读）。要辅助功能权限，用 open 启动 .app：
-            //   open -n -W "build/Say Here.app" --args --read-window willowVoice <输出.txt> [ocr]
+            // Read an app's open dictionary page (same as clicking "Read This Page" in the import panel, read-only). Needs Accessibility permission,
+            // so launch the .app with open:
+            //   open -n -W "build/Say Here.app" --args --read-window willowVoice <output.txt> [ocr]
             guard args.count >= 4, let app = VocabImport.App(rawValue: args[2]) else { exit(2) }
             let forceOCR = args.count >= 5 && args[4] == "ocr"
-            NSApplication.shared.setActivationPolicy(.accessory)   // 截图识别要连上窗口服务器（App 里本来就有）
+            NSApplication.shared.setActivationPolicy(.accessory)   // screenshot recognition needs a connection to the window server (which the app has anyway)
             Task {
                 var out = "trusted: \(AX.isTrusted)\n"
                 if forceOCR {
@@ -767,8 +772,9 @@ enum VocabImportDebug {
             }
             RunLoop.main.run()
         case "--ax-dump":
-            // 把一个 App 窗口的辅助功能树写到文件里（看别的软件词表页长什么样）。只读。要辅助功能权限，所以要用 open 启动 .app：
-            //   open -n -W -a "build/Say Here.app" --args --ax-dump <bundle id> <输出.txt>
+            // Write an app window's accessibility tree to a file (to see what another app's dictionary page looks like). Read-only. Needs Accessibility
+            // permission, so launch the .app with open:
+            //   open -n -W -a "build/Say Here.app" --args --ax-dump <bundle id> <output.txt>
             guard args.count >= 4 else { exit(2) }
             var out = "trusted: \(AX.isTrusted)\n"
             if let app = NSRunningApplication.runningApplications(withBundleIdentifier: args[2]).first {
@@ -779,8 +785,8 @@ enum VocabImportDebug {
             try? out.write(toFile: args[3], atomically: true, encoding: .utf8)
             exit(0)
         case "--recover-preview":
-            // 截图：胶囊上的“已取消录制 · 恢复”“没贴进去？按 ⌘V”，结果卡片和录制详情里的“重新转写”
-            //   SayHere --recover-preview <输出前缀> <会话目录（要有录屏和原始事件，比如复制出来的一次录制）>
+            // Screenshots: "Recording cancelled · Restore" and "Didn't paste? … press ⌘V" on the pill, and "Re-transcribe" in the result card and recording details
+            //   SayHere --recover-preview <output prefix> <session folder (needs the screen recording and raw events, e.g. a copied recording)>
             guard args.count >= 4 else { exit(2) }
             recoverPreview(out: args[2], dir: URL(fileURLWithPath: args[3]))
         case "--vocab-import-file":
@@ -789,7 +795,7 @@ enum VocabImportDebug {
             exit(0)
         case "--vocab-import-preview":
             guard args.count >= 4 else { exit(2) }
-            // 第 5 个参数：假 home 的路径；写 real 或 dark 就读这台 Mac 上的真实数据
+            // 5th argument: path of a fake home; real or dark reads the actual data on this Mac
             preview(out: args[2], step: args[3], home: args.count >= 5 && !["dark", "real"].contains(args[4]) ? args[4] : nil, dark: args.contains("dark"))
         default: return
         }
@@ -829,7 +835,7 @@ enum VocabImportDebug {
             if let img = r.cgImage {
                 try? NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out + "-pill.png"))
             }
-            // 结果卡片、录制详情：要真的窗口才画得出按钮（ImageRenderer 画不了输入框、滚动视图）
+            // Result card, recording details: the buttons only render in a real window (ImageRenderer can't draw text fields or scroll views)
             let text = (try? String(contentsOf: dir.appendingPathComponent("session.md"), encoding: .utf8)) ?? ""
             let card = NSHostingView(rootView: ResultEditor(draft: ResultDraft(session: text, dir: dir), onClose: {}).fixedSize())
             var views: [(String, NSView, NSSize)] = [("card", card, NSSize(width: 460, height: 360))]

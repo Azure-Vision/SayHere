@@ -1,20 +1,24 @@
 import AppKit
 
-/// 打字提醒：在别的 App 的输入框里连续打了一段字，就在小胶囊上轻轻提示一句“试试按住 fn 说”，带“不再提醒”。
-/// - 只数按键次数，不记按了什么键、打了什么字
-/// - 密码框里不数：开了“安全输入”的密码框系统根本不把按键发给我们；没开的（有些网页、Electron、Java 的密码框）
-///   靠辅助功能认出来（角色或子角色是 AXSecureTextField，或者带 AXProtectedContent）。这个查询要跨进程，
-///   放在后台做：每一段打字开始时查一次，之后每数 10 下复查一次，真要提示前再查一次；按 Tab、回车（焦点会换）就重新算一段
-/// - 关掉开关时把全局按键监听也撤掉，重新打开再装上
-/// - 频率很克制：连续打够 40 下（中间停顿不超过 3 秒）才算“在打字”；最多每 3 小时一次、每天两次；
-///   刚说过话（20 分钟内）、正在录、向导开着时不提示；终端、写代码的编辑器、密码管理器里不提示
-/// - 设置 → 快捷键与录制 里可以关；提示上点“不再提醒”也是关掉这个开关
-/// 需要辅助功能权限（全局按键监听）；没有权限时什么也收不到，也就不会提示
+/// Typing nudge: after a stretch of typing in another app's text field, the small pill gently suggests "Try holding fn and talking instead",
+/// with "Don't Remind Me".
+/// - Only counts key presses; never records which keys or what was typed
+/// - Not counted in password fields: password fields with "Secure Input" on never send us keystrokes at all;
+///   ones without it (some web pages, Electron, Java password fields)
+///   are recognized through Accessibility (role or subrole AXSecureTextField, or AXProtectedContent present). That query is cross-process,
+///   so it runs in the background: once when each stretch of typing starts, again every 10 keys, and once more right before nudging;
+///   Tab or Return (focus moves) starts a new stretch
+/// - Turning the switch off also removes the global key monitor; turning it back on installs it again
+/// - Very restrained: only 40 keys in a row (pauses no longer than 3 seconds) count as "typing"; at most once every 3 hours and twice a day;
+///   no nudge right after talking (within 20 minutes), while recording, or while the setup assistant is open;
+///   none in terminals, code editors, or password managers
+/// - Can be turned off in Settings → Shortcuts & Recording; clicking "Don't Remind Me" on the nudge also turns off this switch
+/// Needs Accessibility permission (global key monitor); without it nothing comes in, so there's no nudge
 @MainActor
 final class TypingNudge {
     static let shared = TypingNudge()
 
-    /// 开关（默认开）。关掉时连全局按键监听一起撤掉
+    /// The switch (on by default). Turning it off also removes the global key monitor
     static var enabled: Bool {
         get { UserDefaults.standard.object(forKey: "typingNudge") as? Bool ?? true }
         set {
@@ -23,16 +27,16 @@ final class TypingNudge {
         }
     }
 
-    /// 正在录 / 处理（AppDelegate 设）：这时不提示
+    /// Recording / processing (set by AppDelegate): no nudge then
     var isBusy: () -> Bool = { false }
 
-    static let burstKeys = 40           // 连续打多少下算“在打字”
-    static let maxGap: Double = 3       // 两下之间停顿超过这么久，重新数
+    static let burstKeys = 40           // how many keys in a row count as "typing"
+    static let maxGap: Double = 3       // a pause longer than this between two keys restarts the count
     static let minInterval: Double = 3 * 3600
     static let maxPerDay = 2
     static let quietAfterDictation: Double = 20 * 60
 
-    /// 不提示的 App：终端、写代码的编辑器（打的是代码）、密码管理器
+    /// Apps with no nudge: terminals, code editors (what's typed is code), password managers
     static let skipApps: Set<String> = Clipboard.terminalApps.union([
         "com.apple.dt.Xcode", "com.microsoft.VSCode", "com.microsoft.VSCodeInsiders", "com.todesktop.230313mzl4w4u92",   // Cursor
         "com.exafunction.windsurf", "dev.zed.Zed", "com.sublimetext.4", "com.panic.Nova", "com.vscodium",
@@ -44,20 +48,20 @@ final class TypingNudge {
     private var burstApp: pid_t = 0
     private var lastKey = Date.distantPast
     private var count = 0
-    private var burst = 0               // 第几段打字（后台查回来时用来对上是哪一段）
-    private var burstSecure = false     // 这一段是在密码框里打的：不数
+    private var burst = 0               // which stretch of typing this is (to match up results coming back from the background)
+    private var burstSecure = false     // this stretch is typed in a password field: not counted
 
-    /// AppDelegate 启动时叫一次；开关开着才装上监听
+    /// Called once by AppDelegate at launch; installs the monitor only if the switch is on
     func start() {
         started = true
         updateMonitor()
     }
 
-    /// 开关开着就装上全局按键监听，关着就撤掉
+    /// Install the global key monitor if the switch is on, remove it if off
     func updateMonitor() {
         guard started else { return }
         if Self.enabled, monitor == nil {
-            // 全局按键监听只在别的 App 在前面时收到事件（我们自己的窗口里打字不会进来）
+            // The global key monitor only receives events while another app is frontmost (typing in our own windows doesn't come in)
             monitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in
                 let typed = Self.isTyping(e), switchesFocus = Self.switchesFocus(e)
                 MainActor.assumeIsolated {
@@ -71,17 +75,17 @@ final class TypingNudge {
         }
     }
 
-    /// Tab、回车：焦点多半会换（比如从用户名跳到密码），下一下重新算一段（重新查是不是密码框）
+    /// Tab, Return: focus most likely moves (e.g. from username to password), so the next key starts a new stretch (and rechecks for a password field)
     nonisolated private static func switchesFocus(_ e: NSEvent) -> Bool {
-        e.keyCode == 48 || e.keyCode == 36 || e.keyCode == 76   // Tab、回车、小键盘回车
+        e.keyCode == 48 || e.keyCode == 36 || e.keyCode == 76   // Tab, Return, keypad Enter
     }
 
-    /// 能打出字的键才算：字母、数字、标点、空格；带 ⌘ ⌃ ⌥ 的是快捷键，删除、回车、方向键这些不算
+    /// Only keys that type characters count: letters, digits, punctuation, space; with ⌘ ⌃ ⌥ it's a shortcut; Delete, Return, arrow keys and the like don't count
     nonisolated private static func isTyping(_ e: NSEvent) -> Bool {
         guard e.modifierFlags.intersection([.command, .control, .option]).isEmpty,
               let s = e.charactersIgnoringModifiers?.unicodeScalars.first else { return false }
-        if CharacterSet.controlCharacters.contains(s) { return false }        // 回车、Tab、删除、Esc
-        if (0xF700...0xF8FF).contains(s.value) { return false }               // 方向键、功能键
+        if CharacterSet.controlCharacters.contains(s) { return false }        // Return, Tab, Delete, Esc
+        if (0xF700...0xF8FF).contains(s.value) { return false }               // arrow keys, function keys
         return true
     }
 
@@ -96,16 +100,16 @@ final class TypingNudge {
         let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
         if pid != burstApp || now.timeIntervalSince(lastKey) > Self.maxGap {
             burstApp = pid; count = 0; burst += 1; burstSecure = false
-            checkSecure()   // 新的一段：后台查焦点是不是密码框
+            checkSecure()   // a new stretch: check in the background whether focus is a password field
         }
         lastKey = now
-        guard !burstSecure else { return }   // 密码框里不数
+        guard !burstSecure else { return }   // not counted in password fields
         count += 1
-        if count % 10 == 0 { checkSecure() }   // 每 10 下复查一次（焦点可能已经挪进密码框）
+        if count % 10 == 0 { checkSecure() }   // recheck every 10 keys (focus may have moved into a password field)
         guard count >= Self.burstKeys else { return }
-        count = 0   // 这一段数完了，不管提不提示都重新数
+        count = 0   // this stretch is counted, start over whether or not we nudge
         guard shouldShow(now: now) else { return }
-        // 最后两项要跨进程问辅助功能：放后台问，问完回主线程再提示
+        // The last two ask Accessibility across processes: ask in the background, then nudge back on the main thread
         let id = burst
         DispatchQueue.global(qos: .userInitiated).async {
             let ok = !Self.focusIsSecure() && AX.focusedTextInput()
@@ -115,7 +119,8 @@ final class TypingNudge {
         }
     }
 
-    /// 后台查焦点是不是密码框；查回来时还是同一段，就把这一段标成“在密码框里”、不再数
+    /// Check in the background whether focus is a password field; if it's still the same stretch when the answer comes back,
+    /// mark it "in a password field" and stop counting
     private func checkSecure() {
         let id = burst
         DispatchQueue.global(qos: .userInitiated).async {
@@ -130,8 +135,8 @@ final class TypingNudge {
         }
     }
 
-    /// 焦点是不是密码框：角色或子角色是 AXSecureTextField，或者带 AXProtectedContent。
-    /// 跨进程的查询（最多等 0.25 秒），只在后台线程调用
+    /// Whether focus is a password field: role or subrole AXSecureTextField, or AXProtectedContent present.
+    /// A cross-process query (waits at most 0.25 seconds), only called on a background thread
     nonisolated static func focusIsSecure() -> Bool {
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.25)
@@ -148,11 +153,11 @@ final class TypingNudge {
         return (value(Obf.s("Gv5BgwW1Wukt0myeGSLmQiXC")) as? Bool) == true  // AXProtectedContent
     }
 
-    /// 便宜的条件（不跨进程）：都满足了才去后台问辅助功能
+    /// Cheap conditions (no cross-process calls): only when all hold do we ask Accessibility in the background
     private func shouldShow(now: Date) -> Bool {
         let d = UserDefaults.standard
         guard Onboarding.done, !Onboarding.shared.isShowing, !isBusy() else { return false }
-        guard !TestBuild.yieldKeys else { return false }   // 测试版：正式版开着时 fn 归它，不在这里提示按 fn
+        guard !TestBuild.yieldKeys else { return false }   // test build: while the release build is open, fn belongs to it, so don't suggest pressing fn here
         guard let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != ProcessInfo.processInfo.processIdentifier,
               !Self.skipApps.contains(front.bundleIdentifier ?? "") else { return false }
         if let last = d.object(forKey: "typingNudgeLast") as? Date, now.timeIntervalSince(last) < Self.minInterval { return false }

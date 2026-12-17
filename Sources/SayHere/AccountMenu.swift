@@ -1,16 +1,19 @@
 import AppKit
 import SwiftUI
 
-// 主窗口右上角的账户入口：
-// - “✦ 升级到 Pro”：品牌红渐变的胶囊，试用和免费版显示，Pro 不显示；悬停微微发光，试用快到头时角上一个小红点；
-// - 头像（Google 头像，没有就是首字母；Pro 角上一个小“Pro”标）：点开一个菜单——名字、邮箱、套餐（试用多一条进度条）、
-//   邀请朋友（复制链接）、账户设置、管理订阅 / 升级到 Pro、退出登录。
-// 放在内容面板右上角、页面标题上面的空白里（各页标题离面板顶 52pt），所有页面都在；功能开关关着时不显示。
-// 侧边栏套餐卡片底下的“邀请朋友得 $15”也在这里（InviteLine），点开是邀请卡片。
+// The account entry at the top right of the main window:
+// - "✦ Upgrade to Pro": a capsule with the brand-red gradient, shown on trial and Free, not on Pro;
+//   glows slightly on hover, with a small red dot in the corner when the trial is nearly over;
+// - avatar (the Google avatar, or the initial without one; a small "Pro" badge in the corner on Pro):
+//   opens a menu — name, email, plan (plus a progress bar on trial),
+//   invite friends (copy link), Account Settings, Manage Subscription / Upgrade to Pro, Sign Out.
+// Placed at the top right of the content panel, in the space above the page title (each page's
+// title is 52pt from the panel top), on every page; hidden when the feature switch is off.
+// The "Invite, Get $15" under the sidebar plan card lives here too (InviteLine); it opens the invite card.
 
-// MARK: - 品牌按钮
+// MARK: - Brand button
 
-/// 品牌色的主要按钮（升级）：信号红渐变的胶囊、白字、带 ✦；悬停时微微发光
+/// The brand-colored primary button (upgrade): a signal-red gradient capsule, white text, with ✦; glows slightly on hover
 struct BrandButtonStyle: ButtonStyle {
     enum Size { case small, regular, large }
     var size: Size = .regular
@@ -49,7 +52,7 @@ private struct BrandLabel<L: View>: View {
         .frame(height: h)
         .background(
             Capsule().fill(MP.brand)
-                // 上半截一层很淡的高光，让渐变有点光泽
+                // A very faint highlight on the top half, giving the gradient a bit of gloss
                 .overlay(Capsule().fill(LinearGradient(colors: [.white.opacity(0.22), .clear], startPoint: .top, endPoint: .center)))
         )
         .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
@@ -62,7 +65,7 @@ private struct BrandLabel<L: View>: View {
     }
 }
 
-// MARK: - 右上角
+// MARK: - Top right
 
 struct TopBar: View {
     @ObservedObject var nav: MainNav
@@ -72,7 +75,7 @@ struct TopBar: View {
         if Features.account {
             HStack(spacing: 12) {
                 if account.signedIn, let p = account.plan {
-                    // 升级页自己就是升级的地方，不再重复
+                    // The upgrade page is itself the place to upgrade, so don't repeat it there
                     if !p.isPro, nav.page != .upgrade {
                         Button(L.t("plan.upgradeToPro")) { nav.page = .upgrade }
                             .buttonStyle(BrandButtonStyle(size: .small))
@@ -91,7 +94,8 @@ struct TopBar: View {
                     Button(L.t("account.signIn")) { Onboarding.shared.showSignIn() }.buttonStyle(SoftButtonStyle())
                 }
             }
-            // 和面板同色的底：平时看不出来；页面往上滚时，标题和卡片从按钮后面过去，不会从按钮之间透出来
+            // A background matching the panel: invisible normally; when the page scrolls up,
+            // titles and cards pass behind the buttons instead of showing through between them
             .padding(5)
             .background(Capsule().fill(MP.panel.opacity(0.94)).shadow(color: MP.panel, radius: 6))
         }
@@ -121,7 +125,7 @@ private struct AvatarButton: View {
     }
 }
 
-/// 头像点开的菜单
+/// The menu the avatar opens
 struct AccountMenu: View {
     @ObservedObject var nav: MainNav
     var close: () -> Void
@@ -131,7 +135,7 @@ struct AccountMenu: View {
         let p = account.plan
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
-                Avatar(user: account.user, size: 40)   // 下面一行已经写着套餐，不再加 Pro 标
+                Avatar(user: account.user, size: 40)   // The line below already names the plan, so no Pro badge here
                 VStack(alignment: .leading, spacing: 2) {
                     Text(account.user?.name ?? account.user?.email ?? L.t("account.signedIn"))
                         .font(.system(size: 14, weight: .semibold)).lineLimit(1)
@@ -159,7 +163,7 @@ struct AccountMenu: View {
                 if let p {
                     if p.subscribed {
                         MenuRow(icon: "creditcard", title: L.t(p.paymentFailed ? "plan.updatePayment" : "plan.manage")) {
-                            // 打不开客户中心：去账户页，那里显示原因
+                            // Can't open the customer portal: go to the account page, which shows why
                             close(); Task { if await !account.portal(), account.billingError != nil { nav.page = .account } }
                         }
                     } else if !p.isPro {
@@ -169,7 +173,7 @@ struct AccountMenu: View {
             }
             .padding(6)
             Divider()
-            // 正在删除账户：不能退出（退了，删除的结果就没法核对）
+            // While deleting the account: can't sign out (signing out would leave no way to check the deletion's result)
             MenuRow(icon: "rectangle.portrait.and.arrow.right", title: L.t("account.signOut")) { close(); account.signOut() }
                 .disabled(account.deletingAccount).opacity(account.deletingAccount ? 0.45 : 1)
                 .padding(6)
@@ -186,7 +190,7 @@ struct AccountMenu: View {
     }
 }
 
-/// 菜单里的一行：图标、字；悬停时一层浅底
+/// A row in the menu: icon and text; a light background on hover
 private struct MenuRow: View {
     var icon: String
     var title: String
@@ -211,7 +215,7 @@ private struct MenuRow: View {
     }
 }
 
-/// 菜单里的邀请：“邀请朋友 / 你和朋友各得 $15（约 1 个月 Pro）”和“复制链接”
+/// The invite in the menu: "Invite friends / You and your friend each get $15 (about a month of Pro)" and "Copy Link"
 private struct InviteRow: View {
     var referral: Account.Plan.Referral
     @State private var copied = false
@@ -235,10 +239,11 @@ private struct InviteRow: View {
     }
 }
 
-// MARK: - 试用进度
+// MARK: - Trial progress
 
 extension Account.Plan {
-    /// 试用用掉了多少（0…1）：字数和天数，哪个先到头按哪个算（试用是 14 天或 5,000 字，先到为准；以前填过邀请码的是 30 天）
+    /// How much of the trial is used (0…1): words or days, whichever runs out first (the trial is 14 days or 5,000 words,
+    /// whichever comes first; 30 days for those who entered an invite code earlier)
     var trialProgress: Double? {
         guard isTrial else { return nil }
         var f = 0.0
@@ -250,8 +255,9 @@ extension Account.Plan {
         return min(1, max(0, f))
     }
 
-    /// 这次试用一共几天：14 天；2026-11-23 以前填了朋友邀请码的是 30 天（还在用的老试用）。后台没说，只能看出来：剩下的多于 14 天就是 30 天的，
-    /// 把这个结束日期记下来，到最后 14 天也还按 30 天算（不然进度条会突然往回跳一大截）
+    /// How many days this trial has in total: 14; 30 for those who entered a friend's invite code before 2026-11-23 (old trials still running).
+    /// The backend doesn't say, so it can only be inferred: more than 14 days left means a 30-day one,
+    /// and that end date is remembered so the last 14 days still count as 30 (otherwise the progress bar would suddenly jump back a long way)
     static func trialDays(end: Date, left: Double) -> Double {
         let key = "trial30." + String(Int(end.timeIntervalSince1970))
         if left > 14 {
@@ -262,7 +268,8 @@ extension Account.Plan {
     }
 }
 
-/// 一条进度条和“Pro 试用 · 还剩 3,200 字 · 9 天”（头像菜单）；compact：只要进度条（侧边栏卡片里字另外写）
+/// A progress bar and "Pro trial · 3,200 words · 9 days left" (avatar menu);
+/// compact: just the progress bar (the sidebar card writes the text separately)
 struct TrialBar: View {
     var plan: Account.Plan
     var compact = false
@@ -285,9 +292,10 @@ struct TrialBar: View {
     }
 }
 
-// MARK: - 套餐卡片底下的“邀请朋友得 $15”
+// MARK: - "Invite, Get $15" under the plan card
 
-/// 侧边栏套餐卡片最底下一行（侧边栏底下项太多，要紧凑）：分隔线、礼物图标和“邀请朋友得 $15”，点开是邀请卡片
+/// The bottom line of the sidebar plan card (too many items at the bottom of the sidebar, keep it compact):
+/// a divider, a gift icon and "Invite, Get $15"; opens the invite card
 struct InviteLine: View {
     @ObservedObject private var account = Account.shared
     @State private var open = false
@@ -318,7 +326,7 @@ struct InviteLine: View {
     }
 }
 
-/// 邀请卡片：链接、复制、已经得到几个月、规则
+/// The invite card: link, copy, months earned so far, rules
 struct InviteCard: View {
     var referral: Account.Plan.Referral
     @State private var copied = false
@@ -354,9 +362,10 @@ struct InviteCard: View {
     }
 }
 
-// MARK: - 截图预览
+// MARK: - Screenshot preview
 
-/// --main-preview menu：头像菜单和邀请卡片并排画在面板底色上（弹出框是单独的窗口，离屏截不到）
+/// --main-preview menu: the avatar menu and the invite card side by side on the
+/// panel background (popovers are separate windows that offscreen capture can't get)
 struct AccountMenuPreview: View {
     @ObservedObject var nav: MainNav
     @ObservedObject private var account = Account.shared

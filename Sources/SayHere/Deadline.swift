@@ -1,8 +1,9 @@
 import Foundation
 
-/// 给一段异步的活定个最后期限：到时间还没做完就不等了，返回 nil。
-/// 那段活自己可能还在后台跑（里面的网络请求、模型加载不一定理会取消），它后来的结果就不要了。
-/// 不能用 withTaskGroup 做：任务组返回前要等所有子任务结束，活卡住的话照样卡住
+/// Gives a piece of async work a deadline: if it isn't done in time, stop waiting and return nil.
+/// The work itself may keep running in the background (its network requests and model loading don't necessarily honor cancellation);
+/// its later result is discarded.
+/// Can't be done with withTaskGroup: a task group waits for all child tasks before returning, so stuck work would still be stuck
 func withDeadline<T>(_ seconds: Double, _ op: @escaping () async -> T) async -> T? {
     let once = DeadlineOnce()
     return await withCheckedContinuation { (c: CheckedContinuation<T?, Never>) in
@@ -17,7 +18,7 @@ func withDeadline<T>(_ seconds: Double, _ op: @escaping () async -> T) async -> 
     }
 }
 
-/// 两边（做完了 / 到时间了）谁先到谁返回，只返回一次
+/// Whichever comes first (done / time's up) returns, and only once
 private final class DeadlineOnce: @unchecked Sendable {
     private let lock = NSLock()
     private var done = false

@@ -1,7 +1,7 @@
 <!doctype html>
-<!-- DMG 安装窗口的底图（660×540pt，内容都在上面 500pt 里；多出来的 40pt 是给标题栏更矮的旧系统兜底，免得底部露白）。
-     一种语言一张：render.sh 用 ?lang=xx 打开，文字从 strings.json 来（render.sh 渲染前把它写成 _strings.js）。
-     两个图标的位置在 settings.py：Say Here (180, 250)，Applications (480, 250)，图标 112pt -->
+<!-- Background of the DMG install window (660×540pt; everything sits in the top 500pt, the extra 40pt covers older systems with a shorter
+     title bar so no white shows at the bottom). One per language: render.sh opens it with ?lang=xx, the text comes from strings.json
+     (render.sh writes it to _strings.js before rendering). The two icon positions are in settings.py: Say Here (180, 250), Applications (480, 250), icons 112pt -->
 <html>
 <head>
 <meta charset="utf-8">
@@ -43,7 +43,7 @@
   <img class="mark" src="mark.svg" alt="">
   <h1 id="title"></h1>
 
-  <!-- 一道起伏的线带箭头，从 App 指向 Applications -->
+  <!-- A wavy line with an arrowhead, from the app to Applications -->
   <svg class="arrow" width="156" height="56" viewBox="0 0 156 56" fill="none">
     <path d="M8 32 C 30 6, 56 8, 74 28 C 92 48, 120 28, 146 28"
           stroke="#141414" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
@@ -62,12 +62,12 @@
   const s = (window.STRINGS || {})[lang] || { title: "Drag Say Here to Applications", hint: "Then open it — Say Here lives in your menu bar" };
   document.documentElement.lang = lang;
   if (["ar", "he"].includes(lang)) document.documentElement.dir = "rtl";
-  // 拉丁、西里尔、希腊字母用 Inter 的紧字距；中日韩、泰文、阿拉伯文等保持默认字距
+  // Latin, Cyrillic and Greek get Inter's tight letter spacing; CJK, Thai, Arabic etc. keep the default spacing
   if (!/^(zh|ja|ko|th|ar|he|hi)/.test(lang)) document.body.classList.add("latin");
   const title = document.getElementById("title"), hint = document.getElementById("hint");
   title.textContent = s.title;
   hint.textContent = s.hint;
-  // 长的语言自动缩小字号，保证不超出窗口
+  // Long languages get a smaller font size automatically so the text stays inside the window
   for (let size = 28; title.scrollWidth > title.clientWidth && size > 18; size--) title.style.fontSize = size + "px";
   const box = document.querySelector(".hint");
   for (let size = 14; box.offsetWidth > 600 && size > 11; size--) hint.style.fontSize = size + "px";

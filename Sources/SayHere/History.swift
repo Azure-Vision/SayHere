@@ -1,46 +1,47 @@
 import AppKit
 import AVFoundation
 
-/// 主窗口里的历史记录和使用统计。
-/// - 历史：直接读 ~/.sayhere/ 里的录制目录（session.md、截图、transcript.json、events.jsonl），跟着自动清理走（默认留 7 天）。
-/// - 统计：每段录制记一条数字（字数、时长、截图数、指了几处、粘贴到哪个 App），存在
-///   ~/Library/Application Support/SayHere/usage.json。录制被清理后统计照样保留；这里不存说的话。
-///   第一次打开时把已有的录制补记进去（补记的没有“粘贴到哪里”）。
+/// History and usage stats in the main window.
+/// - History: read the recording folders in ~/.sayhere/ directly (session.md, screenshots, transcript.json, events.jsonl);
+///   follows automatic cleanup (kept 7 days by default).
+/// - Stats: one entry of numbers per recording (word count, duration, screenshot count, how many points, which app it was pasted into), stored in
+///   ~/Library/Application Support/SayHere/usage.json. Stats stay after recordings are cleaned up; nothing said is stored here.
+///   On first open, existing recordings are backfilled (backfilled ones have no "pasted into").
 struct HistoryItem: Identifiable, Equatable {
-    let id: String              // 目录名@开始时间，和 UsageEntry.key 一样
+    let id: String              // folder name@start time, same as UsageEntry.key
     let dir: URL
     let date: Date
-    var duration: Double        // 秒；0 = 不知道
-    var speech: String          // 说的话（整理后），段落之间空一行
-    var raw: String             // 整理前的原文（transcript.json 里的 raw），没整理过时和 speech 一样
-    var shots: [URL]            // 局部截图 1.jpg 2.jpg …（按编号）
-    var actions: Int            // session.md 里列出的操作行数
-    var points: Int             // 用鼠标指了几处
-    var app: String?            // 新版：粘贴到的 App；补记的：录制时操作最多的 App
+    var duration: Double        // seconds; 0 = unknown
+    var speech: String          // what was said (after cleanup), a blank line between paragraphs
+    var raw: String             // original text before cleanup (raw in transcript.json); same as speech if not cleaned up
+    var shots: [URL]            // partial screenshots 1.jpg 2.jpg … (by number)
+    var actions: Int            // number of action lines listed in session.md
+    var points: Int             // how many places were pointed at with the mouse
+    var app: String?            // new: the app it was pasted into; backfilled: the app with the most actions during recording
     var bundleID: String?
-    var pasted: Bool?           // true 已粘贴进输入框 / false 已复制（弹出结果卡片）/ nil 不知道
+    var pasted: Bool?           // true pasted into the field / false copied (result card shown) / nil unknown
     var hasVideo: Bool
     var words: Int
     var typingSeconds: Double
 
     var sessionURL: URL { dir.appendingPathComponent("session.md") }
     var videoURL: URL { Storage.videoURL(in: dir) }
-    /// 没说话、也没有截图（只有几个操作）：列表里显示成一行灰字
+    /// No speech and no screenshots (only a few actions): shown as one gray line in the list
     var isEmpty: Bool { speech.isEmpty && shots.isEmpty }
 }
 
 struct UsageEntry: Codable, Equatable {
-    var key: String             // 目录名@开始时间（目录名是 4 位随机编号，清理掉之后可能被新录制重用）
+    var key: String             // folder name@start time (folder names are 4-digit random IDs, may be reused by new recordings after cleanup)
     var date: Date
     var words: Int
-    var typingSeconds: Double   // 同样的字打出来大约要多久（秒）
+    var typingSeconds: Double   // about how long typing the same words would take (seconds)
     var duration: Double
     var shots: Int
     var points: Int
     var app: String? = nil
     var bundleID: String? = nil
     var pasted: Bool? = nil
-    /// 整理删掉的口头禅、另外改了几处（Cleanup.swift）。2026-11 起才记，之前的没有（数据页就不显示这一块）
+    /// Filler words removed by cleanup and other edits (Cleanup.swift). Only recorded since 2026-11, none before (the stats page then hides this section)
     var fillers: Int? = nil
     var fixes: Int? = nil
 }
@@ -57,21 +58,21 @@ final class History: ObservableObject {
 
     private init() { usage = Self.loadUsage() }
 
-    /// Say Here Dev 用自己的一份（usage.here.say.mac.dev.json），不和装着的正式版、测试版的统计混在一起
+    /// Say Here Dev uses its own copy (usage.here.say.mac.dev.json), so it doesn't mix with the stats of the installed release and test builds
     static var usageURL: URL {
         Storage.modelsRoot.deletingLastPathComponent().appendingPathComponent(Storage.isDevBuild ? "usage.here.say.mac.dev.json" : "usage.json")
     }
 
-    // MARK: 读取
+    // MARK: Loading
 
-    /// 重新扫一遍录制目录（后台进行）。主窗口打开时、录完一段、删掉一段后调用
+    /// Rescan the recording folders (in the background). Called when the main window opens, after a recording, after deleting one
     func reload() {
         guard !loading else { again = true; return }
         loading = true
         let counted = Set(usage.filter { $0.fillers != nil }.map(\.key))
         Task.detached(priority: .userInitiated) {
             let scanned = History.scan()
-            // 整理改了什么：还没算过的录制在后台算一次（算过的记在 usage.json 里，不再算）
+            // What cleanup changed: compute once in the background for recordings not yet computed (computed ones are stored in usage.json and not recomputed)
             var found: [String: Cleanup.Count] = [:]
             for i in scanned where !counted.contains(i.id) { found[i.id] = History.cleanup(i) }
             let cleanup = found
@@ -86,7 +87,8 @@ final class History: ObservableObject {
         }
     }
 
-    /// 历史条目补上统计里记着的“粘贴到哪里”、时长（新版录完时记下的，比从文件里推算的准）
+    /// Fill history entries with "pasted into" and duration from the stats (recorded by newer versions when the recording finished,
+    /// more accurate than inferring from files)
     private func withUsage(_ scanned: [HistoryItem]) -> [HistoryItem] {
         let byKey = Dictionary(usage.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
         return scanned.map { item in
@@ -98,7 +100,8 @@ final class History: ObservableObject {
         }
     }
 
-    /// 已有的录制里统计还没记的：补记（只有数字）；已记的还没有“整理改了什么”的，录制还在就补上
+    /// Existing recordings missing from the stats: backfill them (numbers only); for entries without "what cleanup changed",
+    /// fill it in if the recording is still there
     private func backfill(_ scanned: [HistoryItem], cleanup: [String: Cleanup.Count]) {
         var changed = false
         for n in usage.indices where usage[n].fillers == nil {
@@ -122,8 +125,9 @@ final class History: ObservableObject {
         if changed { saveUsage() }
     }
 
-    /// 这段录制整理前后的差别（没说话的返回 nil）
-    /// 用户在结果卡片里改过字时，session.md 是改过的，整理当时的结果在 session.orig.md：用它，免得把用户自己的改动算成整理的
+    /// The difference before and after cleanup for this recording (nil if nothing was said)
+    /// If the user edited the text in the result card, session.md has the edits and cleanup's result at the time is in session.orig.md:
+    /// use that, so the user's own edits don't count as cleanup's
     nonisolated static func cleanup(_ i: HistoryItem) -> Cleanup.Count? {
         guard !i.speech.isEmpty else { return nil }
         let orig = (try? String(contentsOf: i.dir.appendingPathComponent("session.orig.md"), encoding: .utf8)).map { parseSession($0).0 }
@@ -143,7 +147,7 @@ final class History: ObservableObject {
         return dirs.compactMap { item(at: $0) }.sorted { $0.date > $1.date }
     }
 
-    /// 一个录制目录 → 一条历史。没有 session.md 的（还没处理完、处理失败的）不算
+    /// One recording folder → one history entry. Folders without session.md (still processing, or failed) don't count
     nonisolated static func item(at dir: URL) -> HistoryItem? {
         guard (try? dir.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
               let md = try? String(contentsOf: dir.appendingPathComponent("session.md"), encoding: .utf8) else { return nil }
@@ -154,16 +158,16 @@ final class History: ObservableObject {
         let date = meta?.startedAt ?? (try? dir.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? Date()
         let transcript = (try? Data(contentsOf: dir.appendingPathComponent("transcript.json"))).flatMap { try? dec.decode(TranscriptOutput.self, from: $0) }
         var (speech, actions) = parseSession(md)
-        // 没说话时 session.md 里是一句提示（“没有录到说话……”），不当成说的话
+        // With no speech, session.md has a notice ("No speech was recorded…"); don't treat it as speech
         if transcript?.segments.isEmpty == true { speech = "" }
         let raw = transcript.map { joinSentences($0.segments.map { $0.raw ?? $0.text }) } ?? ""
-        // 截图：N.jpg（不要 N-full.jpg、cover.jpg）
+        // Screenshots: N.jpg (not N-full.jpg, cover.jpg)
         let files = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
         var shots = files.compactMap { f -> (Int, URL)? in
             guard f.hasSuffix(".jpg"), let n = Int(f.dropLast(4)) else { return nil }
             return (n, dir.appendingPathComponent(f))
         }.sorted { $0.0 < $1.0 }.map(\.1)
-        // 操作：数“指”了几处、操作最多的 App；时长按最后一句话 / 最后一个操作的时间估
+        // Actions: count how many places were "pointed at" and the app with the most actions; duration estimated from the last sentence / last action
         var points = 0, last = transcript?.segments.map(\.end).max() ?? 0
         var apps: [String: Int] = [:]
         var numbered = false, listedShots: Set<String> = []
@@ -176,7 +180,8 @@ final class History: ObservableObject {
                 if let n = e.shot { numbered = true; if e.shown == true { listedShots.insert("\(n).jpg") } }
             }
         }
-        // 记着截图编号的（新版）：重新转写时去掉的操作（以前的版本录的滚动、停住），截图文件还在，不算
+        // With screenshot numbers recorded (newer versions): actions removed on retranscription (scrolls and pauses recorded by older versions) don't count,
+        // even though the screenshot files remain
         if numbered { shots = shots.filter { listedShots.contains($0.lastPathComponent) } }
         let words = countWords(speech)
         let video = Storage.videoURL(in: dir)
@@ -186,7 +191,7 @@ final class History: ObservableObject {
                            hasVideo: fm.fileExists(atPath: video.path), words: words.total, typingSeconds: words.typingSeconds)
     }
 
-    /// session.md → 说的话（去掉操作行和最后那句读法说明）、操作行数
+    /// session.md → what was said (without action lines and the reading note at the end), number of action lines
     nonisolated static func parseSession(_ md: String) -> (String, Int) {
         var paras: [String] = [], actions = 0
         for para in md.components(separatedBy: "\n\n") {
@@ -201,7 +206,7 @@ final class History: ObservableObject {
         return (paras.joined(separator: "\n\n"), actions)
     }
 
-    /// 把几句原文接起来：中日韩文字之间不加空格，其他加一个
+    /// Join original sentences: no space between CJK characters, one space otherwise
     nonisolated static func joinSentences(_ parts: [String]) -> String {
         var out = ""
         for p in parts.map({ $0.trimmingCharacters(in: .whitespaces) }) where !p.isEmpty {
@@ -218,7 +223,7 @@ final class History: ObservableObject {
         }
     }
 
-    /// 字数：中日文按字数，其他语言按词数。打字时间按每分钟 40 个词、60 个汉字估算
+    /// Word count: by character for Chinese and Japanese, by word for other languages. Typing time estimated at 40 words or 60 Chinese characters per minute
     nonisolated static func countWords(_ s: String) -> (total: Int, typingSeconds: Double) {
         var cjk = 0, latin = 0, inWord = false
         for ch in s.unicodeScalars {
@@ -234,9 +239,9 @@ final class History: ObservableObject {
         return (cjk + latin, Double(latin) / 40 * 60 + Double(cjk) / 60 * 60)
     }
 
-    // MARK: 录完一段
+    // MARK: After a recording
 
-    /// 录完、复制（或粘贴）之后调用：记下这段的统计，刷新列表。粘贴目标就是此刻在最前面的 App
+    /// Called after recording and copying (or pasting): record this recording's stats and refresh the list. The paste target is the frontmost app right now
     func recorded(dir: URL, pasted: Bool) {
         let front = NSWorkspace.shared.frontmostApplication
         let app = front?.localizedName, bundle = front?.bundleIdentifier
@@ -248,7 +253,7 @@ final class History: ObservableObject {
             item.bundleID = pasted ? bundle : nil
             var e = History.entry(item)
             let empty = item.isEmpty, cleanup = History.cleanup(item)
-            // 试用的 5,000 字：用云端转写的录制报给后台（字数按整理后的文字数，和统计一样）
+            // The trial's 5,000 words: report recordings that used cloud transcription to the backend (word count from the cleaned-up text, same as the stats)
             let transcript = (try? Data(contentsOf: dir.appendingPathComponent("transcript.json")))
                 .flatMap { try? JSONDecoder().decode(TranscriptOutput.self, from: $0) }
             if let t = transcript, t.model.hasPrefix("cloud-"), let id = PostProcessor.recordingID(in: dir), item.words > 0 {
@@ -268,9 +273,9 @@ final class History: ObservableObject {
         }
     }
 
-    // MARK: 删除
+    // MARK: Deleting
 
-    /// 删掉一段录制：移到废纸篓（还能找回）。统计不变
+    /// Delete one recording: move it to the Trash (still recoverable). Stats unchanged
     func delete(_ item: HistoryItem) {
         do {
             try FileManager.default.trashItem(at: item.dir, resultingItemURL: nil)
@@ -280,22 +285,22 @@ final class History: ObservableObject {
         items.removeAll { $0.id == item.id }
     }
 
-    /// 删掉全部录制（移到废纸篓）。GUIDE.md 留着
+    /// Delete all recordings (move to the Trash). GUIDE.md is kept
     func deleteAll() {
         for i in items { try? FileManager.default.trashItem(at: i.dir, resultingItemURL: nil) }
         items = []
         reload()
     }
 
-    // MARK: 统计
+    // MARK: Stats
 
     struct Totals {
         var words = 0, recordings = 0, shots = 0, points = 0
         var savedMinutes = 0.0
         var weekWords = 0
-        /// 最近 7 天每天说的字数（最早的在前）
+        /// Words spoken per day over the last 7 days (oldest first)
         var days: [(date: Date, words: Int)] = []
-        /// 粘贴到哪里：App 名、bundle ID、次数（多的在前）
+        /// Where it was pasted: app name, bundle ID, count (most first)
         var apps: [(name: String, bundleID: String?, count: Int)] = []
         var pastedCount = 0
     }
@@ -325,7 +330,7 @@ final class History: ObservableObject {
         return t
     }
 
-    // MARK: 存取
+    // MARK: Storage
 
     private static func loadUsage() -> [UsageEntry] {
         let dec = JSONDecoder()
@@ -342,7 +347,7 @@ final class History: ObservableObject {
         try? data.write(to: Self.usageURL, options: .atomic)
     }
 
-    /// 清空统计（不动录制）
+    /// Clear the stats (recordings untouched)
     func resetUsage() {
         usage = []
         saveUsage()

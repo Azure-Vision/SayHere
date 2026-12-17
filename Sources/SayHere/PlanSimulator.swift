@@ -1,11 +1,15 @@
 import SwiftUI
 
-/// 设置 → 套餐模拟（只给管理员账户 / 测试版，见 Features.planSimulator）：
-/// 在本机假装后台的 /me 返回了某种套餐，看 App 在各种付费情况、额度快用完 / 用完时的样子（Account.simulate）。
-/// - 只改本机看到的套餐，后台不变；“回到真实状态”换回后台的套餐。
-/// - 模拟中录完一段：字数在本机记（不报给后台），用满 5,000 字就和后台一样变成 Free（因为字数结束）。
-///   所以选“试用还剩 1 个字”再录一段，就是“额度在录制中途用完”：这段照样云端转写、整理完，下一段起改用本机、弹降级提示。
-/// - 模拟中云端转写、整理走正式站 say.here（预览部署上没有转写服务的 Key；正式站没开收费、不看套餐）
+/// Settings → Plan Simulator (admin accounts / test builds only, see Features.planSimulator):
+/// pretends locally that the backend's /me returned some plan, to see how the app looks in each
+/// payment situation and when the allowance is nearly or fully used up (Account.simulate).
+/// - Only the plan seen locally changes; the backend stays the same. "Back to Real State" swaps the backend's plan back in.
+/// - A recording finished while simulating: its words are counted locally (not reported to the backend);
+///   at 5,000 words it becomes Free just as the backend would (ended by words).
+///   So choosing "1 word left" and recording once is "the allowance runs out mid-recording": that recording still
+///   finishes with cloud transcription and cleanup, and from the next one it's on-device with the downgrade notice.
+/// - While simulating, cloud transcription and cleanup go to the production site say.here (preview deployments
+///   don't have the transcription service's keys; production hasn't turned billing on, so plans don't matter)
 @MainActor
 enum PlanSimulator {
     static var cloudViaSite: Bool {
@@ -24,7 +28,7 @@ struct PlanSimulatorPage: View {
 
     var body: some View {
         PageScroll(title: L.t("main.page.simulator"), subtitle: L.t("sim.sub")) {
-            // 现在是什么状态
+            // The current state
             HStack(spacing: 12) {
                 Circle().fill(account.simulation == nil ? MP.green : MP.red).frame(width: 8, height: 8)
                 VStack(alignment: .leading, spacing: 3) {
@@ -46,7 +50,8 @@ struct PlanSimulatorPage: View {
             group(L.t("sim.groupPaid"), [.proMonth, .proYear, .paymentFailed])
             group(L.t("sim.groupOther"), [.referralCredit, .updateRequired])
 
-            // 免费版单次上限（只在模拟时生效）：改短一点，不用真说 3 分钟也能试到点自动停、提示 Pro 可以说更久
+            // The Free per-recording limit (only while simulating): set it a bit shorter to try the
+            // automatic stop and the "Pro can talk longer" note without really talking for 3 minutes
             SettingsGroup(footer: L.t("sim.limitFooter2")) {
                 SettingRow(title: L.t("sim.limit"), detail: L.t("sim.limitDetail"), divider: false) {
                     Picker("", selection: Binding(get: { freeLimit }, set: { freeLimit = $0; RecordingLimit.simFreeOverride = $0 })) {
@@ -83,7 +88,7 @@ struct PlanSimulatorPage: View {
     }
 }
 
-/// 侧边栏：模拟中时在套餐卡片上面一条红字“套餐模拟中 · 回到真实状态”，免得忘了现在看到的不是真的
+/// Sidebar: while simulating, a red line "Plan simulation · Back to Real State" above the plan card, so nobody forgets that what's shown isn't real
 struct SimulationTag: View {
     @ObservedObject private var account = Account.shared
     var body: some View {

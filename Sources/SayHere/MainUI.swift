@@ -1,8 +1,9 @@
 import AppKit
 import SwiftUI
 
-// MARK: - 配色（品牌：纸色 / 墨色，信号红只做小面积强调；跟随深浅色）
-// 侧边栏是暖灰的“桌面”，内容面板接近白、用很淡的投影浮起来，卡片纯白、描边很浅
+// MARK: - Colors (brand: paper / ink, signal red only for small accents; follows light / dark mode)
+// The sidebar is the warm gray "desk", the content panel near-white and lifted by a very faint shadow,
+// cards pure white with very light borders
 
 enum MP {
     static func dyn(_ light: UInt32, _ dark: UInt32) -> Color {
@@ -11,30 +12,34 @@ enum MP {
             return NSColor(srgbRed: CGFloat((v >> 16) & 0xFF) / 255, green: CGFloat((v >> 8) & 0xFF) / 255, blue: CGFloat(v & 0xFF) / 255, alpha: 1)
         })
     }
-    static let chrome = dyn(0xEEEBE5, 0x0B0B0C)    // 窗口底、侧边栏
-    static let panel = dyn(0xFBFAF8, 0x141415)     // 内容面板
-    static let panelEdge = dyn(0xE6E2DA, 0x232325) // 内容面板的边
-    static let card = dyn(0xFFFFFF, 0x1B1B1D)      // 卡片
-    static let line = dyn(0xECE8E1, 0x29292B)      // 分隔线、描边
-    static let soft = dyn(0xE9E5DD, 0x252527)      // 选中、次要按钮底
-    static let hover = dyn(0xF7F5F1, 0x202022)     // 卡片里悬停的一行
-    static let ink = dyn(0x141414, 0xF4F0E8)       // 文字：墨线 / 象牙
-    // 次要字：白底上对比度约 6.4:1（以前 #77736B 只有 4.7:1，小字在普通外接屏上发灰发虚）
+    static let chrome = dyn(0xEEEBE5, 0x0B0B0C)    // Window background, sidebar
+    static let panel = dyn(0xFBFAF8, 0x141415)     // Content panel
+    static let panelEdge = dyn(0xE6E2DA, 0x232325) // Content panel edge
+    static let card = dyn(0xFFFFFF, 0x1B1B1D)      // Cards
+    static let line = dyn(0xECE8E1, 0x29292B)      // Dividers, borders
+    static let soft = dyn(0xE9E5DD, 0x252527)      // Selection, secondary button background
+    static let hover = dyn(0xF7F5F1, 0x202022)     // A hovered row in a card
+    static let ink = dyn(0x141414, 0xF4F0E8)       // Text: ink / ivory
+    // Secondary text: about 6.4:1 contrast on white (the old #77736B was only 4.7:1,
+    // and small text looked gray and fuzzy on ordinary external displays)
     static let muted = dyn(0x625E57, 0xAEAAA2)
     static let faint = dyn(0x8F8B83, 0x7E7A73)
-    static let red = Color(red: 1, green: 75 / 255, blue: 43 / 255)   // 信号红 #FF4B2B
-    /// 品牌渐变（升级按钮、Pro 标）：以信号红为中心，左上偏橙、右下偏玫红
+    static let red = Color(red: 1, green: 75 / 255, blue: 43 / 255)   // Signal red #FF4B2B
+    /// Brand gradient (upgrade button, Pro badge): centered on signal red, more orange at the top left, more rose at the bottom right
     static let brand = LinearGradient(colors: [Color(red: 1, green: 0.48, blue: 0.27), red, Color(red: 0.92, green: 0.2, blue: 0.29)],
                                       startPoint: .topLeading, endPoint: .bottomTrailing)
     static let green = dyn(0x2E9E5B, 0x45BE76)
-    /// 滚动区的顶边要让开标题栏（窗口内容铺满到标题栏下面，标题栏约 32pt，内容面板离窗口顶 10pt）：
-    /// 滚动区只要有一点伸进标题栏底下，macOS 26 就给它套一层“滚动边缘效果”（带高斯模糊的遮罩 + 亮度调整，
-    /// 罩在整个滚动区上），滚动时每一帧都要多渲染一遍，设置页滚起来发卡。所以滚动区从面板顶往下让开这么多，
-    /// 里面内容的顶部留白相应少这么多，看起来和以前一样
+    /// The scroll view's top edge must clear the title bar (the window content extends under the
+    /// title bar, which is about 32pt; the content panel is 10pt from the window top):
+    /// if a scroll view reaches even slightly under the title bar, macOS 26 puts a "scroll
+    /// edge effect" on it (a Gaussian-blurred mask + brightness adjustment
+    /// over the whole scroll view), rendered once more on every frame while scrolling, and the settings
+    /// pages stutter when scrolled. So the scroll view starts this far below the panel top,
+    /// and the content's top padding is that much smaller, so it looks the same as before
     static let titlebarClearance: CGFloat = 22
 }
 
-// MARK: - 根视图
+// MARK: - Root view
 
 struct MainView: View {
     @ObservedObject var nav: MainNav
@@ -47,15 +52,16 @@ struct MainView: View {
             Group {
                 if inSettings { SettingsContainer(nav: nav) } else { page }
             }
-            // 首页、词表、设置三块之间切换时淡入；设置里各页之间的切换在 SettingsContainer 里
+            // Fade in when switching between Home, Dictionary and Settings; switching between the pages inside Settings is in SettingsContainer
             .id(inSettings ? "settings" : nav.page.rawValue)
-            .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 6)), removal: .identity))   // 旧页直接换掉，新页淡入，不叠在一起
+            .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 6)), removal: .identity))   // The old page is replaced outright, the new one fades in, no overlap
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(MP.panel)
                 .shadow(color: .black.opacity(0.05), radius: 10, y: 2))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(MP.panelEdge, lineWidth: 0.5))
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            // 右上角：升级按钮和头像（AccountMenu.swift）。在各页标题上面的空白里（标题离面板顶 52pt），所有页面都在
+            // Top right: the upgrade button and avatar (AccountMenu.swift). In the empty space above
+            // each page's title (the title is 52pt from the panel top), on every page
             .overlay(alignment: .topTrailing) { TopBar(nav: nav).padding(.top, 7).padding(.trailing, 11) }
             .padding(.top, 10).padding(.trailing, 10).padding(.bottom, 10)
         }
@@ -65,7 +71,7 @@ struct MainView: View {
         .ignoresSafeArea()
         .frame(minWidth: 980, minHeight: 640)
         .environment(\.layoutDirection, L.isRightToLeft ? .rightToLeft : .leftToRight)
-        .id(L.code)   // 换了界面语言：整页重画
+        .id(L.code)   // UI language changed: redraw the whole page
     }
 
     @ViewBuilder private var page: some View {
@@ -83,7 +89,8 @@ extension L {
     static var isRightToLeft: Bool { code == "ar" || code == "he" }
 }
 
-/// 设置：面板里左边一列分页（通用、快捷键与录制……），右边是这一页的内容
+/// Settings: a column of pages on the left inside the panel (General, Shortcuts & Recording…), this
+/// page's content on the right
 private struct SettingsContainer: View {
     @ObservedObject var nav: MainNav
 
@@ -146,7 +153,7 @@ private struct SettingsTab: View {
     }
 }
 
-/// 页面四周的留白：单独一页 56，设置里（左边有一列分页）44
+/// Padding around the page: 56 for a standalone page, 44 inside Settings (with a column of pages on the left)
 private struct PageInsetKey: EnvironmentKey { static let defaultValue: CGFloat = 56 }
 extension EnvironmentValues {
     var pageInset: CGFloat {
@@ -155,15 +162,18 @@ extension EnvironmentValues {
     }
 }
 
-/// 用户社区（Discord 服务器，进来先到 #welcome）：侧边栏、顶栏菜单里的“加入社区”都打开这个永久邀请链接
+/// The user community (a Discord server, landing in #welcome first): "Join Community" in
+/// the sidebar and in the menu bar menu both open this permanent invite link
 enum Community {
     static let invite = URL(string: "https://discord.gg/FQb87btgkh")!
 }
 
-// MARK: - 侧边栏
+// MARK: - Sidebar
 
-/// 主区放首页、数据、风格、词表；底部是设置、加入社区、发送反馈、帮助（设置里再分页）。
-/// 按钮大一号：行高 44、图标 21、字 15.5、行间 6，上下两组一样大
+/// The main area holds Home, Insights, Style, Dictionary; at the bottom, Settings,
+/// Join Community, Send Feedback, Help (Settings has its own pages).
+/// Buttons one size up:
+/// row height 44, icon 21, text 15.5, row spacing 6, both groups the same size
 private struct Sidebar: View {
     @ObservedObject var nav: MainNav
 
@@ -173,19 +183,20 @@ private struct Sidebar: View {
             Logo(height: 26, size: 21).padding(.leading, 14).padding(.top, 48).padding(.bottom, 28)
             item(.home)
             item(.insights)
-            item(.style)   // 风格（各类 App 的语气）：从 设置 → 转写与整理 挪出来，单独一项（用户看了 Willow Voice 的侧边栏）
+            item(.style)   // Style (tone for each kind of app): moved out of Settings → Transcription into its own item
             item(.dictionary)
             Spacer(minLength: 16)
-            TestBuildKeysTag()   // 测试版：正式版开着时“快捷键先归正式版 · 退出正式版”（TestBuild.swift）
-            SimulationTag()   // 套餐模拟中（测试版）：“套餐模拟中 · 回到真实状态”
-            PlanCard(nav: nav)   // 套餐：试用剩几天 / Pro / Free（底下一行“邀请朋友得 $15”），付款失败、要更新、没登录时是红点提示（PlanUI.swift）
-            UpdateBanner()   // 有新版时：“有新版本 x · 重启更新”（UpdateBanner.swift）
+            TestBuildKeysTag()   // Test build: while the release build is running, "Keys go to Say Here · Quit It" (TestBuild.swift)
+            SimulationTag()   // Plan simulation on (test build): "Plan simulation · Back to Real State"
+            PlanCard(nav: nav)   // Plan: trial days left / Pro / Free ("Invite, Get $15" below it); a red dot for a failed payment, update needed or signed out (PlanUI.swift)
+            UpdateBanner()   // When there's a new version: "New version x · Restart to update" (UpdateBanner.swift)
             SideButton(icon: .settings, title: L.t("main.sidebar.settings"), selected: inSettings) {
                 nav.page = nav.lastSettings
             }
-            // 社区、反馈、帮助收成一排小图标（侧边栏底下项太多，要紧凑）；悬停显示名字
+            // Community, feedback and help gathered into a row of small icons (too many items
+            // at the bottom of the sidebar, make it compact); names shown on hover
             HStack(spacing: 2) {
-                // 加入社区：用浏览器打开 Discord 的邀请链接（不放进向导，免得流程变长）
+                // Join Community: open the Discord invite link in the browser (not part of the guide, so the flow doesn't get longer)
                 SideIcon(icon: .community, help: L.t("main.sidebar.communityHelp")) { NSWorkspace.shared.open(Community.invite) }
                 SideIcon(icon: .feedback, help: L.t("main.sidebar.feedback")) { FeedbackWindow.shared.show() }
                 SideIcon(icon: .help, help: L.t("main.sidebar.help")) {
@@ -203,7 +214,8 @@ private struct Sidebar: View {
     }
 }
 
-/// 侧边栏最底下那排小图标（社区、反馈、帮助）：只有图标，悬停一层浅底、显示名字
+/// The row of small icons at the very bottom of the sidebar (community, feedback,
+/// help): icons only; on hover, a light background and the name
 private struct SideIcon: View {
     var icon: Icon
     var help: String
@@ -234,7 +246,8 @@ private struct SideButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 13) {
-                // 图标一直用墨色、线条粗一点（灰色细线在 1 倍外接屏上发虚）；选中：图形里铺一层淡底、信号点变红（Icons.swift）
+                // Icons always in ink, with slightly thicker strokes (thin gray lines look fuzzy on 1x external
+                // displays); selected: a faint fill inside the shape and the signal dot turns red (Icons.swift)
                 IconView(icon: icon, size: 21, selected: selected, color: MP.ink, weight: 1.65)
                     .frame(width: 24)
                 Text(title).font(.system(size: 15.5, weight: selected ? .semibold : .regular)).lineLimit(1).minimumScaleFactor(0.75)
@@ -255,7 +268,7 @@ private struct SideButton: View {
     }
 }
 
-/// 按下时轻轻缩一下（侧边栏、卡片）
+/// Shrinks slightly when pressed (sidebar, cards)
 struct PressScale: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -264,10 +277,10 @@ struct PressScale: ButtonStyle {
     }
 }
 
-/// 标志：一道声线落在红点上 + “Say Here”
+/// Logo: a voice line landing on a red dot + "Say Here"
 struct Logo: View {
-    var height: CGFloat = 23   // 声线的高
-    var size: CGFloat = 19     // “Say Here”字号
+    var height: CGFloat = 23   // Height of the voice line
+    var size: CGFloat = 19     // "Say Here" font size
     private static let line = Bundle.main.image(forResource: "menubar-line")
     private static let dot = Bundle.main.image(forResource: "menubar-dot")
     var body: some View {
@@ -285,9 +298,9 @@ struct Logo: View {
     }
 }
 
-// MARK: - 页面通用部件
+// MARK: - Common page parts
 
-/// 一页：标题 + 副标题 + 内容，内容限宽居中，可以滚动
+/// A page: title + subtitle + content; the content is width-limited, centered and scrollable
 struct PageScroll<Content: View, Trailing: View>: View {
     var title: String
     var subtitle: String? = nil
@@ -298,13 +311,14 @@ struct PageScroll<Content: View, Trailing: View>: View {
     @Environment(\.staticPreview) private var staticPreview
 
     var body: some View {
-        // 截图预览（--main-preview）：不放进滚动区，cacheDisplay 才画得出来。两条路顶上都让出标题栏（见 MP.titlebarClearance），排版一样
+        // Screenshot preview (--main-preview): not inside a scroll view, so cacheDisplay can draw it.
+        // Both paths clear the title bar at the top (see MP.titlebarClearance), same layout
         if staticPreview {
             page.frame(maxHeight: .infinity, alignment: .top)
                 .padding(.top, MP.titlebarClearance)
         } else {
             ScrollView { page }
-                .padding(.top, MP.titlebarClearance)   // 滚动区不伸进标题栏底下（见 MP.titlebarClearance）
+                .padding(.top, MP.titlebarClearance)   // The scroll view doesn't extend under the title bar (see MP.titlebarClearance)
         }
     }
 
@@ -325,13 +339,14 @@ struct PageScroll<Content: View, Trailing: View>: View {
         }
         .frame(maxWidth: maxWidth, alignment: .leading)
         .padding(.horizontal, inset).padding(.top, 52 - MP.titlebarClearance).padding(.bottom, inset)
-        // 占满滚动区的宽度、内容居中。不能用 containerRelativeFrame(.horizontal)：它取的是整个窗口的宽度，
-        // 设置页左边还有侧边栏和一列分页，内容就比窗口宽，整页被往两边挤出去（侧边栏连同“首页”都看不见了）
+        // Fill the scroll view's width and center the content. containerRelativeFrame(.horizontal) won't do: it takes the whole window's width,
+        // and settings pages also have the sidebar and a column of pages on the left, so the content would be wider than
+        // the window and the whole page pushed out on both sides (the sidebar, "Home" included, disappears)
         .frame(maxWidth: .infinity)
     }
 }
 
-/// 截图预览时为 true：PageScroll 不用滚动区（滚动区里的内容 cacheDisplay 画不出来）
+/// true for screenshot previews: PageScroll uses no scroll view (cacheDisplay can't draw content inside a scroll view)
 private struct StaticPreviewKey: EnvironmentKey { static let defaultValue = false }
 extension EnvironmentValues {
     var staticPreview: Bool {
@@ -346,7 +361,7 @@ extension PageScroll where Trailing == EmptyView {
     }
 }
 
-/// 一组设置：小标题 + 圆角卡片，卡片里一行行用细线隔开
+/// A group of settings: small heading + rounded card, its rows separated by thin lines
 struct SettingsGroup<Content: View>: View {
     var title: String? = nil
     var footer: String? = nil
@@ -366,7 +381,7 @@ struct SettingsGroup<Content: View>: View {
     }
 }
 
-/// 列表上方的小标题（今天、昨天……）：小一号、浅色、略加字距
+/// The small heading above a list (Today, Yesterday…): one size smaller, light color, slightly letter-spaced
 struct SectionLabel: View {
     var text: String
     var body: some View {
@@ -374,7 +389,7 @@ struct SectionLabel: View {
     }
 }
 
-/// 品牌声线 + 红点（空状态里用）
+/// Brand voice line + red dot (used in empty states)
 struct BrandMark: View {
     var height: CGFloat
     private static let line = Bundle.main.image(forResource: "menubar-line")
@@ -398,7 +413,7 @@ struct GroupLabel: View {
     }
 }
 
-/// 设置的一行：标题 + 一句说明，右边是控件
+/// A settings row: title + one-sentence description, control on the right
 struct SettingRow<Control: View>: View {
     var title: String
     var detail: String? = nil
@@ -422,7 +437,7 @@ struct SettingRow<Control: View>: View {
     }
 }
 
-/// 开关（墨色）
+/// Switch (ink)
 struct InkToggle: View {
     @Binding var isOn: Bool
     var body: some View {
@@ -430,7 +445,7 @@ struct InkToggle: View {
     }
 }
 
-/// 主要按钮：墨色胶囊
+/// Primary button: ink pill
 struct InkButtonStyle: ButtonStyle {
     var small = false
     func makeBody(configuration: Configuration) -> some View {
@@ -438,7 +453,7 @@ struct InkButtonStyle: ButtonStyle {
     }
 }
 
-/// 墨色按钮的样子；不能点时变淡（比如验证码还没填满 6 位）
+/// The ink button's look; faded when disabled (e.g. the verification code doesn't have all 6 digits yet)
 private struct InkLabel<L: View>: View {
     var label: L
     var pressed: Bool
@@ -458,7 +473,7 @@ private struct InkLabel<L: View>: View {
     }
 }
 
-/// 次要按钮：浅底圆角
+/// Secondary button: light background, rounded
 struct SoftButtonStyle: ButtonStyle {
     var destructive = false
     func makeBody(configuration: Configuration) -> some View {
@@ -485,11 +500,11 @@ private struct SoftLabel<L: View>: View {
     }
 }
 
-/// 小图标按钮（列表悬停时出现的“复制”“在 Finder 中显示”等）
+/// Small icon button ("Copy", "Show in Finder" and the like, shown when hovering a list row)
 struct IconButton: View {
     var icon: Icon
     var help: String
-    var plain = false   // 没有边框和底色（列表头的搜索）
+    var plain = false   // No border or background (search in the list header)
     var action: () -> Void
     @State private var hover = false
     var body: some View {
@@ -507,7 +522,7 @@ struct IconButton: View {
     }
 }
 
-/// 键帽：fn、⌥⌘R
+/// Keycap: fn, ⌥⌘R
 struct KeyCap: View {
     var text: String
     var size: CGFloat = 13
@@ -522,7 +537,7 @@ struct KeyCap: View {
     }
 }
 
-/// 页面顶部的说明横幅（可以关掉，关了就不再出现）
+/// An explanatory banner at the top of a page (can be closed; once closed, it never shows again)
 struct Banner<Extra: View>: View {
     var id: String
     var title: String
@@ -563,7 +578,7 @@ extension Banner where Extra == EmptyView {
     init(id: String, title: String, text: String) { self.init(id: id, title: title, text: text) { EmptyView() } }
 }
 
-/// 一排小标签（例子）
+/// A row of small tags (examples)
 struct ChipRow: View {
     var items: [String]
     var body: some View {
@@ -576,13 +591,13 @@ struct ChipRow: View {
     }
 }
 
-/// 可选的一张卡片（转写方式、文字整理）：标题、说明、例子；选中时描边加深
+/// A selectable card (transcription method, text cleanup): title, description, example; darker border when selected
 struct OptionCard: View {
     var title: String
     var detail: String
     var example: String? = nil
     var badge: String? = nil
-    var locked = false   // 现在用不了（没登录、Free、版本太旧）：小标签前面加一把锁、用信号红
+    var locked = false   // Not available right now (not signed in, Free, version too old): a lock before the small tag, in signal red
     var selected: Bool
     var action: () -> Void
     @State private var hover = false
@@ -621,7 +636,8 @@ struct OptionCard: View {
     }
 }
 
-/// 单选圈：平时一个空心圈；选中时圈变墨色、中间一颗信号红的点（和图标的信号点一致）
+/// Radio button: an empty circle normally; when selected, the circle turns ink with
+/// a signal-red dot in the middle (matching the icons' signal dot)
 struct RadioDot: View {
     var selected: Bool
     var body: some View {
@@ -634,7 +650,7 @@ struct RadioDot: View {
     }
 }
 
-/// App 图标（按 bundle ID 找；找不到时用通用图标）
+/// App icon (looked up by bundle ID; a generic icon if not found)
 struct AppIcon: View {
     var bundleID: String?
     var size: CGFloat = 14
@@ -653,12 +669,12 @@ struct AppIcon: View {
     }
 }
 
-/// 截图缩略图：后台按小尺寸解码，缓存
+/// Screenshot thumbnail: decoded at a small size in the background, cached
 struct ShotThumb: View {
     var url: URL
     var width: CGFloat
     var height: CGFloat
-    var fit = false   // true：整张图放进框里（详情页）；false：铺满裁边（列表里的小图）
+    var fit = false   // true: fit the whole image in the frame (details page); false: fill and crop (small images in the list)
     @State private var image: NSImage?
 
     var body: some View {
@@ -694,9 +710,11 @@ actor ThumbCache {
     }
 }
 
-/// 记下一个视图所在的窗口和它自己（弱引用）。“帮助改进”那一行要看自己露没露出来（Contribute.onScreen）：
-/// 视图换了窗口、离开了窗口、自己的大小或位置变了（第一次排版、窗口改大小）、在滚动区里被滚动（外面那层 NSScrollView 的可见范围变了）、
-/// 窗口改了大小，都调 moved（放到下一轮主线程里，不在布局中途改状态）
+/// Keeps track of a view's window and the view itself (weak references). The "Help improve
+/// Say Here" row needs to know whether it's visible (Contribute.onScreen):
+/// the view moving to another window or leaving its window, its own size or position changing (first layout,
+/// window resize), being scrolled in a scroll view (the outer NSScrollView's visible area changing),
+/// or the window being resized all call moved (on the next main-thread turn, never changing state mid-layout)
 final class WindowBox {
     weak var view: NSView?
     var window: NSWindow? { view?.window }
@@ -731,7 +749,7 @@ struct WindowReader: NSViewRepresentable {
             observers.forEach(NotificationCenter.default.removeObserver)
             observers = []
             if let window {
-                // 窗口改大小：这一行可能从看不见变成看得见
+                // Window resized: this row may go from hidden to visible
                 observers.append(NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: window,
                                                                         queue: .main) { [weak self] _ in self?.recheck() })
                 if let clip = enclosingScrollView?.contentView {
@@ -743,7 +761,7 @@ struct WindowReader: NSViewRepresentable {
             recheck()
         }
 
-        // 自己的大小、位置变了（第一次排版、上面的内容变高变矮把它挤上挤下）：再看一次
+        // Its own size or position changed (first layout, content above growing or shrinking and pushing it up or down): check again
         override func setFrameSize(_ newSize: NSSize) {
             super.setFrameSize(newSize)
             recheck()
@@ -754,7 +772,7 @@ struct WindowReader: NSViewRepresentable {
             recheck()
         }
 
-        /// 下一轮主线程里调 moved（同一轮里多次变化只调一次）
+        /// Calls moved on the next main-thread turn (several changes in the same turn call it only once)
         private func recheck() {
             guard !recheckQueued else { return }
             recheckQueued = true

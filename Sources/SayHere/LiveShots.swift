@@ -1,42 +1,31 @@
 import AppKit
 import CoreImage
 
-/// 录制时就截图、识别屏幕文字（OCR）：停止后不用再从录屏里一张张取图、一张张 OCR（每张约 0.7 秒，是处理时间的大头）。
-/// - 每个操作在该截图的那一刻（和 PostProcessor.captureTime 一样：点击按下时、拖拽松手后 0.15 秒、指向停手时）从录屏流里取当前画面，
-///   每个操作只截一次。滚动不再录（见 InputTracker），也就不截
-/// - OCR 在后台串行做；图片做完 OCR 就压成 JPEG 存着（一张原图约 10MB，长录制会占太多内存）。
-/// - 停止后 PostProcessor 先用这里的；没截到的（比如时刻已经过去才知道要截）照旧从录屏里取。
+/// Take screenshots and recognize screen text (OCR) while recording, so after stopping there's no pulling frames from the video and OCR'ing them one by one (about 0.7 s each, the bulk of processing time).
+/// - Each action grabs the current frame from the recording stream at its screenshot moment (as PostProcessor.captureTime: 0.15 s after a drag is released, when pointing stops),
+///   only once per action. Scrolls and clicks are no longer recorded (see InputTracker), so they aren't captured
+/// - OCR runs serially in the background; once OCR is done, the image is compressed to JPEG and kept (a raw frame is about 10 MB, and long recordings would use too much memory).
+/// - After stopping, PostProcessor uses these first; anything not captured (e.g. known to be needed only after the moment had passed) is still taken from the video as before.
 final class LiveShots {
     struct Shot {
         var captureT: Double
-        var jpeg: Data?          // OCR 做完后才有
-        var image: CGImage?      // OCR 做完前的原图
+        var jpeg: Data?          // Only set once OCR is done
+        var image: CGImage?      // The raw image until OCR is done
         var ocr: [PostProcessor.OCRLine]?
     }
 
     private let lock = NSLock()
     private var shots: [String: Shot] = [:]
-    private var presses: [Int: Shot] = [:]           // 按下鼠标那一刻的画面（点击要按下时的样子，点击事件松手时才记下）
     private let queue = DispatchQueue(label: "sayhere.liveshots", qos: .utility)
     private var stopped = false
 
     static func key(_ ev: InputEvent) -> String { "\(ev.kind.rawValue)@\(Int((ev.t * 1000).rounded()))" }
 
-    /// 按下鼠标：先存下这一刻的画面，之后成了点击就用它
-    func press(at t: Double, frame: CGImage?) {
-        guard let frame else { return }
-        lock.withLock {
-            presses[Int((t * 1000).rounded())] = Shot(captureT: t, image: frame)
-            // 只留最近几次（多数会变成拖拽、或者早就用掉了）
-            if presses.count > 8, let oldest = presses.keys.min() { presses[oldest] = nil }
-        }
-    }
-
-    /// 录制中定时调用（主线程，约 20 次/秒）：到了截图时刻的操作取一张当前画面。
-    /// events 是 InputTracker 的事件（按开始时间追加），now 是录制时间（秒）
+    /// Called on a timer while recording (main thread, about 20 times a second): actions whose screenshot moment has come grab the current frame.
+    /// events are InputTracker's events (appended by start time), now is the recording time (seconds)
     func poll(events: [InputEvent], now: Double, frame: () -> CGImage?) {
         guard !stopped else { return }
-        // 只看最近的事件：从后往前，开始时间早于 20 秒前就停（长拖拽也够了）
+        // Only recent events: walk back from the end, stopping at a start time more than 20 s ago (enough even for long drags)
         var i = events.count - 1
         var grabbed: CGImage?
         while i >= 0 {
@@ -44,17 +33,12 @@ final class LiveShots {
             i -= 1
             if ev.kind == .move { if ev.t < now - 20 { break } else { continue } }
             if ev.t < now - 20 { break }
-            if ev.screen != nil { continue }   // 别的屏幕上的：录屏里没有那块屏幕，单独截（ScreenShots）
+            if ev.screen != nil { continue }   // On another screen: that screen isn't in the recording, so it's captured separately (ScreenShots)
             let ct = PostProcessor.captureTime(ev)
             guard now >= ct, now - ct < 0.4 else { continue }
             let key = Self.key(ev)
             let have: Shot? = lock.withLock { shots[key] }
-            if let have, abs(have.captureT - ct) < 0.05 { continue }   // 已经截过这一刻
-            // 左键点击：用按下那一刻的画面
-            if ev.kind == .click, let p = lock.withLock({ presses.removeValue(forKey: Int((ev.t * 1000).rounded())) }) {
-                add(key, Shot(captureT: ct, image: p.image))
-                continue
-            }
+            if let have, abs(have.captureT - ct) < 0.05 { continue }   // Already captured at this moment
             if grabbed == nil { grabbed = frame() }
             guard let img = grabbed else { return }
             add(key, Shot(captureT: ct, image: img))
@@ -66,7 +50,7 @@ final class LiveShots {
         guard let img = shot.image else { return }
         queue.async { [weak self] in
             guard let self else { return }
-            // 截完之后又重截了（时刻变了）：这张不用再做
+            // Captured again after this one (the moment changed): no need to process this one
             guard self.lock.withLock({ self.shots[key]?.captureT == shot.captureT && !self.stopped }) else { return }
             let ocr = PostProcessor.recognizeText(img)
             let jpeg = PostProcessor.jpegData(img)
@@ -79,10 +63,10 @@ final class LiveShots {
         }
     }
 
-    /// 停止录制：不再截新的；排着队还没做的 OCR 也不做了（最后要列出的那几张在 take 里补做）
-    func stop() { lock.withLock { stopped = true; presses = [:] } }
+    /// Stop recording: no new captures; queued OCR not yet done is skipped too (the few that end up listed get it in take)
+    func stop() { lock.withLock { stopped = true } }
 
-    /// 这个操作录制时截到的画面和 OCR（截图时刻对得上才算）。OCR 还没做完的话，在这里接着做完（不排队等别的）
+    /// The frame and OCR captured during recording for this action (only if the screenshot moment matches). If OCR isn't done yet, finish it here (without queueing behind others)
     func take(_ ev: InputEvent) -> (CGImage, [PostProcessor.OCRLine])? {
         let key = Self.key(ev), ct = PostProcessor.captureTime(ev)
         guard let s: Shot = lock.withLock({ shots[key] }), abs(s.captureT - ct) < 0.05 else { return nil }

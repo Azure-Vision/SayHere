@@ -1,11 +1,12 @@
 import AppKit
 import SwiftUI
 
-// MARK: - 数据页（侧边栏“数据”）
-// 从 usage.json（History.usage，每段录制一条数字）算：说话速度、比打字快几倍、省下的时间；边说边指；结果去了哪；
-// 整理帮你改了什么（Cleanup.swift，2026-11 起才记）；活跃日历和连续天数；总量。可切“近 7 天 / 全部”。
-// 全部在本机算，不上传。右上角“分享”打开分享面板（InsightsShare.swift）。
-// 不做“速度排名前 1%”这类需要全体用户数据的说法。
+// MARK: - Insights page (sidebar "Insights")
+// Computed from usage.json (History.usage, one entry of numbers per recording): speaking speed, how many times faster than typing, time saved;
+// pointing while talking; where results went;
+// what cleanup changed for you (Cleanup.swift, only recorded since 2026-11); activity calendar and streak; totals. Switch between "7 days / All time".
+// All computed on this Mac, nothing uploaded. "Share" at the top right opens the share panel (InsightsShare.swift).
+// No claims like "top 1% speed" that would need data from all users.
 
 enum InsightRange: String {
     case week, all
@@ -14,24 +15,24 @@ enum InsightRange: String {
 struct InsightStats {
     var range: InsightRange = .week
     var words = 0, recordings = 0, shots = 0, points = 0
-    /// 有字、有时长的录制：一共多少字、说了多久、同样的字打出来要多久（算速度用）
+    /// Recordings with words and a duration: total words, total time spoken, how long typing the same words would take (for speed)
     var talkWords = 0
     var talkSeconds = 0.0
     var typingSeconds = 0.0
     var savedSeconds = 0.0
     var apps: [(name: String, bundleID: String?, count: Int)] = []
     var pasted = 0, copied = 0
-    /// 整理改了什么：有记录的录制段数（0 = 这段时间都没记，不显示这一块）、从哪天开始记的
+    /// What cleanup changed: number of recordings with a record (0 = none recorded in this period, hide the section), and the day recording started
     var cleaned = 0, fillers = 0, fixes = 0
     var cleanupSince: Date?
-    // 下面这些不分范围（日历、连续天数看的是全部）
-    var perDay: [Date: Int] = [:]   // 每天说的字（有录制的天才有）
+    // The ones below ignore the range (the calendar and streak look at everything)
+    var perDay: [Date: Int] = [:]   // words spoken per day (only days with recordings)
     var streak = 0, longest = 0
     var allWords = 0
-    var activeDays = 0              // 这个范围里有录制的天数
+    var activeDays = 0              // days with recordings in this range
 
     var isEmpty: Bool { recordings == 0 }
-    /// 说话的总时长太短（不到 20 秒）时速度不准，不显示
+    /// Speed isn't accurate when total speaking time is too short (under 20 seconds), so it isn't shown
     var wpm: Double? { talkSeconds >= 20 && talkWords > 0 ? Double(talkWords) / (talkSeconds / 60) : nil }
     var typingWpm: Double? { typingSeconds > 0 ? Double(talkWords) / (typingSeconds / 60) : nil }
     var speedup: Double? { wpm != nil && typingSeconds > 0 ? typingSeconds / talkSeconds : nil }
@@ -71,12 +72,14 @@ struct InsightStats {
                 if s.cleanupSince.map({ u.date < $0 }) ?? true { s.cleanupSince = u.date }
             }
         }
-        // 省下的时间和“比打字快几倍”用同一组录制、同一组总数：逐段只算省下的会和速度对不上（比打字慢时还显示省了时间）
+        // Time saved and "times faster than typing" use the same recordings and the same totals: counting only the savings per recording wouldn't match the
+        // speed (it'd show time saved even when slower than typing)
         s.savedSeconds = max(0, s.typingSeconds - s.talkSeconds)
         s.activeDays = days.count
         s.apps = apps.map { ($0.key, $0.value.0, $0.value.1) }.sorted { $0.2 != $1.2 ? $0.2 > $1.2 : $0.0 < $1.0 }
-        // 连续天数：从今天往回数（今天还没录也不断，从昨天数起）
-        // 往回一天也要取当天零点：夏令时从零点开始的地方（智利、埃及…），今天从 01:00 算起，减一天会落在昨天 01:00，对不上 perDay 的键
+        // Streak: count back from today (no recording today yet doesn't break it, count from yesterday)
+        // Going back a day also takes that day's midnight: where DST starts at midnight (Chile, Egypt…),
+        // today starts at 01:00 and minus one day lands on yesterday 01:00, which misses perDay's keys
         var d = s.perDay[today] != nil ? today : cal.startOfDay(for: cal.date(byAdding: .day, value: -1, to: today) ?? today)
         while s.perDay[d] != nil {
             s.streak += 1
@@ -92,7 +95,7 @@ struct InsightStats {
     }
 }
 
-// MARK: - 页面
+// MARK: - Page
 
 struct InsightsPage: View {
     @ObservedObject private var history = History.shared
@@ -103,7 +106,7 @@ struct InsightsPage: View {
 
     var body: some View {
         let s = InsightStats.make(history.usage, range: range)
-        let ready = history.loaded && !s.isEmpty   // 数据还没读完、这段时间没有录制时，分享置灰
+        let ready = history.loaded && !s.isEmpty   // Share is grayed out while data is still loading or there are no recordings in this period
         PageScroll(title: L.t("main.page.insights"), subtitle: L.t("ins.sub"), maxWidth: 880) {
             HStack(spacing: 10) {
                 RangePicker(range: $rangeRaw)
@@ -155,7 +158,7 @@ struct InsightsPage: View {
     }
 }
 
-/// 一张卡片的底和边（和首页一样：纯白、很浅的描边）
+/// A card's background and border (same as Home: plain white, a very light stroke)
 private struct InsightCard<C: View>: View {
     var title: String? = nil
     var help: String? = nil
@@ -186,7 +189,7 @@ private struct InsightCard<C: View>: View {
     }
 }
 
-/// 近 7 天 / 全部
+/// 7 days / All time
 private struct RangePicker: View {
     @Binding var range: String
     @Namespace private var ns
@@ -236,7 +239,7 @@ private struct InsightsEmpty: View {
     }
 }
 
-// MARK: 说话速度
+// MARK: Speaking speed
 
 private struct SpeedCard: View {
     var s: InsightStats
@@ -261,7 +264,7 @@ private struct SpeedCard: View {
                 }
                 .layoutPriority(1)
                 Spacer(minLength: 0)
-                // 说话和打字（估算）各一条，长度按每分钟字数比
+                // One bar each for speaking and typing (estimated), length by words per minute
                 if let you = s.wpm, let typing = s.typingWpm {
                     VStack(alignment: .leading, spacing: 14) {
                         bar(L.t("ins.speed.you"), you, max(you, typing), MP.ink)
@@ -306,7 +309,7 @@ private struct Tile: View {
     }
 }
 
-// MARK: 活跃日历
+// MARK: Activity calendar
 
 private struct CalendarCard: View {
     var s: InsightStats
@@ -331,7 +334,7 @@ private struct CalendarCard: View {
     }
 }
 
-/// 按天的格子：一列一周，最右边是这周；颜色越深说得越多，今天是信号红
+/// Grid of days: one column per week, this week at the far right; the darker, the more was said; today is signal red
 struct ActivityGrid: View {
     var perDay: [Date: Int]
     var cell: CGFloat = 13
@@ -346,7 +349,7 @@ struct ActivityGrid: View {
             let peak = Double(max(1, weeks.flatMap { $0 }.compactMap { $0.flatMap { perDay[$0] } }.max() ?? 1))
             VStack(alignment: .leading, spacing: 6) {
                 if labels {
-                    // 月份：标在含有这个月 1 号的那一列上面
+                    // Months: labeled above the column containing the 1st of that month
                     ZStack(alignment: .topLeading) {
                         ForEach(Array(weeks.enumerated()), id: \.offset) { n, w in
                             if n > 0, let first = Self.monthStart(w) {
@@ -392,7 +395,7 @@ struct ActivityGrid: View {
             .help(Fmt.day(d) + " · " + L.t("ins.cal.day", Fmt.number(words ?? 0)))
     }
 
-    /// 有录制的天分四档深浅（按这段时间里最多的一天比）
+    /// Days with recordings get four shades (relative to the busiest day in this period)
     static func level(_ ratio: Double) -> Double {
         ratio > 0.66 ? 0.9 : ratio > 0.33 ? 0.65 : ratio > 0.1 ? 0.42 : 0.24
     }
@@ -413,7 +416,7 @@ struct ActivityGrid: View {
         }
     }
 
-    /// 最近 cols 周，每周 7 天（按系统设置的一周第一天）；今天以后的格子是 nil
+    /// The last cols weeks, 7 days each (by the system's first day of the week); cells after today are nil
     static func weeks(_ cols: Int) -> [[Date?]] {
         let cal = Calendar.current
         let today = cal.startOfDay(for: Date())
@@ -427,13 +430,13 @@ struct ActivityGrid: View {
         }
     }
 
-    /// 这一列里某个月的 1 号（没有就是 nil）。第一列不标：常常是半个月，标了会和下一个月份挤在一起
+    /// The 1st of some month in this column (nil if none). The first column isn't labeled: often half a month, and its label would crowd the next month's
     static func monthStart(_ week: [Date?]) -> Date? {
         week.compactMap { $0 }.first { Calendar.current.component(.day, from: $0) == 1 }
     }
 }
 
-// MARK: 边说边指
+// MARK: Pointing while talking
 
 private struct PointCard: View {
     var s: InsightStats
@@ -456,7 +459,7 @@ private struct PointCard: View {
     }
 }
 
-// MARK: 整理帮你改了什么
+// MARK: What cleanup changed for you
 
 private struct CleanupCard: View {
     var s: InsightStats
@@ -479,7 +482,7 @@ private struct CleanupCard: View {
     }
 }
 
-// MARK: 结果去了哪
+// MARK: Where results went
 
 private struct AppsCard: View {
     var s: InsightStats
@@ -510,7 +513,7 @@ private struct AppsCard: View {
         }
     }
 
-    /// 直接粘贴 vs 复制（弹出结果卡片）的比例
+    /// Share of pasted directly vs copied (result card shown)
     private var split: some View {
         let total = Double(s.pasted + s.copied)
         let p = Double(s.pasted) / total
@@ -539,7 +542,7 @@ private struct AppsCard: View {
     }
 }
 
-// MARK: - 格式
+// MARK: - Formatting
 
 @MainActor
 enum InsightFmt {
@@ -552,7 +555,7 @@ enum InsightFmt {
         return f
     }
 
-    /// 1 小时 12 分钟 / 1 hr, 12 min（跟界面语言）
+    /// 1 hr, 12 min / 1 小时 12 分钟 (follows the UI language)
     static func duration(_ seconds: Double) -> String {
         let f = make("duration") { () -> DateComponentsFormatter in
             let f = DateComponentsFormatter()
@@ -568,7 +571,7 @@ enum InsightFmt {
         return f.string(from: max(0, s)) ?? ""
     }
 
-    /// 2.6（最多一位小数，按界面语言的小数点）
+    /// 2.6 (at most one decimal, with the UI language's decimal separator)
     static func ratio(_ x: Double) -> String {
         make("ratio") { () -> NumberFormatter in
             let f = NumberFormatter()
@@ -599,7 +602,7 @@ enum InsightFmt {
         }.string(from: d)
     }
 
-    /// 日历左边的星期几（第 r 行，按系统设置的一周第一天）
+    /// Weekday labels left of the calendar (row r, by the system's first day of the week)
     static func weekday(row r: Int) -> String {
         let cal = Calendar.current
         let f = make("weekdayShort") { () -> DateFormatter in
@@ -612,7 +615,8 @@ enum InsightFmt {
         return symbols[(cal.firstWeekday - 1 + r) % 7]
     }
 
-    /// 11月18日（月份写全称：缩写在德语、法语里带句点，后面再接句号就成了“Nov..”；不是今年时带年份）
+    /// November 18 (full month name: abbreviations in German and French end in a period, and a sentence period after it gives "Nov..";
+    /// year included when not this year)
     static func monthDay(_ d: Date) -> String {
         let template = Calendar.current.isDate(d, equalTo: Date(), toGranularity: .year) ? "MMMMd" : "yMMMMd"
         return make("md-" + template) { () -> DateFormatter in

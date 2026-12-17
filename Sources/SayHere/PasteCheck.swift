@@ -1,44 +1,54 @@
 import AppKit
 
-/// 自动粘贴之后确认贴进去了没有（只读，在后台读、每次读都有超时，不卡主线程）。
-/// 按 ⌘V 之后第 0.35、1、1.8、2.8 秒各看一次（第一次看得早：贴进去了马上就知道，不等用户按回车发出去、清空输入框）：
-/// - 读得到焦点输入框的全文：里面有这次说的某一句，或者和按 ⌘V 之前读的不一样了（App 贴的时候改了格式、把链接变成卡片，
-///   按句子找不到也算）：贴上了。四次都没变：没贴进去，调用 onMissed（提示用户自己按 ⌘V，内容已经在剪贴板里）。
-///   剪贴板在按 ⌘V 之后真的被读走了也算贴上了（输入框收下了却不显示的，比如 claude.ai 把长段粘贴变成附件）。
-///   “真的被读走”不算系统自己读的那一下：普通内容放进剪贴板十几毫秒后，系统（通用剪贴板）就会读一次、缓存起来，
-///   之后要贴的 App 直接用缓存、不来问我们。以前把这一下当成贴上了，飞书里什么都没贴进去也显示“已粘贴”
-///   （2026-11-30 实测：普通内容 14 毫秒后就被读走，带“临时内容”“隐藏内容”标记的不读）。所以按 ⌘V 之前，
-///   被读过的（或者刚放的）重新放一份带临时标记的，对方要贴一定来问（PasteController.pasteNow），系统那一下也不算（genuineReadAt）。
-///   按了回车（可能已经发出去、清空了）、焦点换到了另一个输入框：不下结论，不提示；
-/// - 按 ⌘V 之前没读到输入框（没法比）的：读到这次说的话，或者剪贴板真的被读走了，就当贴上了；
-/// - 读不到全文（不支持辅助功能的输入框、终端）、焦点换了 App：不下结论，不提示；
-///   闭着眼贴的（看不出光标在哪也照样按了 ⌘V，见 InputFocus）例外：剪贴板里这份（或者按 ⌘V 之前重新放的那份，
-///   见 PasteController.pasteNow）到 1.8 秒还没被读走，就是没贴进去（重新放的带临时标记，系统和剪贴板工具都不读）。
-///   1 秒就下结论太早：反应慢的 App 来不及。
-/// 提示之后 8 秒内贴上了（App 慢）：调用 onLate 把提示收回（读得到输入框的看字出现了没有，闭着眼贴的看剪贴板有没有被读走）。
-/// 只有操作没有说话的录制不查（没有可以找的字；闭着眼贴的照样看剪贴板有没有被读走）。
-/// 结论记进这段录制的诊断（.diag.json 的 paste_check：text / changed / read / missed / missed_blind / sent / focus_moved /
-/// app_switched / unreadable / terminal / landed_after_notice），飞书这类“显示已粘贴、其实没有”的情况以后能从诊断里看出来
+/// After auto-paste, confirms whether it went in (read-only, read in the background, every read with a timeout, never blocking the main thread).
+/// Looks at 0.35, 1, 1.8 and 2.8 s after ⌘V (the first look is early: a paste that landed
+/// is known right away, before the user presses Return to send and clears the field):
+/// - The focused field's full text is readable: it contains one of the sentences just
+///   spoken, or differs from what was read before ⌘V (the app reformatted on paste or turned
+///   a link into a card, so no sentence matches; still counts): pasted. Unchanged all four times:
+///   not pasted, call onMissed (tells the user to press ⌘V; the content is on the clipboard).
+///   A genuine read of the clipboard after ⌘V also counts as pasted (fields that
+///   accept but don't show it, e.g. claude.ai turning long pastes into attachments).
+///   "Genuine read" excludes the system's own read: ordinary content is read by the
+///   system (Universal Clipboard) a dozen or so ms after it's written and cached,
+///   and apps pasting later use that cache without asking us. That read used to count
+///   as pasted, so 飞书 (Feishu / Lark) showed "Pasted" even when nothing went in
+///   (tested 2026-11-30: ordinary content is read after 14 ms; content marked "transient" or "concealed" isn't). So before ⌘V,
+///   a copy that was read (or just written) is rewritten with the transient marker, so the other app must
+///   ask when pasting (PasteController.pasteNow), and the system's read doesn't count (genuineReadAt).
+///   Return pressed (may already be sent and cleared) or focus moved to another field: no verdict, no hint;
+/// - Field not read before ⌘V (nothing to compare): pasted if the spoken words show up or the clipboard was genuinely read;
+/// - Full text unreadable (fields without Accessibility support, terminals) or focus moved to another app: no verdict, no hint;
+///   except blind pastes (⌘V pressed without knowing where the cursor is, see InputFocus): if the clipboard copy (or the one rewritten before ⌘V,
+///   see PasteController.pasteNow) still hasn't been read at 1.8 s, it didn't go in (the rewritten
+///   copy carries the transient marker, so the system and clipboard tools don't read it).
+///   Deciding at 1 s is too early: slow apps can't make it.
+/// If it lands within 8 s after the hint (slow app): call onLate to take the hint back
+/// (readable fields: watch for the text; blind pastes: watch for a clipboard read).
+/// Recordings with actions and no speech aren't checked (no words to look for; blind pastes still watch for a clipboard read).
+/// The verdict goes into this recording's diagnostics (.diag.json paste_check: text / changed / read / missed / missed_blind / sent / focus_moved /
+/// app_switched / unreadable / terminal / landed_after_notice), so cases like 飞书's "said pasted, actually not" can be found in diagnostics later
 enum PasteCheck {
     private static let queue = DispatchQueue(label: "sayhere.pastecheck", qos: .utility)
-    nonisolated(unsafe) private static var current = 0   // 只在主线程改、读
-    /// 按 ⌘V 之后第几秒看（从按 ⌘V 算，不从上一次读完算：App 卡着、读一次要 0.5 秒时也不往后拖）
+    nonisolated(unsafe) private static var current = 0   // changed and read on the main thread only
+    /// When to look, in seconds after ⌘V (counted from ⌘V, not from the end of the
+    /// previous read: doesn't drift even when the app is stalled and a read takes 0.5 s)
     private static let checkTimes: [Double] = [0.35, 1.0, 1.8, 2.8]
-    /// 闭眼粘贴第几次看时下结论（第 1.8 秒）
+    /// Which look decides for blind pastes (at 1.8 s)
     private static let blindDecideAttempt = 2
     private static let maxFieldLength = 200_000
-    /// 提示“没贴进去”之后，再看多久有没有贴上（晚到的收回提示）
+    /// After the "didn't paste" hint, how much longer to watch for a paste (late ones take the hint back)
     private static let lateWatch: Double = 8
-    /// “没贴进去”提示的标记（收回时用）
+    /// Tag of the "didn't paste" notice (for taking it back)
     static let noticeTag = 0x9A57
-    /// 闭眼粘贴按了 ⌘V 之后，到多久都还在看有没有被读走（下结论那次，再加上提示之后看晚到的读取）。
-    /// 两步粘贴晚到的读取在这段时间里还接着贴附件（见 PasteController.afterRead）
+    /// How long after ⌘V a blind paste keeps watching for a read (the deciding look plus the late-read watch after the hint).
+    /// Late reads of a two-step paste in this window still continue with the attachments (see PasteController.afterRead)
     static var blindWatchSeconds: Double { checkTimes[blindDecideAttempt] + lateWatch }
-    /// 用户最近一次按回车的时间（FnKey 的拦截里记，主线程）：按 ⌘V 之后按了回车，输入框可能已经发出去、清空了
+    /// When the user last pressed Return (noted in FnKey's interception, main thread): Return after ⌘V means the field may already be sent and cleared
     nonisolated(unsafe) private static var returnAt: CFAbsoluteTime = 0
 
-    /// 键盘按下（FnKey 的拦截里调，主线程）：只认回车（主键盘、小键盘），不记别的键。
-    /// ⇧回车、⌥回车在聊天框里是换行，不是发出去
+    /// Key down (called from FnKey's interception, main thread): only Return counts (main keyboard and keypad), no other keys are recorded.
+    /// ⇧Return and ⌥Return insert a newline in chat boxes, they don't send
     static func noteKeyDown(_ code: Int64, flags: CGEventFlags) {
         if isSend(code: code, flags: flags) { returnAt = CFAbsoluteTimeGetCurrent() }
     }
@@ -46,59 +56,62 @@ enum PasteCheck {
         (code == 36 || code == 76) && flags.intersection([.maskShift, .maskAlternate]).isEmpty
     }
 
-    /// 一次核对要用的东西
+    /// What one check needs
     private struct Run {
         let id: Int
         let pid: pid_t
-        /// 输入框所在的进程：一般就是 pid；焦点在别的进程的浮窗里（通知横幅的回复框、Spotlight）时是那个进程
+        /// The process the field belongs to: usually pid; when focus is in another process's
+        /// floating window (a notification banner's reply box, Spotlight), that process
         var fieldPID: pid_t? = nil
         let bundleID: String
         let lines: [String]
-        /// 按 ⌘V 的时间
+        /// When ⌘V was pressed
         let since: CFAbsoluteTime
-        /// 闭着眼贴的：从什么时候起算“被读走”（见 verify）
+        /// Blind pastes: from when a "read" counts (see verify)
         let blindSince: CFAbsoluteTime?
-        /// 按 ⌘V 之前的焦点输入框和里面的全文（PasteController 记的；没读到是 nil）
+        /// The focused field before ⌘V and its full text (recorded by PasteController; nil if not read)
         let element: AXUIElement?
         let before: String?
-        /// 按 ⌘V 时最上面的窗口、焦点是别的 App 的（PasteController.PasteAttempt.elsewhere）：剪贴板被读走不算贴上
+        /// At ⌘V the topmost window / focus belonged to another app (PasteController.PasteAttempt.elsewhere): a clipboard read doesn't count as pasted
         let elsewhere: Bool
-        /// 这段录制的目录：结论记进它的 .diag.json
+        /// This recording's folder: the verdict goes into its .diag.json
         let dir: URL?
         let onMissed: @MainActor () -> Void
         let onLate: @MainActor () -> Void
-        /// 下了“贴上了”的结论（text / changed / read）：闭眼粘贴的要等这一下才说“已粘贴到 …”（见 AppDelegate）
+        /// Reached a "pasted" verdict (text / changed / read): blind pastes wait for this before saying "Pasted into …" (see AppDelegate)
         let onLanded: @MainActor () -> Void
-        /// 每次下结论（conclude）都告诉一声是哪种（ActionLineTip 只在确定贴进去了的时候说）
+        /// Told which verdict each time one is reached (conclude) (ActionLineTip only speaks up when it surely went in)
         var onVerdict: @MainActor (String) -> Void = { _ in }
     }
 
-    /// 开始新的录音：上一次还在跑的核对作废，它的“没贴进去”提示（正在显示或排着队）也收回——
-    /// 不然第二段贴好之后才弹出第一段的提示，这时剪贴板里是第二段，照提示按 ⌘V 会把第二段贴两次
+    /// A new recording starts: the previous check still running is void, and its "didn't paste" hint (showing or queued) is taken back —
+    /// otherwise the first paste's hint would pop up after the second was pasted, with the second on the clipboard, and following it would paste the second twice
     @MainActor
     static func cancel() {
         current += 1
         PillController.shared.cancelNotice(tag: noticeTag)
-        // 上一段闭眼粘贴还在等的“接着贴”也作废。不是闭眼的（Notion 逐段、Slack 等两步粘贴）让它贴完：
-        // 每一步都核对前台 App，这时切断会只贴一半、剪贴板还停在中间那段（复查意见）
+        // The previous blind paste's pending continuation is void too. Non-blind ones (Notion sequential, two-step for Slack etc.) are left to finish:
+        // every step checks the frontmost app, and cutting it now would paste only half and leave the clipboard on a middle piece (review feedback)
         if PasteController.shared.blindPending { PasteController.shared.voidSequence() }
-        PasteController.shared.cancelWebChecks()   // 认不出的网页贴完截图后的核对：不再提示上一段的
+        PasteController.shared.cancelWebChecks()   // the screenshot check after pasting into an unrecognized web page: no more hints for the previous one
     }
 
-    /// blindSince：闭着眼贴的，这次的内容放进剪贴板的时间。真正从哪儿算看 PasteController.blindWrittenAt（按 ⌘V 之前重新放的那份）；
-    /// 没重新放（剪贴板已经不是我们的了）就从 blindSince 算：之后有人读过的话，对方贴的时候可能直接用系统缓存的那份、不来问我们，下不了结论。
-    /// dir：这段录制的目录（结论记进 .diag.json）
+    /// blindSince: for blind pastes, when this content went on the clipboard. The real start is PasteController.blindWrittenAt (the copy rewritten before ⌘V);
+    /// if it wasn't rewritten (the clipboard was no longer ours), from blindSince: if anyone read it
+    /// after that, the other app may paste from the system's cache without asking us, so no verdict.
+    /// dir: this recording's folder (the verdict goes into .diag.json)
     @MainActor
     static func verify(session text: String, blindSince: CFAbsoluteTime? = nil, dir: URL? = nil, onMissed: @escaping @MainActor () -> Void,
                        onLate: @escaping @MainActor () -> Void = {}, onLanded: @escaping @MainActor () -> Void = {}, focusPID: pid_t? = nil,
                        onVerdict: @escaping @MainActor (String) -> Void = { _ in }) {
         guard AX.isTrusted, let app = NSWorkspace.shared.frontmostApplication else { return }
         let pid = app.processIdentifier, bundleID = app.bundleIdentifier ?? ""
-        // 找的是说的话：每句取前 24 个字（贴的时候可能把几句接成一行、给不同 App 换了格式，整句不一定原样在里面）
+        // Look for the spoken words: the first 24 characters of each sentence (a paste may join
+        // sentences into one line or be reformatted per app, so whole sentences may not appear verbatim)
         let lines = CorrectionRules.speechLines(session: text).map { String(CorrectionRules.clean($0).prefix(24)) }.filter { $0.count >= 4 }
         guard !lines.isEmpty || blindSince != nil else { return }
         current += 1
-        // 按 ⌘V 那一刻 PasteController 记下的（刚按的、按给的就是这个 App 才算）
+        // What PasteController recorded at the moment of ⌘V (only if just pressed, and pressed for this app)
         let now = CFAbsoluteTimeGetCurrent()
         let attempt = PasteController.shared.takeAttempt().flatMap { now - $0.at < 3 && $0.pid == pid ? $0 : nil }
         let run = Run(id: current, pid: pid, fieldPID: focusPID, bundleID: bundleID, lines: lines, since: attempt?.at ?? now,
@@ -112,10 +125,11 @@ enum PasteCheck {
     private static func check(_ r: Run, attempt: Int) {
         let wait = max(0.05, r.since + checkTimes[attempt] - CFAbsoluteTimeGetCurrent())
         DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
-            guard current == r.id else { return }   // 又录了一次、又贴了一次：这次的不管了
+            guard current == r.id else { return }   // recorded and pasted again: drop this one
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier == r.pid else { conclude(r, "app_switched"); return }
             queue.async {
-                // 终端（包括编辑器里焦点在集成终端）读到的是整屏文字，不是输入框：不下结论。要读辅助功能树，不在主线程上做
+                // Terminals (including an editor's integrated terminal) read as the whole screen's text,
+                // not a field: no verdict. Needs an Accessibility tree read, so not on the main thread
                 if Clipboard.focusInTerminal(bundleID: r.bundleID) {
                     DispatchQueue.main.async { if current == r.id { conclude(r, "terminal") } }
                     return
@@ -142,40 +156,46 @@ enum PasteCheck {
         }
     }
 
-    /// 按 ⌘V 之后真的被读走了：要贴的 App 收到 ⌘V 几毫秒内就来读。按 ⌘V 之前读到了输入框的，只认 1 秒内的读取——
-    /// 不管临时标记、过后才来读剪贴板的程序（另一个语音输入开始时存一份剪贴板、剪贴板同步工具）不能把“框里没变”说成贴上了
-    /// （晚到的读取只用来收回提示，见 watchField）
+    /// Genuinely read after ⌘V: the app that pastes reads within milliseconds of ⌘V. If the field was read before ⌘V, only reads within 1 s count —
+    /// marker or not, programs that read the clipboard later (another dictation app saving the
+    /// clipboard as it starts, clipboard sync tools) must not turn "field unchanged" into pasted
+    /// (late reads only take the hint back, see watchField)
     @MainActor
     private static func readSoonAfter(_ r: Run) -> Bool {
         readCounts(PasteController.shared.genuineReadAt, since: r.since, baseline: r.before != nil, elsewhere: r.elsewhere)
     }
-    /// elsewhere：按 ⌘V 时最上面的窗口、焦点是别的 App 的（飞书那次：⌃fn 叫出的另一个语音输入的浮窗可能收走了 ⌘V、读走了剪贴板）——
-    /// 读取说明不了贴进了这个 App，不认；读得到输入框的照样看框里变没变
+    /// elsewhere: at ⌘V the topmost window / focus belonged to another app (the 飞书 case: another
+    /// dictation app's floating window summoned with ⌃fn may have taken the ⌘V and read the clipboard) —
+    /// a read doesn't show it was pasted into this app, so it's ignored; readable fields are still checked for changes
     static func readCounts(_ read: CFAbsoluteTime, since: CFAbsoluteTime, baseline: Bool, elsewhere: Bool = false) -> Bool {
         !elsewhere && read >= since && (!baseline || read <= since + 1.0)
     }
 
-    /// 读现在的焦点输入框（后台）：全文（读不到、不是这个 App 的是 nil），还是不是按 ⌘V 之前那个输入框（之前没读到就当是）
+    /// Reads the current focused field (in the background): the full text (nil if unreadable or
+    /// not this app's), and whether it's the field from before ⌘V (true if that wasn't read)
     private static func readField(_ r: Run) -> (text: String?, sameField: Bool) {
         guard let el = AX.focusedElement(), AX.pid(of: el) == (r.fieldPID ?? r.pid) else { return (nil, false) }
         let text = AX.text(of: el, maxLength: maxFieldLength, timeout: 0.5)
         return (text, r.element.map { CFEqual($0, el) } ?? true)
     }
 
-    /// 贴上了没有：输入框里有这次说的某一句、而按 ⌘V 之前没有（"text"；同一句以前就在框里的不算，比如又说了一遍、粘贴上一次的结果），
-    /// 或者还是那个输入框、全文和按 ⌘V 之前不一样了（"changed"）；都不是返回 nil
+    /// Whether it went in: the field contains one of the sentences just spoken that wasn't
+    /// there before ⌘V ("text"; a sentence already in the field doesn't count, e.g. said again,
+    /// or pasting the previous result), or it's still the same field and the full text differs from before ⌘V ("changed"); otherwise nil
     static func landed(field: String, sameField: Bool, before: String?, lines: [String]) -> String? {
         let clean = CorrectionRules.clean(field), old = before.map(CorrectionRules.clean)
         if lines.contains(where: { clean.contains($0) && !(old?.contains($0) ?? false) }) { return "text" }
         return sameField && before.map({ $0 != field }) == true ? "changed" : nil
     }
 
-    /// 读得到输入框时，这一次看下来的结论（纯函数，--paste-verify-check 自检）：
-    /// "text" / "changed"（贴上了）、"read"（剪贴板在按 ⌘V 之后真的被读走了：当贴上了——输入框收下了却不显示的，
-    /// 比如 claude.ai 把长段粘贴变成附件，只能靠这个）、"sent"（按了回车，可能已经发出去、清空了）、"focus_moved"（点到了别的输入框），
-    /// 这几种都不提示；都不是：还有下一次就 nil（过一会儿再看），这是最后一次就 "missed"（提示没贴进去）。
-    /// readAfterPaste 只算真的读（PasteController.genuineReadAt）：系统自己放进去十几毫秒就读的那一下不算，
-    /// 按 ⌘V 之前又重新放了一份系统不读的（见 PasteController.pasteNow）——以前把那一下当成贴上了，飞书里什么都没贴进去也显示“已粘贴”
+    /// The verdict of one look when the field is readable (pure function, --paste-verify-check self-check):
+    /// "text" / "changed" (pasted), "read" (the clipboard was genuinely read after ⌘V: counts as pasted — for fields that accept but don't show it,
+    /// e.g. claude.ai turning long pastes into attachments, this is the only sign), "sent"
+    /// (Return pressed, may already be sent and cleared), "focus_moved" (clicked another field),
+    /// none of which hint; otherwise nil if another look is to come (look again later), "missed" on the last one (hint that it didn't paste).
+    /// readAfterPaste counts only genuine reads (PasteController.genuineReadAt): the system's own read a dozen or so ms after writing doesn't count,
+    /// and before ⌘V a copy the system doesn't read is written (see PasteController.pasteNow)
+    /// — that read used to count as pasted, so 飞书 showed "Pasted" even when nothing went in
     static func verdict(field: String, sameField: Bool, before: String?, lines: [String], readAfterPaste: Bool, returnAfterPaste: Bool,
                         last: Bool) -> String? {
         if let how = landed(field: field, sameField: sameField, before: before, lines: lines) { return how }
@@ -185,14 +205,16 @@ enum PasteCheck {
         return last ? "missed" : nil
     }
 
-    /// 读不到输入框里的字：只有闭着眼贴的才看剪贴板——那份放进去之后谁都没读过（重新放的带临时标记，系统、剪贴板工具都不读），
-    /// 按了 ⌘V 也没被读走：对方没贴。下结论之前的几次还没读走就再等（反应慢的 App），到 1.8 秒还没有就提示
+    /// The field's text is unreadable: only blind pastes look at the clipboard — nobody has read
+    /// that copy since it was written (the rewritten one has the transient marker, the system and
+    /// clipboard tools don't read it), so if ⌘V didn't get it read, the other app didn't paste. Looks
+    /// before the deciding one wait if it's not read yet (slow apps); if still not read at 1.8 s, hint
     @MainActor
     private static func unreadable(_ r: Run, attempt: Int) {
         let read = PasteController.shared.genuineReadAt
         guard let blindSince = r.blindSince else {
             if readSoonAfter(r) { conclude(r, "read"); return }
-            // 按 ⌘V 之前读到过输入框，这次却没读出来（App 正忙着贴、读超时）：再看，到最后一次还读不出来才算了
+            // The field was read before ⌘V but not this time (app busy pasting, read timeout): look again; give up only if it's still unreadable on the last look
             if r.before != nil, !r.lines.isEmpty, attempt + 1 < checkTimes.count { check(r, attempt: attempt + 1); return }
             conclude(r, "unreadable")
             return
@@ -203,21 +225,27 @@ enum PasteCheck {
         if step == "again" { check(r, attempt: attempt + 1); return }
         r.onMissed()
         conclude(r, "missed_blind")
-        // 看到按 ⌘V 之后 blindWatchSeconds 为止（和 PasteController.afterRead 等晚到读取的时间一样：读到了附件还会接着贴）
+        // Watch until blindWatchSeconds after ⌘V (the same window PasteController.afterRead
+        // waits for late reads: after a read it still continues with the attachments)
         watchRead(r, since: blindSince, until: r.since + blindWatchSeconds)
     }
 
-    /// 闭着眼贴的这一次看下来的结论（纯函数，--paste-verify-check 自检）："read"（按 ⌘V 之前重新放的那份被真的读走了：贴上了）、
-    /// "again"（还没被读走，过一会儿再看）、"missed"（到 1.8 秒还没被读走：没贴进去）。
-    /// 不看 elsewhere（按 ⌘V 时最上面的普通窗口是别的 App 的）：闭眼粘贴读不到焦点，只剩窗口这一条，它不准——
-    /// 读得到输入框、字确实贴进去了的那些里约 6% 也是“别的”（本机诊断，2026-12-01：134 次里 8 次），拿它否掉读取会把贴上了的说成没贴
+    /// The verdict of one look for blind pastes (pure function, --paste-verify-check
+    /// self-check): "read" (the copy rewritten before ⌘V was genuinely read: pasted),
+    /// "again" (not read yet, look again later), "missed" (not read by 1.8 s: didn't go in).
+    /// Ignores elsewhere (the topmost normal window belonged to another app at ⌘V): blind
+    /// pastes can't read the focus, leaving only the window signal, which is unreliable —
+    /// among pastes with a readable field where the text clearly went in, about 6% are "other" too (local
+    /// diagnostics, 2026-12-01: 8 of 134); rejecting reads on that basis would call successful pastes failures
     static func blindStep(read: CFAbsoluteTime, blindSince: CFAbsoluteTime, attempt: Int) -> String {
         if read >= blindSince { return "read" }
         return attempt < blindDecideAttempt ? "again" : "missed"
     }
 
-    /// 提示了“没贴进去”之后（读得到输入框的）：每半秒再读一次，这次的话出现了、全文变了、剪贴板真的被读走了
-    /// （App 慢，其实贴上了；或者用户照提示按了 ⌘V）就把提示收回。又录了一次、又贴了一次、换了 App 就不管了
+    /// After the "didn't paste" hint (readable fields): read again every half second;
+    /// if the words appear, the full text changes, or the clipboard is genuinely read
+    /// (slow app that pasted after all, or the user followed the hint and pressed ⌘V),
+    /// take the hint back. Stops on a new recording, a new paste, or an app switch
     @MainActor
     private static func watchField(_ r: Run, since: CFAbsoluteTime, until: CFAbsoluteTime) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
@@ -238,7 +266,8 @@ enum PasteCheck {
         }
     }
 
-    /// 提示了“没贴进去”之后（闭着眼贴的）：剪贴板在 since 之后被读走了（App 反应慢，其实贴上了）就收回提示。又录了一次、又贴了一次就不管了
+    /// After the "didn't paste" hint (blind pastes): if the clipboard is read after since (slow
+    /// app that pasted after all), take the hint back. Stops on a new recording or a new paste
     @MainActor
     private static func watchRead(_ r: Run, since: CFAbsoluteTime, until: CFAbsoluteTime) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
@@ -248,8 +277,9 @@ enum PasteCheck {
         }
     }
 
-    /// 结论记进这段录制的 .diag.json（录完时已经写过一次，这里只补这几项、别的原样留着）：
-    /// 结论、按 ⌘V 之后多久下的、剪贴板最近一次被读是在按 ⌘V 之后多久（或之前多久）、之后有没有被别的程序换掉
+    /// Writes the verdict into this recording's .diag.json (already written once when recording ended; only these keys are added, the rest left as is):
+    /// the verdict, how long after ⌘V it was reached, how long after (or before) ⌘V
+    /// the clipboard was last read, and whether another program replaced it afterwards
     @MainActor
     private static func conclude(_ r: Run, _ verdict: String) {
         if landedVerdicts.contains(verdict) { r.onLanded() }
@@ -260,30 +290,33 @@ enum PasteCheck {
         if read >= r.since { values["paste_read_ms"] = ms(read - r.since) } else if read > 0 { values["paste_read_before_ms"] = ms(r.since - read) }
         if PasteController.shared.replacedByOthers { values["paste_clipboard_replaced"] = true }
         let types = PasteController.shared.readTypesSincePaste
-        if !types.isEmpty { values["paste_read_types"] = types.joined(separator: ",") }   // 按 ⌘V 之后对方读的是哪几种格式（不是内容）
+        if !types.isEmpty { values["paste_read_types"] = types.joined(separator: ",") }   // which formats the other app read after ⌘V (not the content)
         values["paste_field"] = r.before == nil ? "unknown" : "known"
-        if r.elsewhere, read >= r.since { values["paste_read_ignored"] = true }   // 被读走了，但键盘可能在别的 App 的浮窗上，不算
+        if r.elsewhere, read >= r.since { values["paste_read_ignored"] = true }   // read, but the keyboard may have been on another app's floating window, so it doesn't count
         mergeDiag(values, in: dir)
     }
 
-    /// 自动粘贴按完 ⌘V 后胶囊上先说什么：pasted（“已粘贴到 …”）、pending（“已复制” + 结果卡片，核对出贴上了再收起卡片、改口）
+    /// What the pill says first after auto-paste presses ⌘V: pasted ("Pasted into …"), pending
+    /// ("Copied" + result card; once the check finds it pasted, the card closes and the label changes)
     enum Claim: Equatable { case pasted, pending }
-    /// 读得到输入框的（贴完能读回来核对，没贴上会提示）照旧马上说“已粘贴到 …”。
-    /// 只能看剪贴板有没有被读走的（闭眼粘贴：微信这种界面什么都不暴露的；Word 的正文）：按完 ⌘V 已经被读走了才说，
-    /// 不然只说“已复制”——焦点在聊天记录上、⌘V 什么都没贴进去时，以前照样说“已粘贴到 微信”
+    /// Readable fields (read back after pasting, with a hint if it didn't land) still say "Pasted into …" right away.
+    /// Those where only a clipboard read tells (blind pastes: UIs like 微信 (WeChat) that expose
+    /// nothing; Word's document body): only say it if the clipboard was read once ⌘V is done,
+    /// otherwise just "Copied" — with focus on the chat history and ⌘V pasting nothing,
+    /// it used to say "Pasted into 微信" anyway
     static func claim(verifiesByRead: Bool, readSeen: Bool) -> Claim {
         !verifiesByRead || readSeen ? .pasted : .pending
     }
 
-    /// 胶囊上什么时候说什么（AppDelegate 照着做）。事件：按完 ⌘V（pasteDone）、核对出贴上了（landed）、没贴进去（missed）、
-    /// 提示过没贴进去之后又贴上了（late）
+    /// When the pill says what (AppDelegate follows this). Events: ⌘V done (pasteDone), the check finds it pasted (landed), didn't paste (missed),
+    /// pasted after the didn't-paste hint (late)
     enum PillEvent { case pasteDone, landed, missed, late }
     enum PillAction: Equatable {
-        case pastedLabel            // “已粘贴到 …”
-        case copiedWithCard         // “已复制” + 结果卡片（和光标不在输入框里一样）
-        case closeCardPastedLabel   // 收起结果卡片（0.3 秒没被读走时弹的），改口“已粘贴到 …”
-        case missedNotice           // “没贴进去？内容已在剪贴板里，按 ⌘V”
-        case cancelMissedNotice     // 收回上面那句
+        case pastedLabel            // "Pasted into …"
+        case copiedWithCard         // "Copied" + result card (same as when the cursor isn't in a field)
+        case closeCardPastedLabel   // close the result card (shown when not read within 0.3 s), change the label to "Pasted into …"
+        case missedNotice           // "Didn't paste? It's on the clipboard: press ⌘V"
+        case cancelMissedNotice     // take back the line above
         case nothing
     }
     static func pillAction(_ claim: Claim, _ event: PillEvent) -> PillAction {
@@ -292,8 +325,10 @@ enum PasteCheck {
         case (.pasted, .landed): return .nothing
         case (.pasted, .missed): return .missedNotice
         case (.pasted, .late): return .cancelMissedNotice
-        // 0.3 秒还没被读走：“已复制”和结果卡片一起出来（以前先“已复制”、1.8 秒才弹卡片，像卡了一下）。
-        // 本机诊断里 142 次真的被读走都在按 ⌘V 后 126 毫秒以内，晚于 0.3 秒的 0 次，误弹卡片应该很少；弹了又核对出贴上了就收起卡片、改口
+        // Not read within 0.3 s: "Copied" and the result card appear together
+        // ("Copied" used to come first and the card only after 1.8 s, which looked like a hitch).
+        // In local diagnostics all 142 genuine reads came within 126 ms of ⌘V, 0 later than 0.3 s, so the card should
+        // rarely pop up by mistake; if it does and the check then finds it pasted, the card closes and the label changes
         case (.pending, .pasteDone): return .copiedWithCard
         case (.pending, .landed): return .closeCardPastedLabel
         case (.pending, .missed): return .nothing
@@ -301,7 +336,7 @@ enum PasteCheck {
         }
     }
 
-    /// 自检用：拿一个结论走一遍 conclude，看调了哪几个回调
+    /// For self-checks: run one verdict through conclude and see which callbacks fire
     @MainActor
     static func testConclude(_ verdict: String) -> [String] {
         var called: [String] = []
@@ -311,10 +346,10 @@ enum PasteCheck {
         return called
     }
 
-    /// 算“贴上了”的结论（回调 onLanded）。提示过没贴进去、后来又贴上的（landed_after_notice）走 onLate
+    /// Verdicts that count as "pasted" (onLanded callback). Pasted after a didn't-paste hint (landed_after_notice) goes to onLate
     static let landedVerdicts: Set<String> = ["text", "changed", "read"]
 
-    /// 往已经写好的 .diag.json 里补几项（别的原样留着）；还没写过就不写
+    /// Adds a few keys to the existing .diag.json (the rest left as is); doesn't write if there isn't one yet
     static func mergeDiag(_ values: [String: Any], in dir: URL) {
         let url = dir.appendingPathComponent(".diag.json")
         guard let data = try? Data(contentsOf: url), var p = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
@@ -326,8 +361,9 @@ enum PasteCheck {
 }
 
 extension PasteCheck {
-    /// 自检（--paste-verify-check）：贴完核对怎么下结论、按 ⌘V 前要等哪些键、剪贴板被换掉时重新放、结论补进 .diag.json。
-    /// 用写好的输入框内容和私有剪贴板，不碰任何 App、不按任何键。全对返回 true
+    /// Self-check (--paste-verify-check): how the post-paste check decides, which keys to wait
+    /// for before ⌘V, rewriting when the clipboard was replaced, verdicts added to .diag.json.
+    /// Uses fixed field contents and a private pasteboard, touches no app, presses no keys. Returns true if all pass
     static func selfCheck() -> Bool {
         var ok = true
         func check<T: Equatable>(_ name: String, _ got: T, _ want: T) {
@@ -336,11 +372,11 @@ extension PasteCheck {
             print((pass ? "✓ " : "✗ ") + name + (pass ? "" : "：得到 \(got)，应为 \(want)"))
         }
         let lines = ["帮我看一下这个按钮为什么", "然后把标题改成蓝色"]
-        let empty = "Message 自己\n\u{200B}\n\u{200B}"   // 飞书空输入框读出来的样子（提示文字 + 零宽空格）
+        let empty = "Message 自己\n\u{200B}\n\u{200B}"   // how an empty 飞书 input box reads (placeholder + zero-width spaces)
         func v(_ field: String, same: Bool = true, before: String? = empty, read: Bool = false, ret: Bool = false, last: Bool = false) -> String {
             verdict(field: field, sameField: same, before: before, lines: lines, readAfterPaste: read, returnAfterPaste: ret, last: last) ?? "again"
         }
-        // 飞书那次：什么都没贴进去，只有系统自己读了一下剪贴板（那一下现在不算，见 PasteController.genuineReadAt）——以前就当贴上了
+        // The 飞书 case: nothing went in, only the system's own clipboard read (which no longer counts, see PasteController.genuineReadAt) — it used to count as pasted
         check("输入框没变、剪贴板没被真的读走：再看", v(empty), "again")
         check("……最后一次还是没变：提示没贴进去", v(empty, last: true), "missed")
         check("输入框没变、剪贴板真的被读走了（claude.ai 把长段粘贴变成附件）：贴上了", v(empty, read: true), "read")
@@ -359,7 +395,7 @@ extension PasteCheck {
         check("按 ⌘V 时最上面的窗口 / 焦点是别的 App 的（另一个语音输入的浮窗收走了 ⌘V）：读取不算贴上",
               [readCounts(10.2, since: 10, baseline: true, elsewhere: true), readCounts(10.2, since: 10, baseline: false, elsewhere: true)], [false, false])
         check("……框里没变：最后一次照样提示没贴进去", v(empty, read: readCounts(10.2, since: 10, baseline: true, elsewhere: true), last: true), "missed")
-        // 按 ⌘V 时最上面的普通窗口是谁的：Say Here 自己的、看不见的、很小的不算
+        // Whose is the topmost normal window at ⌘V: Say Here's own, invisible and tiny ones don't count
         func win(_ pid: Int, layer: Int = 0, alpha: Double = 1, w: Double = 800, h: Double = 600) -> [String: Any] {
             [kCGWindowOwnerPID as String: pid, kCGWindowLayer as String: layer, kCGWindowAlpha as String: alpha,
              kCGWindowBounds as String: CGRect(x: 0, y: 0, width: w, height: h).dictionaryRepresentation as NSDictionary]
@@ -372,7 +408,8 @@ extension PasteCheck {
                isSend(code: 36, flags: .maskShift), isSend(code: 36, flags: .maskAlternate), isSend(code: 49, flags: [])],
               [true, true, true, false, false, false])
 
-        // 按 ⌘V 前要等松开的键：⌃⌥⇧⌘ 看键盘上的和系统按事件算的；fn（录音键，拦下了 App 看不到）、别的标记位不等
+        // Keys to wait for before ⌘V: ⌃⌥⇧⌘, both physical and as the system computes from events; fn
+        // (the recording key, intercepted so apps don't see it) and other flag bits aren't waited for
         let numPad = CGEventFlags.maskNumericPad, nonCoalesced = CGEventFlags.maskNonCoalesced
         check("键盘上按着 ⌃（⌃fn 叫出别的语音输入之后还没松）：要等", AX.modifierNames(AX.blockingModifiers(hid: [.maskControl, nonCoalesced], session: [])), "ctrl")
         check("系统按事件算还按着 ⌃（别的程序发了按下没发松开）：要等", AX.modifierNames(AX.blockingModifiers(hid: [], session: [.maskControl])), "ctrl")
@@ -380,7 +417,7 @@ extension PasteCheck {
               AX.modifierNames(AX.blockingModifiers(hid: [.maskSecondaryFn], session: [.maskSecondaryFn, numPad])), "")
         check("几个一起", AX.modifierNames(AX.blockingModifiers(hid: [.maskAlternate, .maskShift], session: [.maskCommand])), "opt,shift,cmd")
 
-        // 按 ⌘V 前剪贴板被别的内容换掉了：自动粘贴要贴的是这次的结果，重新放一份（私有剪贴板，不碰用户的）
+        // The clipboard replaced by other content before ⌘V: auto-paste must paste this result, so write a fresh copy (private pasteboard, not the user's)
         let pb = NSPasteboard(name: NSPasteboard.Name("sayhere.selftest." + UUID().uuidString))
         defer { pb.releaseGlobally() }
         let p0 = PasteController()
@@ -393,7 +430,7 @@ extension PasteCheck {
         p.testLoad(agentText: "这次的结果", targets: [])
         let cc = pb.changeCount
         check("剪贴板还是我们的：不重放", [p.ensureOwned(blind: false), pb.changeCount == cc], [true, true])
-        // 放进去马上被读（系统自己那一下）：不算真的读；按 ⌘V 前重放一份带临时标记的，之后被读才算
+        // Read right after writing (the system's own read): not genuine; rewrite a marked copy before ⌘V, only reads after that count
         _ = pb.string(forType: .string)
         check("不带标记的那份被读（系统自己那一下，早晚都一样）：不算真的被读", p.genuineReadAt, 0)
         let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
@@ -413,11 +450,11 @@ extension PasteCheck {
         p.ensureOwned(blind: true)
         check("闭眼粘贴被换掉：重放的带临时标记（系统、剪贴板工具不读，核对才准）",
               [pb.types?.contains(transientType) ?? false, p.blindWrittenAt > 0], [true, true])
-        p.reset()   // 已经不管剪贴板了（放的是录制目录的路径之类）
+        p.reset()   // no longer managing the clipboard (holding a recording folder path or similar)
         pb.clearContents(); pb.setString("用户自己复制的", forType: .string)
         check("不管剪贴板了：不去动它", [p.ensureOwned(blind: false) ? "owned" : "replaced", pb.string(forType: .string) ?? ""], ["replaced", "用户自己复制的"])
 
-        // 结论补进录完时写好的 .diag.json：别的项原样留着；还没写过就不写
+        // The verdict added to the .diag.json written when recording ended: other keys left as is; not written if it doesn't exist yet
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sayhere-paste-verify-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -428,11 +465,12 @@ extension PasteCheck {
         let merged = (try? JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent(".diag.json")))) as? [String: Any] ?? [:]
         check("补进结论，别的项原样留着", [merged["paste"] as? String ?? "", merged["paste_check"] as? String ?? "", "\(merged["words"] ?? "")", "\(merged["paste_check_ms"] ?? "")"],
               ["auto", "missed", "10", "2800"])
-        // 微信：焦点在聊天记录上（不在输入框里）按 Fn 说话。微信的界面什么都不暴露（实测 4.1：
-        // 没有焦点元素，窗口里只有红绿灯；点了输入框、点了聊天记录读出来一模一样），只能闭眼贴，靠剪贴板有没有被真的读走核对
+        // 微信: pressing Fn to talk with focus on the chat history (not in the input box). 微信's UI exposes nothing (tested 4.1:
+        // no focused element, the window only has the traffic lights; clicking the input box or the chat history
+        // reads exactly the same), so only a blind paste works, checked by whether the clipboard was genuinely read
         check("微信、焦点在聊天记录上：读出来的焦点和在输入框里一样（看不出来，闭眼贴）",
               InputFocus.refine((.unknown, "no_focus"), role: nil) { false }.state, .unknown)
-        let t0: CFAbsoluteTime = 100   // 按 ⌘V 之前重新放那份的时间
+        let t0: CFAbsoluteTime = 100   // when the copy rewritten before ⌘V was written
         check("……按了 ⌘V，微信没来读：先再看，1.8 秒还没读走就是没贴进去",
               [blindStep(read: 0, blindSince: t0, attempt: 0), blindStep(read: 0, blindSince: t0, attempt: 1), blindStep(read: 0, blindSince: t0, attempt: 2)],
               ["again", "again", "missed"])
@@ -461,17 +499,17 @@ extension PasteCheck {
         check("谁开着安全输入（微信的聊天输入框开着它）：判断的 App / 别的 / 没有",
               [InputFocus.secureInputHolder(pid: 42, front: 42), InputFocus.secureInputHolder(pid: 7, front: 42), InputFocus.secureInputHolder(pid: nil, front: 42),
                InputFocus.secureInputHolder(pid: 0, front: 42)], ["front", "other", "none", "none"])
-        // 闭眼粘贴的核对：按 ⌘V 之前重放的那份被读走才算（私有剪贴板，不按任何键）
+        // Blind paste check: only a read of the copy rewritten before ⌘V counts (private pasteboard, no keys pressed)
         let pw = PasteController()
         pw.pasteboard = pb
         pw.testLoad(agentText: "这次的结果", targets: [])
-        _ = pb.string(forType: .string)   // 系统自己那一下
+        _ = pb.string(forType: .string)   // the system's own read
         pw.prepareForPaste(blind: true)
         pw.testMarkPaste()
         check("闭眼粘贴：按了 ⌘V 没人来读（微信焦点在聊天记录上）→ 没有算数的读取", [pw.genuineReadAt >= pw.lastPasteAt, pw.readTypesSincePaste.isEmpty], [false, true])
         _ = pb.string(forType: .string)
         check("……对方来读了 → 算数，记下读的是纯文本", [pw.genuineReadAt >= pw.lastPasteAt, pw.readTypesSincePaste == ["string"]], [true, true])
-        // 按完 ⌘V 等对方来读（最多 timeout 秒）：真的跑这个等待（转一会儿主线程的 RunLoop）
+        // After ⌘V, wait for the other app to read (at most timeout seconds): really runs this wait (spinning the main RunLoop for a while)
         final class Box: @unchecked Sendable { var v: Bool? }
         func waited(_ timeout: Double, readAfter: Double? = nil) -> Bool? {
             let box = Box()
@@ -494,7 +532,7 @@ extension PasteCheck {
         pw.testMarkPaste()
         _ = pb.string(forType: .string)
         check("等被读走：等之前就读了 → “读了”", waited(0.15), true)
-        // 按 ⌘V 之后对方读了哪几种格式（记进诊断）：只记格式的名字
+        // Which formats the other app read after ⌘V (recorded in diagnostics): format names only
         check("读走的格式名", [PasteController.readTypeName(.string), PasteController.readTypeName(.html), PasteController.readTypeName(.rtfd),
                           PasteController.readTypeName(PasteController.customDataType), PasteController.readTypeName(.png)],
               ["string", "html", "rtfd", "lark", "other"])

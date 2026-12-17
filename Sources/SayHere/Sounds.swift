@@ -1,8 +1,10 @@
 import AppKit
 
-/// 开始 / 结束录制的提示音（Resources/Sounds，自己合成的，见 scripts/make_sounds.py）：很短、很轻、偏低的一声“哒”，
-/// 一天响几十次也不烦。开始那声在录制真正开始时响（听到就可以说了），结束那声在按下停止的那一刻响。
-/// 以前是录完（结果好了）才响系统的 Glass：又长又亮，用多了吵，而且开始时没有声音。设置 → 快捷键与录制 里可以关（Prefs.finishSound）
+/// Start / end recording cues (Resources/Sounds, synthesized ourselves, see scripts/make_sounds.py): a very short, soft, low "click",
+/// not annoying even dozens of times a day. The start cue plays when recording really starts (once you hear it you can talk);
+/// the end cue plays the moment stop is pressed.
+/// It used to play the system Glass only after recording (once the result was ready): long and bright, noisy with heavy use,
+/// and silent at the start. Can be turned off in Settings → Shortcuts & Recording (Prefs.finishSound)
 @MainActor
 enum Sounds {
     enum Kind: String { case start = "record-start", stop = "record-stop" }
@@ -19,7 +21,8 @@ enum Sounds {
         s.play()
     }
 
-    /// 快到单次录音上限时的提示：系统里最轻的一声（Tink），音量再压低；和开始、结束那两声不一样，免得以为重新开始录了
+    /// Cue when nearing the per-recording limit: the softest system sound (Tink), with the volume lowered further;
+    /// different from the start and end cues so it isn't mistaken for recording restarting
     static func warn() {
         guard Prefs.finishSound, let s = NSSound(named: "Tink") else { return }
         s.volume = 0.3

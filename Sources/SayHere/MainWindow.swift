@@ -2,18 +2,22 @@ import AppKit
 import ServiceManagement
 import SwiftUI
 
-/// 主窗口：首页（历史、统计）、数据、词表、各类设置。
-/// - 打开方式：右键菜单“打开 Say Here…”“设置…”；在 Finder / 聚焦搜索里再次打开 Say Here（App 已在运行时）；点程序坞图标。
-/// - 程序坞：窗口开着时 App 出现在程序坞、有标准菜单栏（⌘C / ⌘V / ⌘W 直接能用），关掉窗口就回到只有顶栏图标；
-///   设置里可以改成始终显示程序坞图标。
-/// - 设置项和右键菜单是同一份（UserDefaults 里同样的键）：哪边改了，另一边马上看到。
+/// Main window: Home (history, stats), Insights, Dictionary, the various settings.
+/// - How it opens: "Open Say Here…" or "Settings…" in the right-click menu; opening Say Here again
+///   from Finder / Spotlight (while the app is running); clicking the Dock icon.
+/// - Dock: while the window is open, the app shows in the Dock with a standard menu bar (⌘C /
+///   ⌘V / ⌘W just work); closing the window goes back to just the menu bar icon;
+///   Settings can switch this to always showing the Dock icon.
+/// - Settings and the right-click menu share the same values (the same keys in
+///   UserDefaults): a change on either side shows up on the other right away.
 @MainActor
 final class MainWindow: NSObject, NSWindowDelegate {
     static let shared = MainWindow()
     let nav = MainNav()
     private var window: NSWindow?
 
-    /// 设置项改了（主窗口或右键菜单）：AppDelegate 收到后刷新顶栏图标、底部胶囊、录制中的鼠标提示
+    /// A setting changed (in the main window or the right-click menu): AppDelegate then
+    /// refreshes the menu bar icon, the bottom pill and the mouse hints during recording
     static let settingsChanged = Notification.Name("SayHereSettingsChanged")
 
     static var dockAlways: Bool {
@@ -21,13 +25,13 @@ final class MainWindow: NSObject, NSWindowDelegate {
         set { UserDefaults.standard.set(newValue, forKey: "dockIconAlways"); shared.applyDockPolicy() }
     }
 
-    /// 外观：system（跟随系统，默认）/ light / dark。只影响主窗口
+    /// Appearance: system (follow the system, default) / light / dark. Affects only the main window
     static var appearance: String {
         get { UserDefaults.standard.string(forKey: "appearance") ?? "system" }
         set { UserDefaults.standard.set(newValue, forKey: "appearance"); shared.window?.appearance = shared.nsAppearance }
     }
 
-    /// 启动时调用一次：要求始终显示程序坞图标时换成普通 App
+    /// Called once at launch: switch to a regular app when the Dock icon should always show
     func install() {
         applyDockPolicy()
         Prefs.shared.start()
@@ -42,16 +46,16 @@ final class MainWindow: NSObject, NSWindowDelegate {
         window?.appearance = nsAppearance
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
-        HealthMonitor.shared.start()   // 权限、快捷键冲突：窗口开着时在后台定时查
-        Prefs.refreshLaunchAtLogin()   // 登录项的状态在后台重新问一次（设置页里只读缓存）
-        // 打开时不要让搜索框自动拿到输入焦点（不然随手按的键都打进去了）
+        HealthMonitor.shared.start()   // Permissions, shortcut conflicts: checked periodically in the background while the window is open
+        Prefs.refreshLaunchAtLogin()   // Ask for the login item status again in the background (the settings page only reads the cache)
+        // Don't let the search field grab input focus on open (otherwise stray keystrokes end up in it)
         DispatchQueue.main.async { [weak self] in
             if let w = self?.window, w.firstResponder is NSTextView { w.makeFirstResponder(nil) }
         }
     }
 
     var isVisible: Bool { window?.isVisible == true }
-    /// 真的看得见：没关、没最小化、没被别的窗口完全挡住、在当前桌面
+    /// Actually visible: not closed, not minimized, not fully covered by other windows, on the current desktop
     var isOnScreen: Bool { window.map { $0.isVisible && $0.occlusionState.contains(.visible) } ?? false }
 
     private var nsAppearance: NSAppearance? {
@@ -73,11 +77,12 @@ final class MainWindow: NSObject, NSWindowDelegate {
         w.minSize = NSSize(width: 980, height: 640)
         w.delegate = self
         let host = NSHostingView(rootView: MainView(nav: nav))
-        // 不要标题栏的安全区：根视图本来就铺满（ignoresSafeArea），只是不让里面的滚动区自己往上伸到标题栏底下
-        // （伸进去 macOS 26 就套一层滚动边缘效果，滚动时很耗，见 MP.titlebarClearance）
+        // No title bar safe area: the root view fills everything anyway (ignoresSafeArea); this just
+        // keeps the scroll views inside from extending up under the title bar on their own
+        // (if they do, macOS 26 adds a scroll edge effect, which is expensive while scrolling; see MP.titlebarClearance)
         host.safeAreaRegions = []
         w.contentView = host
-        w.centerOnScreenUnderMouse()   // 第一次打开：开在人在的那块屏幕上（记住过位置的，下一行会恢复）
+        w.centerOnScreenUnderMouse()   // First open: open on the screen the user is on (a remembered position is restored by the next line)
         w.setFrameAutosaveName("SayHereMain")
         return w
     }
@@ -85,7 +90,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         HealthMonitor.shared.stop()
         guard !Self.dockAlways else { return }
-        // 窗口关了：回到只有顶栏图标（不出现在程序坞和 ⌘Tab 里），把前台还给别的 App
+        // Window closed: back to just the menu bar icon (not in the Dock or ⌘Tab), and hand the foreground back to other apps
         DispatchQueue.main.async {
             guard !self.isVisible else { return }
             NSApp.setActivationPolicy(.accessory)
@@ -100,7 +105,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
         if want == .regular { NSApp.mainMenu = mainMenu() }
     }
 
-    // MARK: 菜单栏（窗口在前台时显示）
+    // MARK: Menu bar (shown while the window is in front)
 
     private func mainMenu() -> NSMenu {
         let main = NSMenu()
@@ -118,9 +123,9 @@ final class MainWindow: NSObject, NSWindowDelegate {
         app.addItem(.separator())
         add(app, L.t("main.menu.settings"), #selector(openSettings), ",", target: self)
         app.addItem(.separator())
-        // 退出：和右键菜单一样，录制中先停下保存再退出
+        // Quit: same as the right-click menu; a running recording is stopped and saved first, then the app quits
         add(app, L.t("menu.quit"), Selector(("quit")), "q", target: NSApp.delegate)
-        // 编辑
+        // Edit
         let edit = NSMenu(title: L.t("main.menu.edit"))
         add(edit, L.t("main.menu.undo"), Selector(("undo:")), "z")
         add(edit, L.t("main.menu.redo"), Selector(("redo:")), "z", mods: [.command, .shift])
@@ -129,7 +134,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
         add(edit, L.t("main.menu.copy"), #selector(NSText.copy(_:)), "c")
         add(edit, L.t("main.menu.paste"), #selector(NSText.paste(_:)), "v")
         add(edit, L.t("main.menu.selectAll"), #selector(NSText.selectAll(_:)), "a")
-        // 窗口
+        // Window
         let win = NSMenu(title: L.t("main.menu.window"))
         add(win, L.t("main.menu.minimize"), #selector(NSWindow.performMiniaturize(_:)), "m")
         add(win, L.t("main.menu.close"), #selector(NSWindow.performClose(_:)), "w")
@@ -142,7 +147,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
         return main
     }
 
-    /// 换了界面语言：菜单栏重建
+    /// UI language changed: rebuild the menu bar
     func refreshMenu() {
         if NSApp.activationPolicy() == .regular { NSApp.mainMenu = mainMenu() }
     }
@@ -151,9 +156,11 @@ final class MainWindow: NSObject, NSWindowDelegate {
     @objc private func openSettings() { show(.general) }
 }
 
-/// 主窗口：点输入框以外的地方，输入框就失去焦点、光标消失（系统默认不会）；按 Esc 也一样
+/// Main window: clicking anywhere outside a text field takes focus away from it and
+/// hides the cursor (the system doesn't by default); Esc does the same
 final class MainNSWindow: NSWindow {
-    // 菜单栏里有“编辑”菜单时 ⌘C / ⌘V 本来就能用；以防万一（比如菜单还没建好）也直接转给输入框
+    // With an "Edit" menu in the menu bar, ⌘C / ⌘V already work; just in case (e.g. the
+    // menu isn't built yet), also forward them to the text field directly
     override func performKeyEquivalent(with e: NSEvent) -> Bool {
         EditKeys.handle(e, from: self) || super.performKeyEquivalent(with: e)
     }
@@ -173,14 +180,14 @@ final class MainNSWindow: NSWindow {
     private static func isTextInput(_ v: NSView?) -> Bool {
         var v = v
         while let x = v {
-            if x is NSText || x is NSTextField || x is FieldClickView { return true }   // FieldClickView：输入框的留白处（Fields.swift）
+            if x is NSText || x is NSTextField || x is FieldClickView { return true }   // FieldClickView: the padding area of a text field (Fields.swift)
             v = x.superview
         }
         return false
     }
 }
 
-// MARK: - 页面
+// MARK: - Pages
 
 enum MainPage: String, CaseIterable, Identifiable {
     case home, insights, style, dictionary, upgrade
@@ -188,14 +195,15 @@ enum MainPage: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 
     static var settings: [MainPage] {
-        // 数据与隐私：隐私相关的设置和以前的“存储”合成一页，放在以前“存储”的位置（倒数第二）
+        // Data and Privacy: the privacy settings and the former
+        // "Storage" merged into one page, in the former "Storage" spot (second to last)
         (Features.account ? [.account] : []) + [.general, .recording, .transcription, .pointer, .permissions, .privacy, .about]
-            + (Features.account && Features.planSimulator ? [.simulator] : [])   // 套餐模拟：管理员账户或测试版才有
+            + (Features.account && Features.planSimulator ? [.simulator] : [])   // Plan simulation: only for admin accounts or the test build
     }
 
     var title: String { L.t("main.page." + rawValue) }
 
-    /// 侧边栏和设置分页的图标（Icons.swift，我们自己画的一套）
+    /// Icons for the sidebar and the settings pages (Icons.swift, our own set)
     var icon: Icon {
         switch self {
         case .home: return .home
@@ -220,16 +228,18 @@ final class MainNav: ObservableObject {
     @Published var page: MainPage = .home {
         didSet { if MainPage.settings.contains(page) { lastSettings = page } }
     }
-    /// 侧边栏“设置”回到上次看的那一页
+    /// "Settings" in the sidebar returns to the page viewed last
     private(set) var lastSettings: MainPage = .general
-    /// 去升级页时顺便展开底部哪一项（账户页“重新认证”→ "edu"），升级页打开时取走
+    /// Which item at the bottom to expand when going to the upgrade page (Account
+    /// page "Verify Again" → "edu"); taken when the upgrade page opens
     var openDeal: String?
 }
 
-// MARK: - 设置的读写
+// MARK: - Reading and writing settings
 
-/// 设置都存在 UserDefaults 里（各模块自己的静态属性）。主窗口通过这里读写：
-/// 写完通知 AppDelegate 刷新；UserDefaults 有变化（比如在右键菜单里改了）时让主窗口重画
+/// Settings all live in UserDefaults (static properties in each module). The main window reads and writes them through here:
+/// after a write, AppDelegate is notified to refresh; when UserDefaults changes
+/// (e.g. changed in the right-click menu), the main window redraws
 @MainActor
 final class Prefs: ObservableObject {
     static let shared = Prefs()
@@ -242,15 +252,16 @@ final class Prefs: ObservableObject {
         observer = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { Prefs.shared.refreshSoon() }
         }
-        // 词表不在 UserDefaults 里了（加密存放，见 VocabularyStore）：它自己发通知，比如自动学到一个词时词表页跟着变
+        // The dictionary isn't in UserDefaults anymore (stored encrypted, see VocabularyStore): it posts its own
+        // notifications, e.g. so the dictionary page updates when a word is learned automatically
         vocabObserver = NotificationCenter.default.addObserver(forName: Vocabulary.changed, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { Prefs.shared.objectWillChange.send() }
         }
-        Vocabulary.preload()   // 在后台先读一次（钥匙串、解密），之后主线程上读都是内存里的
+        Vocabulary.preload()   // Read once in the background first (keychain, decryption); after that, reads on the main thread all come from memory
     }
 
-    /// UserDefaults 任何一项变了都会发通知（包括拖动、缩放窗口时系统记窗口位置）：
-    /// 只有我们自己的设置真的变了才让主窗口重画，否则拖窗口时会一直重画
+    /// UserDefaults posts a notification when anything changes (including the system saving the window position while it's dragged or resized):
+    /// only redraw the main window when one of our own settings really changed, otherwise it would keep redrawing while the window is dragged
     private func refreshSoon() {
         guard !pending else { return }
         pending = true
@@ -265,7 +276,7 @@ final class Prefs: ObservableObject {
 
     private lazy var last: NSArray = Self.snapshot()
 
-    /// 主窗口里显示的、右键菜单也可能改的设置
+    /// Settings shown in the main window that the right-click menu may also change
     private static let keys = [
         "uiLanguage", "spokenLanguages", "fnHotkey", "talkShortcut", "toggleShortcut", "pasteLastShortcut",
         "transcriptionMode", "polishTranscript", "dropFinalPeriod", "vocabularyAutoLearn", "pointerSensitivity2", "pointerEffect",
@@ -278,7 +289,7 @@ final class Prefs: ObservableObject {
         return keys.map { d.object(forKey: $0) ?? NSNull() } as NSArray
     }
 
-    /// 生成一个读写某项设置的 Binding；写完通知顶栏图标等刷新
+    /// Make a Binding that reads and writes a setting; after a write, notify the menu bar icon etc. to refresh
     func binding<T>(_ get: @escaping () -> T, _ set: @escaping (T) -> Void) -> Binding<T> {
         Binding(get: get, set: { v in
             set(v)
@@ -292,17 +303,19 @@ final class Prefs: ObservableObject {
         NotificationCenter.default.post(name: MainWindow.settingsChanged, object: nil)
     }
 
-    // MARK: 其他设置
+    // MARK: Other settings
 
-    /// 录完时的提示音（默认开）
+    /// The sound when a recording finishes (on by default)
     static var finishSound: Bool {
         get { UserDefaults.standard.object(forKey: "finishSound") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "finishSound") }
     }
 
-    /// 开机自动启动（系统“登录项”；App 要在 /Applications 里才稳定）。
-    /// 读状态要跨进程问系统（SMAppService.status，每次约 26ms）：以前写成每次都问，设置 → 通用 每重画一次就卡一下。
-    /// 现在记在内存里：第一次用到时问一次，改开关时问一次，主窗口出现时在后台再问一次（用户可能在系统设置里改过）
+    /// Launch at login (the system's "Login Items"; only reliable when the app is in /Applications).
+    /// Reading the status means asking the system across processes (SMAppService.status, about 26ms each
+    /// time): it used to ask every time, and Settings → General stuttered on every redraw.
+    /// Now it's kept in memory: asked once on first use, once when the switch changes, and once more in the
+    /// background when the main window appears (the user may have changed it in System Settings)
     static var launchAtLogin: Bool {
         get {
             if let v = launchAtLoginCache { return v }
@@ -321,7 +334,7 @@ final class Prefs: ObservableObject {
     }
     private static var launchAtLoginCache: Bool?
 
-    /// 在后台重新问一次登录项的状态，变了就让主窗口重画
+    /// Ask for the login item status again in the background, and redraw the main window if it changed
     static func refreshLaunchAtLogin() {
         DispatchQueue.global(qos: .utility).async {
             let v = SMAppService.mainApp.status == .enabled
@@ -337,7 +350,7 @@ final class Prefs: ObservableObject {
 }
 
 extension NSScreen {
-    /// 光标所在的屏幕（多块屏幕时，人在看的多半是这一块）
+    /// The screen the cursor is on (with several screens, most likely the one being looked at)
     static var underMouse: NSScreen? {
         let m = NSEvent.mouseLocation
         return screens.first { NSMouseInRect(m, $0.frame, false) } ?? main
@@ -345,12 +358,14 @@ extension NSScreen {
 }
 
 extension NSWindow {
-    /// 放在光标所在屏幕的中间。`center()` 放在新窗口所在的屏幕上，新窗口从 (0,0) 起算，总是落在主显示器，
-    /// 接了两块屏幕时，人可能正看着另一块，第一时间看不到（测试用户反馈过设置向导和随后的系统授权框）
+    /// Put it in the middle of the screen the cursor is on. `center()` uses the screen the new window
+    /// is on; a new window starts at (0,0), so it always lands on the main display,
+    /// and with two screens connected the user may be looking at the other one and not see it at first (test
+    /// users reported this for the setup guide and the system permission prompts after it)
     func centerOnScreenUnderMouse() {
         guard let vf = NSScreen.underMouse?.visibleFrame else { center(); return }
         let s = frame.size
-        // 和 center() 一样略偏上：上下的空白按 4:6 分；放不下时贴着顶边
+        // Slightly above center, like center(): the space above and below is split 4:6; if it doesn't fit, align with the top edge
         let y = s.height <= vf.height ? vf.minY + (vf.height - s.height) * 0.6 : vf.maxY - s.height
         setFrameOrigin(NSPoint(x: (vf.midX - s.width / 2).rounded(), y: y.rounded()))
     }

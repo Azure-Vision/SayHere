@@ -1,17 +1,20 @@
 import AppKit
 import SwiftUI
 
-/// 一句话里的按键名（fn、⌥⌘R……）画成小键帽，和文字排在一起、一起换行。
-/// - 认的是用户现在设的几个快捷键（按住说话、开始 / 结束、粘贴上一次）的写法；前后挨着英文字母或数字的不算（免得把单词里的 fn 也框起来）
-/// - 键帽是一张小图（Text 里只能嵌图片，嵌了才能跟着文字换行），浅色 / 深色各一套颜色，跟着所在视图的配色走
-///   （小胶囊强制深色，键帽也是深色的）；accent：信号红的实心键帽（大标题里用，和首页标题一样）
-/// - 字号要传进来（键帽按字号定大小），字体、颜色、行距照常在外面加
-/// - 读屏读的是原文
+/// Draws key names in a sentence (fn, ⌥⌘R…) as small keycaps, inline with the text and wrapping with it.
+/// - Recognizes how the user's current shortcuts (hold to talk, start / stop, paste last) are written;
+///   not when directly next to English letters or digits (so an fn inside a word isn't boxed)
+/// - The keycap is a small image (Text can only embed images, and only embedded ones wrap with the
+///   text), with one color set for light and one for dark, following the enclosing view's scheme
+///   (the small pill is forced dark, so its keycaps are dark too); accent: a solid
+///   signal-red keycap (used in big headings, matching the Home heading)
+/// - The font size has to be passed in (the keycap is sized from it); font, color and line spacing are applied outside as usual
+/// - Screen readers read the original text
 struct KeyText: View {
     var text: String
     var size: CGFloat
     var accent = false
-    var keys: [String]? = nil   // 默认：现在设的几个快捷键
+    var keys: [String]? = nil   // default: the current shortcuts
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -23,7 +26,7 @@ struct KeyText: View {
         [Shortcuts.talk.display, Shortcuts.toggle.display, Shortcuts.pasteLast.display].filter { !$0.isEmpty }
     }
 
-    /// 把 text 里的按键名换成键帽图，拼成一段 Text
+    /// Replaces the key names in text with keycap images and joins everything into one Text
     @MainActor static func text(_ text: String, size: CGFloat, keys: [String], dark: Bool, accent: Bool) -> Text {
         let parts = split(text, keys: keys)
         guard parts.contains(where: \.isKey) else { return Text(verbatim: text) }
@@ -31,8 +34,10 @@ struct KeyText: View {
         for p in parts {
             if p.isKey {
                 let img = KeyCapImage.make(p.text, size: size, dark: dark, accent: accent)
-                // 图片底边落在基线上。键帽不比字的上沿高、几乎不往下挪：往下挪多少、比上沿高多少，这一行就被撑高多少
-                // （以前按“中线对齐”往下挪了三分之一个字高，有键帽的行比别的行高出一截，勾选完任务那一行会跳）
+                // The image's bottom edge sits on the baseline. The keycap is no taller than the top of the text and barely
+                // shifts down: however far it shifts down or rises above the top of the text, the line grows by that much
+                // (it used to shift down by a third of the text height for "center alignment", so lines with keycaps
+                // were noticeably taller than others, and the line jumped when a task was checked off)
                 out = out + Text(Image(nsImage: img)).baselineOffset(KeyCapImage.baselineOffset(size))
             } else {
                 out = out + Text(verbatim: p.text)
@@ -43,7 +48,7 @@ struct KeyText: View {
 
     struct Part: Equatable { var text: String; var isKey: Bool }
 
-    /// 按按键名切开（最长的先认，⌥⌘R 不会被拆成 ⌥⌘ 和 R）
+    /// Splits by key name (longest first, so ⌥⌘R isn't split into ⌥⌘ and R)
     nonisolated static func split(_ text: String, keys: [String]) -> [Part] {
         let keys = Array(Set(keys.filter { !$0.isEmpty })).sorted { $0.count > $1.count }
         var out: [Part] = [], plain = "", i = text.startIndex
@@ -53,7 +58,7 @@ struct KeyText: View {
             if !wordChar(before), let k = keys.first(where: { k in
                 guard text[i...].hasPrefix(k) else { return false }
                 let end = text.index(i, offsetBy: k.count)
-                return !wordChar(end < text.endIndex ? text[end] : nil)   // 最长的不合适就试短一点的
+                return !wordChar(end < text.endIndex ? text[end] : nil)   // if the longest doesn't fit, try a shorter one
             }) {
                 if !plain.isEmpty { out.append(Part(text: plain, isKey: false)); plain = "" }
                 out.append(Part(text: k, isKey: true))
@@ -67,25 +72,27 @@ struct KeyText: View {
         return out
     }
 
-    /// 键帽比同样的字宽多少（小胶囊按文字量宽度定大小时要加上）
+    /// How much wider the keycaps are than the same text (the small pill adds this when sizing itself to the amount of text)
     nonisolated static func extraWidth(_ text: String, size: CGFloat, keys: [String]) -> CGFloat {
         CGFloat(split(text, keys: keys).filter(\.isKey).count) * (KeyCapImage.padding(size) * 2 + 2)
     }
 }
 
-/// 键帽图：圆角、细边，底下一道“厚度”；按字号定大小，不比字的上沿高（嵌在一行字里不把行撑高）。
-/// 画好的按（键名、字号、深浅、实心）存起来；画图本身不绑主线程（系统可能在别的线程上画）
+/// Keycap image: rounded corners, thin border, a strip of "depth" underneath; sized from the font size
+/// and no taller than the top of the text (so it doesn't make the line taller when inline).
+/// Drawn images are cached by (key name, font size, light / dark, solid); drawing
+/// itself isn't tied to the main thread (the system may draw on another thread)
 enum KeyCapImage {
     @MainActor private static var cache: [String: NSImage] = [:]
 
     nonisolated static func padding(_ size: CGFloat) -> CGFloat { max(3, (size * 0.3).rounded()) }
-    /// 整张图的高（含底下的厚度）：和字的上沿差不多
+    /// Height of the whole image (depth included): about the top of the text
     nonisolated static func height(_ size: CGFloat) -> CGFloat { (size * 0.98).rounded() }
-    /// 往下挪一点点（每挪 1pt 行高多 1pt）：大标题挪 2，正文挪 1
+    /// Shift down a little (each 1pt shifted adds 1pt to the line height): 2 for big headings, 1 for body text
     nonisolated static func baselineOffset(_ size: CGFloat) -> CGFloat { size >= 20 ? -2 : size >= 12 ? -1 : 0 }
 
     @MainActor static func make(_ key: String, size: CGFloat, dark: Bool, accent: Bool) -> NSImage {
-        let id = "\(key)|\(size)|\(accent ? "accent" : dark ? "dark" : "light")"   // 实心红的深浅一样
+        let id = "\(key)|\(size)|\(accent ? "accent" : dark ? "dark" : "light")"   // solid red looks the same in light and dark
         if let img = cache[id] { return img }
         let img = draw(key, size: size, dark: dark, accent: accent)
         cache[id] = img
@@ -107,7 +114,7 @@ enum KeyCapImage {
         let depth = max(1, (size * 0.07).rounded())
         let total = height(size), h = total - depth, w = ceil(ts.width) + padding(size) * 2
         let r = (size * 0.24).rounded()
-        let labelY = depth + (h - ts.height) / 2   // 字在键面上居中
+        let labelY = depth + (h - ts.height) / 2   // the label is centered on the key face
         return NSImage(size: NSSize(width: w, height: total), flipped: false) { _ in
             let keyRect = NSRect(x: 0, y: depth, width: w, height: h)
             depthColor.setFill()

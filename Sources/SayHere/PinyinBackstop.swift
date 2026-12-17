@@ -1,21 +1,21 @@
 import Foundation
 
-/// 停止后、整理之前的本机拼音兜底：转写里的一个词（1–3 个相邻的词拼起来 2–4 个汉字）和屏幕上某个词的无声调拼音完全一样、
-/// 字不一样，**而且识别器自己对这几个字没把握**（Soniox 给的置信度低于 0.8），就换成屏幕上的写法（迷药 → 密钥）。
-/// 屏幕上的词 = 按下快捷键时读到的（ScreenContext.backstopWords）+ 录制中截图识别出的文字。
-/// 评测：47 条带屏幕文字的录音、213 句，0 处换错（那时还没有置信度这一条）；5 个真实错例里改对 1 个（迷药，置信度约 0.5）。
-/// 不换：
-/// - 识别器有把握的（同音的常用词、多音字的组合太多，词表挡不完：涉及 / 设计、实践 / 事件、重要 / 中药，只信低置信度的地方）；
-/// - 任一边是常用词、带多音字（重新 / 中心 的拼音按单字默认读音算出来一样）、全是虚字；
-/// - 转写里的这个词屏幕上也有；屏幕上同一个读音有两种写法；
-/// - 繁体、日文：屏幕词先折成简体（資料 和 资料 是同一个词），带假名的屏幕行不要；转写里有繁体字或假名的句子整句不做。
+/// On-device pinyin backstop after stop, before cleanup: when a transcript word (1–3 adjacent words joined into 2–4 Han characters) has exactly the same toneless pinyin as an on-screen word
+/// but different characters, **and the recognizer itself is unsure of those characters** (Soniox confidence below 0.8), replace it with the on-screen spelling (迷药 → 密钥).
+/// On-screen words = those read at the shortcut press (ScreenContext.backstopWords) + the text OCR'd from screenshots during recording.
+/// Eval: 47 recordings with screen text, 213 sentences, 0 wrong replacements (before the confidence condition existed); of 5 real misrecognitions, 1 was fixed (迷药, confidence ~0.5).
+/// Not replaced:
+/// - where the recognizer is confident (there are too many homophone common words and polyphonic combinations for a word list to block: 涉及 / 设计, 实践 / 事件, 重要 / 中药; only low-confidence spots are trusted);
+/// - when either side is a common word, contains a polyphonic character (重新 / 中心 come out the same using each character's default reading), or is all function characters;
+/// - when the transcript word is also on screen, or the screen has two spellings for the same reading;
+/// - traditional, Japanese: screen words are folded to simplified first (資料 and 资料 are the same word), screen lines with kana are dropped; transcript sentences with traditional characters or kana are skipped entirely.
 enum PinyinBackstop {
     struct Swap: Codable, Equatable { var from: String; var to: String }
 
-    /// 识别器给的置信度低于这个的字才可能被换
+    /// Only characters with a recognizer confidence below this can be replaced
     static let unsureBelow = 0.8
 
-    /// 常用词：两边有一个是就不换（到处都有，同音的常用词也多）
+    /// Common words: no replacement if either side is one (they're everywhere, and have many homophones)
     static let common: Set<String> = Set("""
         这个 那个 哪个 一个 我们 你们 他们 她们 就是 然后 可以 没有 什么 怎么 因为 所以 但是 如果 还是 已经 现在 时候 这样 那样 不是 知道 觉得
         应该 需要 一下 这里 那里 哪里 自己 进行 使用 我的 你的 他的 她的 的话 还有 也是 都是 时间 这些 那些 里面 上面 下面 出来 起来 一些 有点
@@ -27,27 +27,27 @@ enum PinyinBackstop {
         涉及 设计 实践 事件 其中 期中 制定 指定 重要 中药 主要 公式 公司 工事 攻势 实施 时事 实事 世事
         """.split(whereSeparator: \.isWhitespace).map(String.init))
 
-    /// 常见多音字：词里有它们就不按拼音比（Foundation 的拼音按单字默认读音，重新会算成 zhong xin、银行算成 yin xing）
+    /// Common polyphonic characters: words containing them aren't compared by pinyin (Foundation's pinyin uses each character's default reading: 重新 comes out as zhong xin, 银行 as yin xing)
     static let polyphones = Set("重行长便乐还都得地着了好差发和为种只少数调背处传当倒分干更间将角结解空量难切参藏曾查称冲从答大担弹度朝奇模石识似宿提通相应于载扎占正中转作给乘假省盛的率")
 
-    /// 繁体折成简体（資料 → 资料）
-    /// 和转写用同一套繁转简（Transcriber.simplified：显著、著名 不会被折成 显着、着名，不然简体句子会被当成繁体）
+    /// Fold traditional to simplified (資料 → 资料)
+    /// Uses the same traditional → simplified conversion as transcription (Transcriber.simplified: 显著, 著名 aren't folded into 显着, 着名; otherwise simplified sentences would be taken for traditional)
     static func fold(_ w: String) -> String { Transcriber.simplified(w) }
 
-    /// 屏幕词换进转写时的写法：整个词都是繁体写法（转成繁体不变、折成简体会变：資料）才用折过的；
-    /// 本来就是简体的照原样（显著 折一下会变成 显着：著 两边都有）
+    /// The spelling used when a screen word goes into the transcript: the folded one only when the whole word is in traditional form (unchanged by converting to traditional, changed by folding to simplified: 資料);
+    /// words that are already simplified stay as is (显著 folded would become 显着: 著 exists on both sides)
     static func spelling(_ w: String) -> String {
         let f = fold(w)
         guard f != w else { return w }
         return (w.applyingTransform(StringTransform("Hans-Hant"), reverse: false) ?? w) == w ? f : w
     }
 
-    /// 能不能当兜底的词（屏幕上的，或者转写里要被换掉的）：不是常用词、不带多音字、不全是虚字
+    /// Whether a word can be used by the backstop (on screen, or the transcript word to be replaced): not a common word, no polyphonic characters, not all function characters
     static func eligible(_ w: String) -> Bool {
         !common.contains(w) && !w.contains(where: polyphones.contains) && !w.allSatisfy(ScreenContext.functionChars.contains)
     }
 
-    /// 屏幕上的词（见 ScreenContext.backstopWords）按无声调拼音索引；同一个读音有两种写法的去掉
+    /// Index the screen words (see ScreenContext.backstopWords) by toneless pinyin; readings with two spellings are dropped
     static func index(_ words: [String]) -> (byKey: [String: String], words: Set<String>) {
         var byKey: [String: String] = [:]
         var ambiguous = Set<String>()
@@ -65,10 +65,10 @@ enum PinyinBackstop {
         return (byKey, all)
     }
 
-    /// 一句转写按屏幕上的词改；unsure = 这句里识别器没把握的字的位置（第几个字，见 SpeechSegment.unsure），要换的那几个字里得有一个，没有就不改
+    /// Fix one transcript sentence using the screen words; unsure = positions of the characters in this sentence the recognizer is unsure of (character index, see SpeechSegment.unsure): one of the characters to be replaced must be among them, otherwise no change
     static func fix(_ text: String, unsure: [Int]?, index: (byKey: [String: String], words: Set<String>)) -> (String, [Swap]) {
         guard let unsure, !unsure.isEmpty, !index.byKey.isEmpty, text.unicodeScalars.contains(where: { $0.value >= 0x3400 }),
-              // 日文（有假名）、繁体的句子不做：普通话拼音对日文汉字没意义；换进去的简体会和繁体混在一起
+              // Skip Japanese (with kana) and traditional sentences: Mandarin pinyin means nothing for Japanese kanji, and swapped-in simplified would mix with traditional
               !text.unicodeScalars.contains(where: { (0x3040...0x30FF).contains($0.value) }), fold(text) == text else { return (text, []) }
         let unsureAt = Set(unsure)
         let toks = ScreenContext.tokens(text)
@@ -79,10 +79,10 @@ enum PinyinBackstop {
             var matched = false
             for n in stride(from: 3, through: 1, by: -1) where i + n <= toks.count {
                 let part = toks[i..<(i + n)]
-                // 连着的（中间没有空格、标点）、都是汉字
+                // Contiguous (no spaces or punctuation in between), all Han
                 guard part.allSatisfy({ ScreenContext.allHan($0.word) }),
                       zip(part.dropLast(), part.dropFirst()).allSatisfy({ $0.range.upperBound == $1.range.lowerBound }) else { continue }
-                // 几个词拼起来时，单字的虚字不拼（这|是 → 这时、说|是 → 硕士 这种跨词的两个字到处都是），和 ScreenContext.words 一样
+                // When joining several words, single function characters aren't joined (cross-word pairs like 这|是 → 这时, 说|是 → 硕士 are everywhere), as in ScreenContext.words
                 if n > 1, part.contains(where: { $0.word.count == 1 && ScreenContext.functionChars.contains($0.word.first!) }) { continue }
                 let chunk = part.map(\.word).joined()
                 let range = part.first!.range.lowerBound..<part.last!.range.upperBound
@@ -103,7 +103,7 @@ enum PinyinBackstop {
         return (out, swaps.map(\.2))
     }
 
-    /// 整段转写：每句的 text 按屏幕上的词改；换过字的句子把识别原文记进 raw（整理时不再覆盖它）
+    /// The whole transcript: each sentence's text is fixed using the screen words; sentences with replaced characters store the recognized original in raw (cleanup won't overwrite it)
     static func apply(_ transcript: TranscriptOutput, screenWords: [String]) -> (TranscriptOutput, [Swap]) {
         let idx = index(screenWords)
         guard !idx.byKey.isEmpty else { return (transcript, []) }
@@ -112,14 +112,14 @@ enum PinyinBackstop {
         for i in out.segments.indices {
             let (t, s) = fix(out.segments[i].text, unsure: out.segments[i].unsure, index: idx)
             guard !s.isEmpty else { continue }
-            out.segments[i].raw = out.segments[i].raw ?? out.segments[i].text   // 识别原文留着（记录详情的“原文”、学词）
+            out.segments[i].raw = out.segments[i].raw ?? out.segments[i].text   // keep the recognized original (the record details' "Original", learning words)
             out.segments[i].text = t
             all += s
         }
         return (out, all)
     }
 
-    /// 每个字不带声调的拼音（算过的记下来）
+    /// Each character's toneless pinyin (cached once computed)
     struct Pinyin {
         private var cache: [Character: String] = [:]
         mutating func key(_ w: String) -> String {

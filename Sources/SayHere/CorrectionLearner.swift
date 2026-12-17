@@ -2,47 +2,69 @@ import AppKit
 import ApplicationServices
 import NaturalLanguage
 
-/// 从用户的修改里学词：语音认错了一个专有名词（JRM），用户在输入框里改对（GLM），
-/// 就把改对的词加进词表（Vocabulary），胶囊上显示“已加入词表：GLM”和一个“撤销”，下次转写时往这个写法上靠。
-/// 点了撤销：原样拿掉（词表满时为它挤掉的旧词放回去），并记成“撤销过的”。撤销过、或者从词表里删掉过的词，再改对时不自动加，
-/// 改成在胶囊上问“把 GLM 加入词表？”，点了“加入”才加。全部在本机判断，不调模型、不上传。
-/// （0.6.0、0.6.1 是每个词都先问、点了才加；后来改成先加、给撤销。）
+/// Learns words from the user's corrections: dictation misheard a proper noun (JRM) and the user fixed it
+/// in the text field (GLM), so the fixed word goes into the dictionary (Vocabulary). The pill shows "Added to dictionary: GLM" with an
+/// "Undo", and later transcriptions lean toward this spelling.
+/// Undo removes it exactly as added (putting back the old word it pushed out if the dictionary was full) and marks it as "undone".
+/// A word that was undone, or deleted from the dictionary, isn't added automatically when fixed again: the pill asks instead,
+/// "Add GLM to your dictionary?", and adds it only on "Add". All decided on this Mac: no model calls, no uploads.
+/// (0.6.0 and 0.6.1 asked about every word first and added it only on a click;
+/// this later changed to add-first with undo.)
 ///
-/// 词表只是给识别的提示：加错一个词，读音相近的常用词就会被带偏。现在不问就加，所以规则宁可漏学，不要错学。
+/// The dictionary is only a hint for recognition: one wrong word drags similar-sounding common words toward it. Words are now added
+/// without asking, so the rules would rather miss a word than learn a wrong one.
 ///
-/// 规则（CorrectionRules，纯函数，`SayHere --learn-check` 可以直接试）：
-/// - 只看贴进去的那几句话里的改动；整段改了一半以上算重写，不学。
-/// - 只认“一小处换成另一小处”，而且换上去的词得像专有名词：
-///   · 拉丁字母的词：全大写缩写（GLM）、中间有大写（GitHub）、字母带数字（k8s）、拼写检查不认识的首字母大写的词（Wispr），
-///     或者中文句子里首字母大写的词（Claude）。常用的小写词（model → modal）、只改了数字的（Q3 → Q4）不学。
-///   · 中文：读音一样的替换，而且是人名（章伟），或者一次换了两个字以上、换上去的不是普通的词（质朴 → 智谱）。
-///     只换一个字的（在 → 再）、换成普通同音词的（涉及 → 设计）不学。
-///     读音相近、不完全一样的（这目前 → 铮沐剑一：声母、韵母差一点，还多了一个音节，见 nearSound）：从不当场学（人名也一样），
-///     只收像一个新词的那一段（不切开系统分词的词、不全是普通词和虚字、两头不是虚字），拿不准、问模型，
-///     问不了就同一对（原来的, 改成的）第二次出现才学。只加进词表，不记“原来的 → 改成的”的替换。
-///   · 英文的词形变化（ran → run、stopped → stop、children → child）和口语缩读（wanna、gonna、lemme）不是新词，不学；
-///     改成的写成了专有名词样子的（LED、句子中间的 Fed）照以前的办法判断。词尾的所有格 's 不算词的一部分（GLM's 学 GLM）。
-///     英文普通词改成别的字母拼的常见缩写（lead → LED、leads → LEDs）不学也不问（只改大小写的 ceo → CEO 照旧学）；
-///     英文名字换成另一种常见拼法（Steven → Stephen，nameKey 一样、两种都是英文词典里的人名）：不当场学、不问模型，
-///     同一对第二次出现才学，在句子哪个位置都一样。
-/// - 换上去的词和原来的念起来 / 拼起来不像（Claude → Codex、PDF → PNG，多半是改主意），或者只是个拼写检查不认识的小写词
-///   （可能是打错了，ServerBrush → cerebras）：先记着，同一个词被改成第二次才学，学的是第二次时用户打的写法（小写的照样是小写）。
-/// - 已经在词表里的词不学。
+/// Rules (CorrectionRules, pure functions; try them directly with `SayHere --learn-check`):
+/// - Only changes inside the pasted sentences count; if more than half the text changed, it's a rewrite and nothing is learned.
+/// - Only "one small piece replaced by another" counts, and the new word must look like a proper noun:
+///   · Latin-script words: all-caps acronyms (GLM), inner capitals (GitHub), letters with digits (k8s), capitalized words the spell
+///     checker doesn't know (Wispr), or capitalized words in a Chinese sentence (Claude). Common lowercase words (model → modal) and
+///     digit-only changes (Q3 → Q4) aren't learned.
+///   · Chinese: same-pronunciation replacements that are a person's name (章伟), or that replace two or more characters at once with
+///     something that isn't an ordinary word (质朴 → 智谱).
+///     Single-character swaps (在 → 再) and swaps to an ordinary homophone (涉及 → 设计) aren't learned.
+///     Similar but not identical pronunciation (这目前 → 铮沐剑一: initials and finals a bit off, plus an extra syllable; see nearSound):
+///     never learned on the spot (names included); only the stretch that looks like one new word is taken (doesn't split a system
+///     segmenter word, isn't all ordinary words and function characters, no function character at either end); being unsure, it asks the
+///     model, and if it can't, it's learned only when the same pair (original, fixed) shows up a second time. It only goes into the
+///     dictionary; no "original → fixed" replacement is recorded.
+///   · English inflections (ran → run, stopped → stop, children → child) and spoken contractions (wanna, gonna, lemme) aren't new words
+///     and aren't learned; if the fix is written like a proper noun (LED, Fed mid-sentence), it's judged the old way. A trailing
+///     possessive 's isn't part of the word (GLM's learns GLM).
+///     An ordinary English word changed to a common acronym spelled with other letters (lead → LED, leads → LEDs) is neither learned
+///     nor asked about (a case-only change, ceo → CEO, is still learned);
+///     an English name changed to another common spelling (Steven → Stephen: same nameKey, both are names in the English dictionary)
+///     isn't learned on the spot and the model isn't asked; it's learned when the same pair shows up a second time, wherever it is
+///     in the sentence.
+/// - The new word doesn't sound / look like the old one (Claude → Codex, PDF → PNG: most likely a change of mind), or it's just a
+///   lowercase word the spell checker doesn't know (maybe a typo, ServerBrush → cerebras): remembered first, learned the second time
+///   something is changed to the same word, using the spelling the user typed that second time (lowercase stays lowercase).
+/// - Words already in the dictionary aren't learned.
 ///
-/// 跟踪输入框（CorrectionLearner）：自动粘贴后记下输入框的全文，之后每 0.7 秒读一次、留住最后一版。
-/// - 边改边学：改完停手约一秒、连着两次读到的内容一样，就马上加、马上在胶囊上说，不等发出去。
-///   之后又接着改了（当时只打到一半，或者改回去了）：这次跟踪里加的、现在已经不成立的词原样拿掉。提示还在的话就地换成现在的词
-///   （一个不剩就收起）；提示已经收起了就不声不响地拿掉，不再弹一条——同一次跟踪里不会“已加入 / 已移除”来回闪。
-///   为什么不等结算时才加：在文档、笔记这种不会清空的输入框里，结算要等到切走或者下一次录制，
-///   那时再弹“已加入”已经对不上刚才改的是哪个词了。加了的词在结算前还没定下来（Vocabulary.tentative，不交给识别）：
-///   这种输入框里要等下一次录制开始时结算才定下来，而那次录制先连上识别，所以从再下一次录制起才用得上。
-///   半个词（Wisp）停手一秒被加进去，补完（Wispr）就换掉，
-///   只在打到一半就切走、而且切走前那一版没法确认时才会多留在词表里一会儿——结算时还会再核对一遍。
-///   这一步只学规则里确定的词；“再见到一次才学”的那些等结算时才记（免得输入法打到一半的拼音被记下来）。
-/// - 结算：输入框被清空（发出去了）、焦点离开、开始下一次录制或 3 分钟到了。按回车的那一下（FnKey 的按键拦截里）马上派一次读取，
-///   和回车几乎同时到对方 App，多数时候读到的是发送前的最后一版，所以“改完马上回车”也读得到。只有确定是改完了的内容才拿来学（见 settle）。
-/// - 读输入框全在后台队列上：按键拦截、开始录制都在主线程，对方 App 卡住时不能拖住键盘和录制。
-/// 读不到内容的输入框（微信）、密码框、终端（包括编辑器里的集成终端）、太长的内容不跟踪；像密码、密钥、编号的词不学也不记。
+/// Tracking the text field (CorrectionLearner): after an auto-paste, record the field's full text, then read it every 0.7 s and keep
+/// the latest version.
+/// - Learn while editing: once the user pauses about a second after an edit and
+///   two reads in a row match, add right away and say so on the pill, without waiting for the message to be sent.
+///   If the user then keeps editing (it was only half typed, or got changed back): words added during this tracking that no longer
+///   hold are removed exactly as added. If the notice is still showing, it's updated in place to the current words (dismissed if
+///   none are left); if it's already gone, they're removed silently with no new notice, so one tracking never flips back and forth
+///   between "Added" and "Removed".
+///   Why not wait until settling to add: in fields that never get cleared, like documents and notes, settling waits until the user
+///   switches away or records again, and an "Added" shown then no longer lines up with the word just fixed. Added words aren't final
+///   until settled (Vocabulary.tentative, not passed to recognition): in such fields that happens when the next recording starts, and
+///   that recording has already connected to recognition, so the word takes effect from the recording after that.
+///   Half a word (Wisp) added after a one-second pause is replaced once completed (Wispr); it only stays in the dictionary a little
+///   longer if the user switches away mid-word and the last version before that can't be confirmed, and settling checks it again.
+///   This step learns only the words the rules are sure about; the "learn when seen again" ones are recorded only at settling (so
+///   half-typed pinyin from an input method isn't recorded).
+/// - Settling: the field is cleared (sent), focus leaves, the next recording starts, or 3 minutes pass. The Return keypress (in FnKey's
+///   key interception) dispatches a read right away, reaching the other app almost together with Return, so it usually reads the last
+///   version before sending and "edit, then hit Return at once" is caught too. Only content known to be finished is learned from
+///   (see settle).
+/// - All field reads run on a background queue: key interception and starting a recording are on the main thread, and a hung app
+///   must not stall the keyboard or recording.
+/// Fields whose content can't be read (微信, WeChat), password fields, terminals (including terminals built into editors) and very long
+/// content aren't tracked; words that look like passwords, keys or ID numbers are never learned or recorded.
 enum CorrectionRules {
     struct Token {
         enum Kind { case word, han, punct }
@@ -52,55 +74,62 @@ enum CorrectionRules {
     }
 
     struct Outcome {
-        /// 确定是改对了专有名词的：当场加进词表
+        /// Sure fixes of a proper noun: added to the dictionary on the spot
         var learn: [String] = []
-        /// 每个词原来被认成了什么（learn 和 pending 的都有）：改回去了没有、是不是被换成了别的词，要按它看
+        /// What each word was originally recognized as (for both learn and pending): needed to tell whether it was changed back or replaced
+        /// by another word
         var sources: [String: String] = [:]
-        /// 拿不准、本机又没有别的办法的（几个小写词连成一个生词、专名里只换了一个汉字）：只在能问后台模型时才送去，
-        /// 问不了就和以前一样不学（不走“再见到一次才学”：本机记下的只是一个字，学了会带偏）
+        /// Unsure, with nothing else to go on locally (several lowercase words joined into one unknown word, a single Han character swapped in
+        /// a name): sent only when the backend model can be asked; otherwise not learned, as before (no "learn when seen again": locally we'd
+        /// only have one character, and learning it would skew recognition)
         var modelOnly: Set<String> = []
-        /// 像专有名词、但和原来的差得远：同一对（原来的, 改成的）出现第二次才学
+        /// Looks like a proper noun but is far from the original: learned when the same pair (original, fixed) shows up a second time
         var pending: [(from: String, to: String)] = []
-        /// pending 里读音相近的中文（judgeNearHan 给的）：问不了模型时“第二次才学”按（原来的, 改成的）这一对记，
-        /// 不只按改成的词记——同一个识别错误出现第二次才学（和 VoiceInk 按一对计数一样），
-        /// 从不同的地方碰巧改成同一个常用的两个字不算
+        /// Similar-sounding Chinese in pending (from judgeNearHan): when the model can't be asked, "learn the second time" is keyed by the
+        /// pair (original, fixed), not just the fixed word: the same recognition error must happen twice, and
+        /// two different spots that happen to be changed to the same common two characters don't count
         var pairKeyed: Set<String> = []
 
-        /// pending 里不问模型的（英文名字换成另一种常见拼法：模型也说不准这个人用哪种）：只按“同一对第二次才学”
+        /// Pending words not sent to the model (an English name changed to another common spelling: the model can't know which one this
+        /// person uses either): only "learn when the same pair shows up a second time"
         var noModel: Set<String> = []
 
-        /// 问不了模型时，“被改成过一次”记在 Vocabulary.seenOnce 里的那一项
+        /// When the model can't be asked: the key under which "changed to this once" is recorded in Vocabulary.seenOnce
         func seenKey(from: String, to: String) -> String { pairKeyed.contains(to) ? from + "\u{1F}" + to : to }
     }
 
-    static let maxLearnedPerEdit = 3   // 以前 2：第 3 个连“拿不准”都进不去
+    static let maxLearnedPerEdit = 3   // was 2: a third word couldn't even get in as "unsure"
 
-    /// baseline：粘贴后的输入框全文（或结果卡片里原来的那段话）；final：改完后的全文；speech：贴进去的每句话。
-    /// 只在主线程调用（用到系统的拼写检查）
+    /// baseline: the field's full text after pasting (or the original text in the result card); final: the full text after editing;
+    /// speech: each pasted sentence.
+    /// Main thread only (uses the system spell checker)
     static func corrections(baseline: String, final: String, speech: [String]) -> Outcome {
         var out = Outcome()
         guard baseline != final else { return out }
         let a = tokens(baseline), b = tokens(final)
         guard !a.isEmpty, !b.isEmpty else { return out }
 
-        // 哪些词属于贴进去的那几句话（别处的改动是用户自己在输入框里打的字，不看），所在的那句是不是日语
+        // Which words belong to the pasted sentences (changes elsewhere are text the user typed into the field, ignored), and whether
+        // their sentence is Japanese
         let marks = speechMarks(a, baseline: baseline, speech: speech)
         let inSpeech = marks.inSpeech
         let speechCount = inSpeech.filter { $0 }.count
         guard speechCount > 0, let rawHunks = hunks(a.map(\.text), b.map(\.text)) else { return out }
         let hunks = splitFunctionSwaps(rawHunks, a, b, japanese: marks.japanese)
 
-        // 日语、韩语的那几处（kanaGroups）：本机判断不了读音，只交给模型；它们用到的改动不再按中文、英文判断。
-        // 没有假名、韩文的（中文句子里改汉字、改英文）照旧，和以前一模一样
+        // Japanese and Korean changes (kanaGroups): pronunciation can't be judged locally, so they go only to the model; the hunks they use
+        // aren't judged as Chinese or English any more.
+        // Changes without kana or Hangul (Han characters or English changed in a Chinese sentence) work exactly as before
         let kana = kanaGroups(a, b, hunks, baseline: baseline, final: final, inSpeech: inSpeech, japanese: marks.japanese, clause: marks.clause)
-        var changed = kana.joins   // 去掉的空格也算改动（改了一半以上是重写）
-        var changedOther = 0       // 其中不归日语小句、韩文的那一份（中文、英文的改动）
+        var changed = kana.joins   // removed spaces count as changes too (more than half changed means a rewrite)
+        var changedOther = 0       // the part of it outside Japanese clauses and Korean (Chinese and English changes)
         var candidates: [(n: Int, ra: Range<Int>, rb: Range<Int>)] = []
         for (n, (ra, rb)) in hunks.enumerated() {
             let touched = ra.filter { inSpeech[$0] }.count
-            // 一个假名、韩文写的词换成了一个英文词（ちゃっとじーぴーてぃー → ChatGPT）：算一个词。
-            // 整句换成英文（오늘 회의 취소 → Cancel）照旧按原来的字数算：是重写，什么都不发
-            // （这个词就是整个小句的——ありがとうございます → Thanks、알겠습니다 → OK——是整句换掉了，照旧按字数算）
+            // A word written in kana or Hangul replaced by one English word (ちゃっとじーぴーてぃー → ChatGPT): counts as one word.
+            // A whole sentence replaced by English (오늘 회의 취소 → Cancel) still counts by the original length: a rewrite, nothing is sent
+            // (if that word is the whole clause, e.g. ありがとうございます → Thanks, 알겠습니다 → OK, the whole sentence was replaced: counted by
+            // length as before)
             let kanaToLatin = kana.claimed.contains(n) && rb.count == 1 && b[rb.lowerBound].kind == .word && isOneKanaWord(a, ra)
                 && !wholeClause(a, ra, clause: marks.clause)
             let count = kanaToLatin ? 1 : touched
@@ -110,25 +139,27 @@ enum CorrectionRules {
             if !(kana.claimed.contains(n) && (hangul || japaneseClause)) { changedOther += count }
             if !kana.claimed.contains(n), !ra.isEmpty, !rb.isEmpty, touched == ra.count { candidates.append((n, ra, rb)) }
         }
-        // 中文、英文的改了一半以上：是重写，不是纠正（和以前一样，什么都不学）
+        // More than half of the Chinese / English changed: a rewrite, not a correction (nothing is learned, as before)
         guard changedOther <= max(3, speechCount / 2), candidates.count <= 6 else { return out }
-        // 加上日语、韩语的改了一半以上、或者处数太多：日语、韩语的不问，中文、英文的照样判断
-        // （githubのれぽじとり → GitHubのリポジトリ：整句都改了，GitHub 照样当场学）
+        // Counting Japanese / Korean, more than half changed or too many changes: don't ask about the Japanese / Korean ones, still judge
+        // Chinese and English (githubのれぽじとり → GitHubのリポジトリ: the whole sentence changed, GitHub is still learned on the spot)
         let kanaAsked = changed <= max(3, speechCount / 2) && candidates.count + kana.groups.count <= 6 ? kana.groups : []
 
         var seen = Set<String>()
-        // 按出现的先后：中文、英文的照旧判断；日语、韩语的只认模型
+        // In order of appearance: Chinese and English judged as before; Japanese and Korean only through the model
         var verdicts: [(at: Int, n: Int, verdict: Verdict)] = []
         var judged: [(hunk: Int, ra: Range<Int>, rb: Range<Int>, verdict: Verdict)] = []
         let lines = LineCache()
         for c in candidates {
             if let v = judge(a, c.ra, b, c.rb, in: final, baseline: baseline, lines: lines) { judged.append((c.n, c.ra, c.rb, v)) }
         }
-        // 本机认出的中文名字紧挨着同一串汉字里的另一处改动（见 changeNextTo）：多半是半个名字（同艺千闻和闻新一颜 里的“文心”，
-        // 后面隔着“一”就是要问的“言”），不当场学，交给模型
+        // A Chinese name recognized locally right next to another change in the same run of Han characters (see changeNextTo): most likely
+        // half a name ("文心" in 同艺千闻和闻新一颜, followed after "一" by the "言" being asked about), so not learned on the spot; handed
+        // to the model
         let changedAt = changedIndex(b.count, hunks)
         let worth = Set(judged.map(\.hunk)).union(kana.groups.flatMap { g in hunks.indices.filter { hunks[$0].1.overlaps(g.rb) } })
-        // （名字里只改了一部分的——章伟 → 张伟 只改了“张”——不降：交给模型也发不出去，降了就学不到了）
+        // (Names only partly changed, e.g. 章伟 → 张伟 changed only "张", aren't downgraded: they couldn't be sent to the model either, so
+        // downgrading would lose them)
         for k in judged.indices where judged[k].verdict.sure && isHan(judged[k].verdict.term) {
             let v = judged[k].verdict
             if let r = tokenRange(of: v.term, in: b, overlapping: judged[k].rb), judged[k].rb.count >= r.count,
@@ -136,10 +167,12 @@ enum CorrectionRules {
                 judged[k].verdict = Verdict(term: v.term, from: v.from, sure: false, modelOnly: true)
             }
         }
-        // 本机认出的名字后面那个没改的字，系统分词把它和紧接着的另一处改动切成一个词（小洪书电铺 → 小红书店铺：“小红”后面的“书”
-        // 和改了的“店”是“书店”）：名字到哪儿为止说不准（其实是 小红书），不当场学（以前学成了“小红”），交给模型。
-        // 名字整个都改了的能发出去；只改了一部分的发不出去（小红 只改了“红”），不学。
-        // 以常见的姓开头的不算（章伟今添来 → 张伟今天来：“今”和改了的“天”是“今天”，但 张伟 是人名，照旧当场学）
+        // The unchanged character after a locally recognized name forms one segmenter word with the next change (小洪书电铺 → 小红书店铺:
+        // the "书" after "小红" and the changed "店" make "书店", bookstore): where the name ends is unclear (it's really 小红书), so it isn't
+        // learned on the spot (it used to learn "小红"); handed to the model.
+        // A name changed as a whole can be sent; one only partly changed can't (小红 only changed "红"), so it isn't learned.
+        // Names starting with a common surname are exempt (章伟今添来 → 张伟今天来: "今" and the changed "天" make "今天", but 张伟 is a
+        // person's name, still learned on the spot)
         for k in judged.indices where judged[k].verdict.sure && isHan(judged[k].verdict.term) {
             guard let first = judged[k].verdict.term.first, !commonSurnames.contains(first) else { continue }
             guard let r = tokenRange(of: judged[k].verdict.term, in: b, overlapping: judged[k].rb) else { continue }
@@ -169,10 +202,10 @@ enum CorrectionRules {
         return out
     }
 
-    // MARK: 分词
+    // MARK: Tokenizing
 
-    /// 拉丁字母 / 数字连成一个词（中间的 - _ . ' 和结尾的 + # 算在词里：gpt-5、say.here、C++）；
-    /// 中日韩文字一个字一个；其他符号各算一个标点；空白只用来分隔
+    /// A run of Latin letters / digits is one word (- _ . ' inside and a trailing + # belong to the word: gpt-5, say.here, C++);
+    /// each CJK character is one token; every other symbol is a punctuation token; whitespace only separates
     static func tokens(_ s: String) -> [Token] {
         var out: [Token] = []
         var start: String.Index?
@@ -190,9 +223,9 @@ enum CorrectionRules {
             } else if c.isLetter || c.isNumber {
                 if start == nil { start = i }
             } else if start != nil, "-_.'’".contains(c), next < s.endIndex, isWordChar(s[next]) {
-                // 词中间的连接符
+                // Connector inside a word
             } else if start != nil, c == "+" || c == "#" {
-                // C++、C#
+                // C++, C#
             } else {
                 flush(i)
                 out.append(Token(text: String(c), range: i..<next, kind: .punct))
@@ -205,14 +238,15 @@ enum CorrectionRules {
 
     private static func isWordChar(_ c: Character) -> Bool { (c.isLetter || c.isNumber) && !isCompact(c) }
 
-    /// term 还在不在改过的地方：baseline → final 的改动里，新的那一边有这个词——整词一样，或者是这个词后面接着 ' - . _ 的写法
-    /// （GLM's、GLM-4：分词时这些算在同一个词里）。看的是改动的位置，不是数次数：别处本来就有的同一个词被删了，不影响这里改对的那个。
-    /// 改动太多比不出来时：按次数，比 baseline 里多就算
+    /// Whether term is still where it was changed: the new side of a baseline → final change has this word, either exactly or followed
+    /// by ' - . _ (GLM's, GLM-4: the tokenizer keeps these in one word). It looks at where the change is, not at counts: deleting the same
+    /// word somewhere else it already was doesn't affect the one fixed here.
+    /// When there are too many changes to compare: by count, more than in baseline means yes
     static func stillChanged(_ term: String, baseline: String, final: String) -> Bool {
         changedSpot(term, baseline: baseline, final: final) != nil
     }
 
-    /// 同 stillChanged，返回它在 final 里是第几个词（tokens 的下标）：之后拿它对位置（见 replacement）
+    /// Like stillChanged, but returns which word it is in final (an index into tokens), used later to match positions (see replacement)
     static func changedSpot(_ term: String, baseline: String, final: String) -> Int? {
         let t = tokens(term).map(\.text)
         guard !t.isEmpty else { return nil }
@@ -220,7 +254,7 @@ enum CorrectionRules {
         func matches(at i: Int) -> Bool {
             guard i + t.count <= b.count else { return false }
             for k in 0..<t.count where b[i + k] != t[k] {
-                // 最后一个词可以带着连接符往后接（GLM → GLM's、GLM-4），或者加了词尾（GLM → GLMs：复数、时态）
+                // The last word may continue with a connector (GLM → GLM's, GLM-4) or take an ending (GLM → GLMs: plural, tense)
                 guard k == t.count - 1, b[i + k].hasPrefix(t[k]) else { return false }
                 let rest = b[i + k].dropFirst(t[k].count)
                 guard let next = rest.first, "-_.'’".contains(next) || inflections.contains(String(rest)) else { return false }
@@ -231,7 +265,8 @@ enum CorrectionRules {
             let count = { (s: [String]) in (0..<s.count).filter { i in i + t.count <= s.count && Array(s[i..<(i + t.count)]) == t }.count }
             let found = (0..<b.count).filter(matches)
             if found.count > count(a) { return found.first }
-            // 韩文并起来的词（카카오톡，改前是 카카오 톡）：分词两边一样多，按原文里连着写的次数比
+            // A joined Korean word (카카오톡, was 카카오 톡 before the edit): both sides have the same number of tokens, so compare how often it's
+            // written joined in the text
             if term.unicodeScalars.contains(where: isHangul), !term.contains(where: \.isWhitespace) {
                 let n = { (s: String) in s.components(separatedBy: term).count - 1 }
                 if n(final) > n(baseline), let r = final.range(of: term) {
@@ -243,8 +278,9 @@ enum CorrectionRules {
         for (_, rb) in hs where !rb.isEmpty {
             for i in max(0, rb.lowerBound - t.count + 1)..<rb.upperBound where matches(at: i) { return i }
         }
-        // 韩文去掉了一个空格、并成的词（카카오 톡 → 카카오톡）：分词一样，没有改动的那一段；看并起来的那两个字在不在这个词里
-        // （一个字的词盖不住两个字，不看：以前这里 t.count == 1 时区间是 (bj+1)...bj，会闪退）
+        // A Korean word joined by removing a space (카카오 톡 → 카카오톡): the tokens are the same, so there's no changed stretch; check whether
+        // the two joined characters are in this word (a one-character word can't cover two characters, so skip it: with t.count == 1 the range
+        // here used to be (bj+1)...bj, which crashed)
         guard t.count >= 2 else { return nil }
         let at = tokens(baseline), bt = tokens(final)
         for (_, bj) in spaceJoins(at, bt, hs) {
@@ -253,8 +289,9 @@ enum CorrectionRules {
         return nil
     }
 
-    /// 当时第 spot 个词起的 term（then 里）现在变成了什么：then → now 改动里盖住它的那一处，新的一边的词（删了是空的），
-    /// 和其中对着它原来位置的那一个词（按在这一处里的先后对过去；那一处整个删了是 nil）。那里没动过、或者改动太多比不出来：nil
+    /// What term, starting at word number spot in then, has become now: the new-side words of the then → now change covering it (empty if
+    /// deleted), and the one word among them aligned with its old position (matched by order within that change; nil if the whole change
+    /// was deleted). nil if nothing changed there, or there were too many changes to compare
     static func replacement(at spot: Int, term: String, then: String, now: String) -> (words: [String], aligned: String?)? {
         let n = tokens(term).count
         let a = tokens(then).map(\.text), b = tokens(now).map(\.text)
@@ -265,41 +302,51 @@ enum CorrectionRules {
         return (Array(b[rb]), aligned)
     }
 
-    /// word 是 term 接着打长了的（Wisp → Wispr）。不算的：带连接符往后接的（GLM's、GLM-4）、加了词尾的（GLMs、Wisped）——那算还在
+    /// word is term typed further (Wisp → Wispr). Not counted: continuing with a connector (GLM's, GLM-4) or adding an ending (GLMs,
+    /// Wisped); those mean it's still there
     static func extends(_ word: String, _ term: String) -> Bool {
         guard word.count > term.count, word.hasPrefix(term), let next = word.dropFirst(term.count).first else { return false }
         return !"-_.'’".contains(next) && !inflections.contains(String(word.dropFirst(term.count)))
     }
 
-    /// 词尾（和 judgeLatin 里“只是加减了词尾”那一条一样）
+    /// Word endings (the same as the "only added or removed an ending" rule in judgeLatin)
     static let inflections: Set<String> = ["s", "es", "ed", "ing"]
 
-    // MARK: 拿不准的交给后台模型（/api/learn-words）
+    // MARK: Unsure words go to the backend model (/api/learn-words)
 
-    /// 发给模型判断的“原来的 → 改成的”（评测的做法 C）：
-    /// - 只发拿不准的词（terms：规则拿不准、要问模型的那几个）所在的那几处改动；同一次改的别处（改数字、改别的字）不发；
-    /// - 按词对齐比改前改后，只要“替换”（两边都有字的改动），纯插入、纯删除不要；只要贴进去的那几句话里的改动；
-    /// - 去掉两头的标点；汉字的改动两边各带最多 3 个没改的汉字（同在一串汉字里、也在贴进去的那段话里才带：
-    ///   只换一个字时光发“越 → 月”谁也判断不了；用户自己在前后打的字不带）；
-    /// - 每边最多 4 个英文词、8 个汉字，并且按后台的数法也放得下（fitsServer）；改成的那边全是虚词的不要；重复的合并；按出现的先后最多 4 处；
-    /// - 不发：像密码、密钥、编号的词（looksLikeSecret），一边只有数字和符号、带 @、像网址的（privateLooking），
-    ///   带控制字符、换行 / 分段符、双向文字控制符的（后台会整个拒掉）。
-    /// 只发这几处，不发整句、不发输入框里别的字
+    /// The "original → fixed" pairs sent to the model to judge (approach C from the evaluation):
+    /// - Only the changes containing unsure words (terms: the ones the rules can't decide and ask the model about); other changes in the
+    ///   same edit (digits, other characters) aren't sent;
+    /// - Before and after are aligned word by word; only "replacements" (text on both sides) count, not pure insertions or deletions;
+    ///   only changes inside the pasted sentences;
+    /// - Punctuation at both ends is dropped; a Han change takes up to 3 unchanged Han characters on each side (only from the same run of
+    ///   Han characters and inside the pasted text: with a one-character swap, "越 → 月" alone tells nobody anything; text the user typed
+    ///   around it isn't included);
+    /// - At most 4 English words or 8 Han characters per side, and it must also fit by the backend's count (fitsServer); pairs whose fixed
+    ///   side is all function words are dropped; duplicates merged; at most 4 changes, in order of appearance;
+    /// - Never sent: words that look like passwords, keys or ID numbers (looksLikeSecret); sides that are only digits and symbols, contain
+    ///   @, or look like a URL (privateLooking); anything with control characters, line / paragraph separators or bidi control characters
+    ///   (the backend would reject the whole request).
+    /// Only these pieces are sent: never the whole sentence or anything else in the field
     static func modelPairs(baseline: String, final: String, speech: [String], terms: Set<String>, limit: Int = 4) -> [(from: String, to: String)] {
         modelPairsWithEdges(baseline: baseline, final: final, speech: speech, terms: terms, limit: limit).map { ($0.from, $0.to) }
     }
 
-    /// 发出去的一处，和它“改成的”那边两头外面紧挨着的别的改动（只算中文的那几处；见 changeNextTo、acceptsModelTerm）
-    /// chinese：中文的那几处（不是 kanaGroups 来的）：收词时按中文的办法（要盖住改了的整段、两头不挨着别的改动）
-    /// breaks：改成的那边（to）第几个词起是系统分词的一个新词（只算中文的那几处；见 acceptsModelTerm）
-    /// optional：to 里隔着“一”“之”顺带并进来的那几段（“一”“之”加上那处改动，第几到第几个词）：模型给的词不碰它们也收（见 acceptsModelTerm）
+    /// One pair sent, plus the other changes right outside both ends of its "fixed" side (Chinese pairs only; see changeNextTo,
+    /// acceptsModelTerm)
+    /// chinese: a Chinese pair (not from kanaGroups): accepted the Chinese way (must cover the whole changed stretch, with no other change
+    /// touching either end)
+    /// breaks: the word indexes in the fixed side (to) where a new system-segmenter word starts (Chinese pairs only; see acceptsModelTerm)
+    /// optional: stretches of to merged in across "一" / "之" ("一" / "之" plus that change, as word ranges): a model term that doesn't
+    /// touch them is accepted too (see acceptsModelTerm)
     struct ModelPair { var from: String; var to: String; var edges: PairEdges?; var chinese: Bool; var breaks: Set<Int> = []; var optional: [Range<Int>] = [] }
     struct PairEdges: Equatable {
-        struct Edge: Equatable { var gap: Int; var counts: Bool }   // 隔着几个没改的字（0 或 1），那处改动本身是不是要学、要问的
+        struct Edge: Equatable { var gap: Int; var counts: Bool }   // unchanged characters in between (0 or 1), and whether that change is itself to be learned / asked about
         var left: Edge?, right: Edge?
     }
 
-    /// candidates：这次改动里判成要学、要问的词（corrections 的 learn 和 pending）：两头外面隔一个字的改动是不是这些，决定要不要盖住它
+    /// candidates: words in this edit judged to be learned or asked about (corrections' learn and pending): whether a change one character
+    /// outside either end is one of these decides whether it must be covered
     static func modelPairsWithEdges(baseline: String, final: String, speech: [String], terms: Set<String>, candidates: Set<String> = [],
                                     limit: Int = 4) -> [ModelPair] {
         let wanted = terms.map { tokens($0).map(\.text) }.filter { !$0.isEmpty }
@@ -312,8 +359,9 @@ enum CorrectionRules {
         let inSpan = { (t: Token) in span.map { t.range.lowerBound >= $0.lowerBound && t.range.upperBound <= $0.upperBound } ?? true }
         var out: [ModelPair] = []
         let changedAt = changedIndex(b.count, hs)
-        // 系统分词切出来的词（改后那一版；带前后的字时看一个字归哪个词）。只在中文的一处真的挨着别的改动时才切，只切那一行，
-        // 按这一行是简体还是繁体切（不受输入框里别的字影响）；切过的行记下来
+        // Words from the system segmenter (on the edited version; when adding surrounding characters, tells which word a character belongs
+        // to). Only segmented when a Chinese change really touches another change, and only that line, as Simplified or Traditional per that
+        // line (not affected by other text in the field); segmented lines are cached
         var lineWords: [Range<String.Index>: [Range<String.Index>]] = [:]
         func wordsAround(_ i: String.Index) -> [Range<String.Index>] {
             let line = lineAround(i, in: final)
@@ -324,28 +372,34 @@ enum CorrectionRules {
         }
         let candidateWords = candidates.map { tokens($0).map(\.text) }.filter { !$0.isEmpty }
         let countsHunk = { (h: Int) in candidateWords.contains { containsWords(b[hs[h].1].map(\.text), $0) } }
-        // 日语、韩语的那几处（和 corrections 一样算）：问的是它们的词才发；它们用到的改动不按中文、英文的办法发
+        // Japanese / Korean changes (computed as in corrections): sent only if their word is asked about; the hunks they use aren't sent the
+        // Chinese / English way
         let kana = kanaGroups(a, b, hs, baseline: baseline, final: final, inSpeech: marks.inSpeech, japanese: marks.japanese, clause: marks.clause)
-        // 要发的那几处（原来的第几到第几个词，改成的第几到第几个词，是不是日语、韩语的）
+        // The changes to send (original word range, fixed word range, whether it's Japanese / Korean)
         var regions: [(i1: Int, i2: Int, j1: Int, j2: Int, kana: Bool, optional: [Range<Int>])] = []
-        // 能并进来的中文改动：本身也是要问的（改成的词里有拿不准的词；判成普通词、虚字的改动不并：他门在用越之暗面 的 门 → 们），
-        // 替换，两边都是汉字；和这一处之间最多隔 1 个没改的汉字，并且不是虚字（剪映和月之暗面 隔着“和”，是两个词；“一”可以），
-        // 不是 ・、々，中间不隔空格，都在贴进去的那段话里
+        // A Chinese change can be merged in if it's also asked about (its fixed words include an unsure word; changes judged ordinary words or
+        // function characters aren't merged: 门 → 们 in 他门在用越之暗面), it's a replacement with Han characters on both sides, at most 1
+        // unchanged Han character lies between it and this one and that character isn't a function character (剪映和月之暗面 has "和" between:
+        // two words; "一" is fine), it isn't ・ or 々, there's no space in between, and all of it is in the pasted text
         func hanTok(_ t: Token) -> Bool { t.kind == .han && isHan(t.text) && t.text != "々" }
-        // （“一”除外：名字里常有，汪一搏 → 王一博、章一明 → 张一鸣）
+        // (except "一": common in names, 汪一搏 → 王一博, 章一明 → 张一鸣)
         func gapTok(_ t: Token) -> Bool { hanTok(t) && !(t.text.first.map { $0 != "一" && functionChars.contains($0) } ?? false) }
-        func touching(_ x: [Token], _ lo: Int, _ hi: Int) -> Bool {   // x[lo...hi] 一个挨一个
+        func touching(_ x: [Token], _ lo: Int, _ hi: Int) -> Bool {   // x[lo...hi] adjacent one after another
             lo >= hi || (lo..<hi).allSatisfy { x[$0].range.upperBound == x[$0 + 1].range.lowerBound }
         }
-        // 隔着一个“一”“之”的另一处汉字改动，不是要问的也并进来（闻新一颜 → 文心一言：只问“言”时以前只发“一颜 → 一言”，
-        // 整个词不在里面，模型只能回半截的“一言”）：“一”“之”连着的多半是同一个词（文心一言、月之暗面）。
-        // 只在要问的这一处只有一个字时并（颜 → 言、越 → 月：光凭一个字谁也判断不了）；要问的已经是两个字以上的词（智谱、刘建国）
-        // 不并，和以前一样（质朴之类 → 智谱之流、牛见过一家 → 刘建国一伙：并进来模型反而可能回“智谱之流”）。
-        // 也不并的：那处改成的全是虚字（他们之 → …）；“一”“之”和那处改动在系统分词里是一个普通的词（之前、之后、一起、一齐：
-        // 质朴之前 → 智谱之后 是两处各改各的）。并完照样每边不超过 8 个汉字。
-        // 顺带并进来的那一段记成 optional：模型给的词只盖住要问的那段、不碰它，也收（质朴之流 → 智谱之流 回“智谱”）
+        // Another Han change across a single "一" / "之" is merged in even if it isn't asked about (闻新一颜 → 文心一言: when only "言" was
+        // asked, only "一颜 → 一言" used to be sent; the whole word wasn't in it, so the model could only answer the half "一言"): text joined
+        // by "一" / "之" is most likely one word (文心一言, 月之暗面).
+        // Only merged when the asked change is a single character (颜 → 言, 越 → 月: one character alone tells nobody anything); when the
+        // asked change is already a word of two or more characters (智谱, 刘建国) it isn't merged, as before (质朴之类 → 智谱之流,
+        // 牛见过一家 → 刘建国一伙: merged in, the model might answer "智谱之流").
+        // Also not merged: if that change's fixed side is all function characters (他们之 → …), or if "一" / "之" and that change form one
+        // ordinary segmenter word (之前, 之后, 一起, 一齐: 质朴之前 → 智谱之后 is two separate changes). After merging, each side still stays
+        // within 8 Han characters.
+        // The merged-in stretch is recorded as optional: a model term covering only the asked part and not touching it is accepted too
+        // (质朴之流 → 智谱之流 answering "智谱")
         func wantedHunk(_ h: (Range<Int>, Range<Int>)) -> Bool { wanted.contains { containsWords(b[h.1].map(\.text), $0) } }
-        var singleAsked = false   // 这一处要问的只有一个字（下面每一处开始并之前设）
+        var singleAsked = false   // the asked part of this change is a single character (set below before merging each change)
         func mergeable(_ h: (Range<Int>, Range<Int>), joiner: Int?) -> Bool {
             guard !h.0.isEmpty, !h.1.isEmpty, h.0.allSatisfy({ hanTok(a[$0]) && inSpan(a[$0]) }), h.1.allSatisfy({ hanTok(b[$0]) }) else { return false }
             if wantedHunk(h) { return true }
@@ -371,7 +425,7 @@ enum CorrectionRules {
         }
         for (n, (ra, rb)) in hs.enumerated() where !ra.isEmpty && !rb.isEmpty && !kana.claimed.contains(n) {
             if !ra.allSatisfy({ inSpan(a[$0]) }) { continue }
-            // 这一处改成的词里有拿不准的那几个词之一，才发
+            // Sent only if this change's fixed words include one of the unsure words
             let newWords = b[rb].map(\.text)
             guard wanted.contains(where: { containsWords(newWords, $0) }) else { continue }
             var i1 = ra.lowerBound, i2 = ra.upperBound, j1 = rb.lowerBound, j2 = rb.upperBound
@@ -380,11 +434,12 @@ enum CorrectionRules {
             while j1 < j2, b[j1].kind == .punct { j1 += 1 }
             while j2 > j1, b[j2 - 1].kind == .punct { j2 -= 1 }
             guard i1 < i2, j1 < j2 else { continue }
-            // 同一个词里另一处也要问的改动并进来，作为一处发（同艺千闻 → 通义千问 以前分成“同艺千 → 通义千”“千闻的 → 千问的”
-            // 两处发，模型回的半截都被收下了）。并完每边超过 8 个汉字、放不下的：不并，照旧一处一处发
+            // Another asked change in the same word is merged in and sent as one (同艺千闻 → 通义千问 used to go out as two, "同艺千 → 通义千" and
+            // "千闻的 → 千问的", and the model's half answers were both accepted). If merging wouldn't fit (over 8 Han characters a side): not
+            // merged, sent one by one as before
             let single = (i1, i2, j1, j2)
             singleAsked = j2 - j1 == 1 && b[j1].kind == .han
-            var optional: [Range<Int>] = []   // 改成的那边第几到第几个词（“一”“之”加上顺带并进来的那处改动）
+            var optional: [Range<Int>] = []   // word ranges in the fixed side ("一" / "之" plus the change merged in along with it)
             var m = n
             while m + 1 < hs.count, let r = mergeHan(hs[m + 1], afterA: i2, afterB: j2) {
                 if r.optional { optional.append(j2..<r.upperB) }
@@ -408,12 +463,14 @@ enum CorrectionRules {
         for region in regions {
             var (i1, i2, j1, j2) = (region.i1, region.i2, region.j1, region.j2)
             if !region.kana {
-                // 汉字两边各带最多 3 个没改的字（同在一串汉字里、也在贴进去的那段话里；不跨过 ・ 这类间隔号、々）。
-                // 两边轮流带，带上以后每边还得在 8 个汉字以内：放得下的和以前带的一样多；放不下的少带几个，不再整处丢掉
-                // （以前先各带 3 个再看，句子中间改了 3 个字以上的——3 + 3 + 3 = 9——从来发不出去）
+                // Han changes take up to 3 unchanged characters on each side (from the same run of Han characters and inside the pasted text; not
+                // across interpuncts like ・, or 々). The sides take turns, and each side must stay within 8 Han characters: if it fits, as many as
+                // before; if not, fewer, instead of dropping the whole change
+                // (it used to take 3 on each side first, so a change of 3+ characters mid-sentence, 3 + 3 + 3 = 9, could never be sent)
                 let han = { (t: ArraySlice<Token>) in t.filter { $0.kind == .han }.count }
-                // 要带的这个字和外面紧挨着的别的改动在系统分词的同一个词里：它是那个词的一部分（质朴平抬 → 智谱平台 的“平”，平台），
-                // 不带，不然模型会回“智谱平”这样的半截。不在一个词里的照带（越之暗面磨型 → 月之暗面模型 的“面”）
+                // The character to add is in the same segmenter word as another change right outside: it's part of that word ("平" in
+                // 质朴平抬 → 智谱平台, 平台), so it isn't taken, or the model would answer a half like "智谱平". Not in one word: taken as usual
+                // ("面" in 越之暗面磨型 → 月之暗面模型)
                 func partOfOtherChange(_ k: Int, _ step: Int) -> Bool {
                     let n = k + step
                     guard n >= 0, n < b.count, changedAt[n] != nil, b[n].kind == .han,
@@ -431,9 +488,10 @@ enum CorrectionRules {
                        !partOfOtherChange(j2, 1), han(a[i1...i2]) <= 8, han(b[j1...j2]) <= 8 { i2 += 1; j2 += 1; right += 1; grew = true }
                 }
             } else {
-                // 日语、韩语：两边轮流各带最多 3 个没改的字（汉字、假名、韩文，不跨过标点和 ・），每边加起来不超过 12 个：
-                // 改得长的少带几个，不整处丢掉
-                // 带上之后两边都要放得下：每边不超过 12 个字，并且按后台的数法（fitsServer：韩文隔着空格的词最多 4 个）也收
+                // Japanese / Korean: the sides take turns taking up to 3 unchanged characters each (Han, kana, Hangul; not across punctuation or ・),
+                // at most 12 per side in total: long changes take fewer instead of being dropped
+                // With them added, both sides must fit: at most 12 characters per side, and accepted by the backend's count too (fitsServer: at most
+                // 4 space-separated Korean words)
                 func fits(_ i1: Int, _ i2: Int, _ j1: Int, _ j2: Int) -> Bool {
                     let o = a[i1..<i2], n = b[j1..<j2]
                     guard o.filter({ $0.kind == .han }).count <= kanaCap, n.filter({ $0.kind == .han }).count <= kanaCap else { return false }
@@ -450,7 +508,7 @@ enum CorrectionRules {
                        fits(i1, i2 + 1, j1, j2 + 1) { i2 += 1; j2 += 1; right += 1; grew = true }
                 }
             }
-            guard i1 < i2, j1 < j2 else { continue }   // 插进来的：两边一个字都带不上就判断不了
+            guard i1 < i2, j1 < j2 else { continue }   // insertions: if no character can be added on either side, it can't be judged
             let cap = region.kana ? kanaCap : 8
             let old = Array(a[i1..<i2]), new = Array(b[j1..<j2])
             guard old.filter({ $0.kind == .word }).count <= 4, new.filter({ $0.kind == .word }).count <= 4,
@@ -458,7 +516,7 @@ enum CorrectionRules {
             let content = new.filter { $0.kind != .punct }.map { $0.text.lowercased() }
             if content.allSatisfy({ stopWords.contains($0) }) { continue }
             if (old + new).contains(where: { $0.kind == .word && looksLikeSecret($0.text) }) { continue }
-            // 哪边有一串 4 位以上的数（卡号、电话、编号：Gira 1234 5678 → Jira 4111 1111），整处不发
+            // A run of 4+ digits on either side (card numbers, phone numbers, IDs: Gira 1234 5678 → Jira 4111 1111): the whole change isn't sent
             if (old + new).contains(where: { $0.kind == .word && isDigitRun($0.text) }) { continue }
             let from = String(baseline[old[0].range.lowerBound..<old[old.count - 1].range.upperBound])
             let to = String(final[new[0].range.lowerBound..<new[new.count - 1].range.upperBound])
@@ -471,9 +529,9 @@ enum CorrectionRules {
                 }
                 edges = PairEdges(left: edge(j1, -1), right: edge(j2 - 1, 1))
             }
-            // 中文的那几处：改了的那一段里系统分词的词界（百度|假 期：模型回“百度”只要盖住“百度”这个词里改了的部分）。
-            // 只算后面那个词往后接到没改的字里的（假期 的“期”没改）；到改了的那段末尾就完的不算（痛意前文 → 通义千问 整个听错了，
-            // 通义|千问 也要整个盖住，“通义”不收）
+            // Chinese pairs: segmenter word boundaries inside the changed stretch (百度|假 期: an answer of "百度" need only cover the changed part
+            // of the word "百度"). Only counts when the next word runs on into unchanged characters ("期" in 假期 is unchanged); not when it ends
+            // with the changed stretch (痛意前文 → 通义千问 was misheard as a whole: 通义|千问 must be covered entirely, "通义" isn't accepted)
             var breaks = Set<Int>()
             let changedHere = (j1..<j2).filter { changedAt[$0] != nil }
             if !region.kana, changedHere.count >= 2, let last = changedHere.last {
@@ -491,7 +549,8 @@ enum CorrectionRules {
         return out
     }
 
-    /// words 里有没有连着的 t（最后一个词可以带着连接符往后接、或者加了词尾：GLM-4、GLMs，和 changedSpot 一样）
+    /// Whether words contains t as a consecutive run (the last word may continue with a connector or take an ending: GLM-4, GLMs, as in
+    /// changedSpot)
     static func containsWords(_ words: [String], _ t: [String]) -> Bool {
         guard !t.isEmpty, words.count >= t.count else { return false }
         return (0...(words.count - t.count)).contains { i in
@@ -504,9 +563,11 @@ enum CorrectionRules {
         }
     }
 
-    /// 后台（checkPairs）收不收这一边：去掉两头空白后 UTF-16 不超过 80；汉字、假名换成空格后，
-    /// 字母 / 数字连成的串不超过 4 个（gpt-5 算两个：后台按所有非字母数字切开）；汉字、假名（含中日文标点）不超过 14 个。
-    /// 这里当成汉字、假名的范围比后台宽一点（宽出来的都是符号）：只会多算、不会少算，发出去的后台都收
+    /// Whether the backend (checkPairs) accepts this side: at most 80 UTF-16 units after trimming; with Han and kana
+    /// replaced by spaces, at most 4 runs of letters / digits (gpt-5 counts as two: the backend splits on every non-alphanumeric); at most
+    /// 14 Han and kana characters (including CJK punctuation).
+    /// What counts as Han or kana here is a bit wider than on the backend (the extra is all symbols): it can only overcount, so whatever
+    /// is sent gets accepted
     static func fitsServer(_ side: String) -> Bool {
         let t = side.trimmingCharacters(in: .whitespacesAndNewlines)
         guard t.utf16.count <= 80 else { return false }
@@ -525,8 +586,8 @@ enum CorrectionRules {
         return words <= 4 && compact <= 14
     }
 
-    /// 后台按汉字、平假名、片假名数的字（Script_Extensions），往宽里取：CJK 部首、符号和标点、假名、笔画、带圈和方框的字、
-    /// 汉字各区、半角片假名、假名扩展
+    /// Characters the backend counts as Han, Hiragana or Katakana (Script_Extensions), taken widely: CJK radicals, symbols and punctuation,
+    /// kana, strokes, circled and boxed characters, all Han blocks, halfwidth katakana, kana extensions
     private static func serverCompact(_ u: Unicode.Scalar) -> Bool {
         switch u.value {
         case 0x2E80...0x2FDF, 0x3000...0x30FF, 0x31C0...0x33FF, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF, 0xFE30...0xFE4F,
@@ -535,33 +596,36 @@ enum CorrectionRules {
         }
     }
 
-    /// 一个词是 4 位以上的数（中间可以有连接符：4111-1111、2026.11.25），没有字母
+    /// A word that is a number of 4+ digits (connectors allowed: 4111-1111, 2026.11.25) with no letters
     static func isDigitRun(_ w: String) -> Bool { !w.contains(where: \.isLetter) && w.filter(\.isNumber).count >= 4 }
 
-    /// 不发给模型的改动：一边只有数字和符号（电话号码、金额、编号）、带 @（邮箱、账号）、像网址的
+    /// Changes never sent to the model: a side that's only digits and symbols (phone numbers, amounts, IDs), contains @ (email, account),
+    /// or looks like a URL
     static func privateLooking(_ side: String) -> Bool {
         if side.contains("@") || !side.contains(where: \.isLetter) { return true }
         let l = side.lowercased()
         if l.contains("://") || l.hasPrefix("www.") || l.contains(" www.") { return true }
-        // 域名（example.com、say.here 不算：后缀得是常见的那些）、带路径的（github.com/x）
+        // Domains (example.com; say.here doesn't count: the suffix must be a common one) and anything with a path (github.com/x)
         return l.range(of: #"[a-z0-9-]\.(com|net|org|io|ai|dev|app|co|cn|me|info|xyz|gov|edu|so|sh|ly|tv|us|uk|de|jp)(?![a-z0-9])"#,
                        options: .regularExpression) != nil
             || l.range(of: #"[a-z0-9-]\.[a-z]{2,}/[^\s]"#, options: .regularExpression) != nil
     }
 
-    /// 模型说要学的词能不能收（后台也是这么挑的，这里再核一遍）：是那一处“改成的”里完整的词（不是半个词），
-    /// 不在“原来的”里，不超过词表的长度，并且盖住了发出去时拿不准的某个词（asked）——规则特意不学的改动不能借模型学进来
-    /// 改成的那边每个词属于第几处改动（没改的是 nil）
+    /// Whether a word the model says to learn can be accepted (the backend picks the same way; checked again here): whole words from that
+    /// pair's "fixed" side (not half a word), not in "original", within the dictionary's length limit, and covering one of the words that
+    /// were unsure when sent (asked): changes the rules deliberately don't learn can't sneak in through the model
+    /// Which change each word of the fixed side belongs to (nil if unchanged)
     static func changedIndex(_ count: Int, _ hs: [(Range<Int>, Range<Int>)]) -> [Int?] {
         var out = [Int?](repeating: nil, count: count)
         for (n, h) in hs.enumerated() { for j in h.1 where j < count { out[j] = n } }
         return out
     }
 
-    /// 常见的姓（前一百个左右）：以它们开头的名字是人名，后面接着“今天”“下午”这类词也照旧当场学
+    /// Common surnames (roughly the top hundred): a name starting with one is a person's name, still learned on the spot when followed by
+    /// words like "今天" (today) or "下午" (afternoon)
     static let commonSurnames = Set<Character>("王李张刘陈杨黄赵吴周徐孙马朱胡郭何高林罗郑梁谢宋唐许韩冯邓曹彭曾肖田董袁潘于蒋蔡余杜叶程苏魏吕丁任沈姚卢姜崔钟谭陆汪范金石廖贾夏韦付方白邹孟熊秦邱江尹薛闫段雷侯龙史陶黎贺顾毛郝龚邵万钱严覃武戴莫孔向汤")
 
-    /// 系统分词把 s 的这一行切成的词（按这一行是简体还是繁体切）
+    /// The words the system segmenter splits this line of s into (as Simplified or Traditional per the line)
     static func segmenterWords(_ s: String, line: Range<String.Index>) -> [Range<String.Index>] {
         let tk = NLTokenizer(unit: .word)
         tk.string = s
@@ -569,13 +633,14 @@ enum CorrectionRules {
         return tk.tokens(for: line)
     }
 
-    /// 词里面连着前后的字（文心一言、月之暗面）：隔着它的两处改动可能是同一个词
+    /// Characters that link the parts of a word (文心一言, 月之暗面): two changes on either side of one may be the same word
     static let joinerChars: Set<String> = ["一", "之"]
 
-    /// 从改成的那边第 from 个词往 step 方向看，同一串汉字里（不隔空格），有没有别的改动挨着：
-    /// 紧挨着（gap 0）的，那个字不是虚字（章伟再开会 的 再 → 在 是改错别字，不算）；只隔着一个“一”“之”（gap 1）的，
-    /// 那处改动本身也要学、要问（counts）才算。隔着别的字（说、用、找……）的是两个词（李名说越之暗面）。返回 gap 和那是第几处改动。
-    /// 紧挨着的那处是不是要学、要问，由调用的一方看（见 changeNextTo、acceptsModelTerm）
+    /// Looking from word number from of the fixed side in direction step, within the same run of Han characters (no spaces): is another
+    /// change next to it? Right next to it (gap 0): only if that character isn't a function character (再 → 在 in 章伟再开会 fixes a typo,
+    /// doesn't count); across a single "一" / "之" (gap 1): only if that change is itself to be learned / asked about (counts). Across other
+    /// characters (说, 用, 找…) it's two words (李名说越之暗面). Returns the gap and which change it is.
+    /// Whether an adjacent change is to be learned / asked about is up to the caller (see changeNextTo, acceptsModelTerm)
     static func neighbourChange(_ b: [Token], from at: Int, step: Int, changedAt: [Int?], counts: (Int) -> Bool) -> (gap: Int, hunk: Int)? {
         func han(_ k: Int) -> Bool { k >= 0 && k < b.count && b[k].kind == .han && isHan(b[k].text) && b[k].text != "々" }
         func touching(_ x: Int, _ y: Int) -> Bool { let (l, r) = x < y ? (x, y) : (y, x); return b[l].range.upperBound == b[r].range.lowerBound }
@@ -585,15 +650,16 @@ enum CorrectionRules {
         if let h = changedAt[k] {
             guard changedAt[at] != h, !function(k) else { return nil }
             return (0, h)
-        }   // （紧挨着的：要学要问的都算；不是的——模型 这样的普通词——只在这头的字是“一”“之”时算：一言 紧挨着 文心）
+        }   // (adjacent: counts if it's to be learned / asked; if not, an ordinary word like 模型 counts only when this end's character is "一" / "之": 一言 next to 文心)
         guard joinerChars.contains(b[k].text) else { return nil }
         let k2 = k + step
         guard han(k2), touching(k, k2), let h = changedAt[k2], !function(k2), counts(h) else { return nil }
         return (1, h)
     }
 
-    /// 改成的那边 r 这几个词两头有没有挨着别的改动（见 neighbourChange）：隔一个字的，或者紧挨着一处要学要问的；
-    /// 紧挨着一处普通的改动时，只在这头的字是“一”“之”时算（一言 紧挨着 文心 算；月之暗面 紧挨着 模型 的 模 不算）
+    /// Whether words r of the fixed side touch another change at either end (see neighbourChange): one character away, or right next to
+    /// one to be learned / asked; right next to an ordinary change counts only when this end's character is "一" / "之" (一言 next to 文心
+    /// counts; 月之暗面 next to the 模 of 模型 doesn't)
     static func changeNextTo(_ b: [Token], _ r: Range<Int>, changedAt: [Int?], own: Int, counts: (Int) -> Bool) -> Bool {
         guard !r.isEmpty else { return false }
         for (at, step) in [(r.lowerBound, -1), (r.upperBound - 1, 1)] {
@@ -603,9 +669,11 @@ enum CorrectionRules {
         return false
     }
 
-    /// 两边一对一换掉的虚字（同音的错别字）：名字和它挨着改时（刘洋再 → 刘阳在）diff 成一处，问出去的词成了“阳在”，
-    /// 模型回“刘阳”也收不下。按这些拆开（只拆中文：一对一替换、两边都是汉字、不在日语小句里）。
-    /// 只拆这一处末尾的（虚字跟在名字后面：刘阳在、孙莉说、吴潮已）；开头的不拆（的悟 → 得物 是牌子名整个听错了）
+    /// Function characters swapped one for one (homophone typos): changed together with a name next to them (刘洋再 → 刘阳在), the diff
+    /// makes one change, the asked word becomes "阳在", and a model answer of "刘阳" can't be accepted. Split on these (Chinese only:
+    /// one-for-one replacements, Han on both sides, not in a Japanese clause).
+    /// Only at the end of the change (a function character after a name: 刘阳在, 孙莉说, 吴潮已); not at the start (的悟 → 得物 is a brand
+    /// name misheard as a whole)
     static let functionSwaps: Set<String> = Set("再在 在再 所说 说所 做作 作做 以已 已以 的得 得的 的地 地的 得地 地得".split(separator: " ").map(String.init))
     static func splitFunctionSwaps(_ hs: [(Range<Int>, Range<Int>)], _ a: [Token], _ b: [Token], japanese: [Bool]) -> [(Range<Int>, Range<Int>)] {
         var out: [(Range<Int>, Range<Int>)] = []
@@ -622,7 +690,7 @@ enum CorrectionRules {
         return out
     }
 
-    /// term 在 b 里是哪几个词（和 near 那几个词有重叠的那一处）
+    /// Which words of b term is (the occurrence overlapping the words near)
     static func tokenRange(of term: String, in b: [Token], overlapping near: Range<Int>) -> Range<Int>? {
         let t = tokens(term).map(\.text)
         guard !t.isEmpty, b.count >= t.count else { return nil }
@@ -632,33 +700,38 @@ enum CorrectionRules {
         return nil
     }
 
-    /// chinese：这一处是不是中文的（modelPairsWithEdges 给的；nil 时按内容猜：两边改了的全是汉字、没有假名韩文）。
-    /// 只有汉字的日语（斉藤部町、 → 斎藤部長、）是日语的那一处，按日语的办法收
-    /// breaks：to 里系统分词的新词从第几个词起（modelPairsWithEdges 给的）：只有一处连着改了的、跨了两个词时（白杜价期 → 百度假期），
-    /// 模型给的词只要盖住它碰到的那几个词里改了的部分（百度），不用连“假”一起盖住
-    /// optional：to 里顺带并进来的那几段（见 ModelPair.optional）：模型给的词要么连它们一起整段盖住，要么一点不碰、只盖住别的改动
+    /// chinese: whether this pair is Chinese (from modelPairsWithEdges; when nil, guessed from the content: both changed sides all Han, no
+    /// kana or Hangul). Han-only Japanese (斉藤部町、 → 斎藤部長、) is a Japanese pair and accepted the Japanese way
+    /// breaks: word indexes in to where a new segmenter word starts (from modelPairsWithEdges): when a single contiguous change spans two
+    /// words (白杜价期 → 百度假期), the model term only needs to cover the changed part of the words it touches (百度), not "假" as well
+    /// optional: stretches of to merged in along the way (see ModelPair.optional): the model term must either cover them whole or not
+    /// touch them at all and cover only the other changes
     static func acceptsModelTerm(_ term: String, from: String, to: String, asked: Set<String>, edges: PairEdges? = nil, chinese: Bool? = nil,
                                  breaks: Set<Int> = [], optional: [Range<Int>] = []) -> Bool {
         let t = tokens(term).map(\.text), toWords = tokens(to).map(\.text)
         guard !t.isEmpty, term.count <= Vocabulary.maxTermLength, !from.contains(term) else { return false }
         guard (0...max(0, toWords.count - t.count)).contains(where: { i in i + t.count <= toWords.count && Array(toWords[i..<(i + t.count)]) == t })
         else { return false }
-        // 中文：要盖住这一处改了的整段（改成的那边从第一个改了的字到最后一个，中间没改的也算），只能往两边多带没改的字：
-        // 同艺千闻 → 通义千问 回“通义千”“千问”这样的半截不收。只看两边改了的全是汉字、没有假名韩文的：日语、韩语的
-        // 改动常连着助词一起改（スラッグに → スラックで、쿠파를 → 쿠팡을），按以前的办法收
+        // Chinese: must cover this pair's whole changed stretch (on the fixed side, from the first changed character to the last, unchanged
+        // ones in between included), and may only extend into unchanged characters on either side: for 同艺千闻 → 通义千问, halves like
+        // "通义千" or "千问" aren't accepted. Only when both changed sides are all Han with no kana or Hangul: Japanese / Korean changes often
+        // include a particle (スラッグに → スラックで, 쿠파를 → 쿠팡을), accepted the old way
         let fromToks = tokens(from), toToks = tokens(to), fromWords = fromToks.map(\.text)
         let kanaOrHangul = (from + to).unicodeScalars.contains { isKanaLetter($0) || isHangul($0) }
         if chinese ?? !kanaOrHangul, !kanaOrHangul, let hs = hunks(fromWords, toWords),
            hs.allSatisfy({ h in h.0.allSatisfy { isHan(fromToks[$0].text) } && h.1.allSatisfy { isHan(toToks[$0].text) } }) {
             let all = hs.map(\.1).filter { !$0.isEmpty }
-            // 盖住所有改了的（以前的办法），或者：不碰顺带并进来的那几段（质朴之流 → 智谱之流 回“智谱”），只盖住剩下的改动
+            // Covers every change (the old way), or: leaves the merged-in stretches alone (质朴之流 → 智谱之流 answering "智谱") and covers the
+            // remaining changes
             let required = all.filter { c in !optional.contains { $0.contains(c.lowerBound) } }
             func fits(_ changed: [Range<Int>], avoiding: [Range<Int>]) -> Bool {
                 guard let lo = changed.map(\.lowerBound).min(), let hi = changed.map(\.upperBound).max() else { return true }
-                // 这一处外面紧挨着别的改动（见 modelPairsWithEdges 的 edges）：词的头、尾离它 0 个字，或者隔着一个不是连词助词的字
-                // 而那处改动本身也要学、要问，就得把它也盖住——这一处里盖不到，就不收（闻新一颜 只问“言”时，模型回的“一言”）
-                // edge：词这一头的字。紧挨着的：那处要学要问、或者这头的字是“一”“之”（一言）就不收；
-                // 隔一个字的：隔着“一”“之”、那处要学要问才不收
+                // Another change right outside this pair (see edges in modelPairsWithEdges): if the term's start or end is 0 characters from it, or
+                // one character that isn't a conjunction or particle, and that change is itself to be learned / asked, the term must cover it too;
+                // that can't happen within this pair, so it's rejected (with only "言" asked in 闻新一颜, the model's "一言")
+                // edge: the character at this end of the term. Adjacent: rejected if that change is to be learned / asked, or this end's character
+                // is "一" / "之" (一言);
+                // one character away: rejected only across "一" / "之" with that change to be learned / asked
                 func clear(_ e: PairEdges.Edge?, inside: [String], edge: String) -> Bool {
                     guard let e else { return true }
                     let gap = inside.count + e.gap
@@ -666,7 +739,8 @@ enum CorrectionRules {
                     if gap == 1, e.counts, inside.isEmpty || joinerChars.contains(inside[0]) { return false }
                     return true
                 }
-                // 只有一处连着改了的：按词界切成几段，碰到的每一段都要盖住；几处并起来的（同艺千闻）照旧整段都要盖住
+                // A single contiguous change: split at word boundaries, and every segment touched must be covered; merged changes (同艺千闻) must
+                // still be covered whole
                 var segments = [lo..<hi]
                 if changed.count == 1 {
                     segments = []
@@ -688,8 +762,9 @@ enum CorrectionRules {
             }
             guard fits(all, avoiding: []) || (!optional.isEmpty && !required.isEmpty && fits(required, avoiding: optional)) else { return false }
         }
-        // 盖住了拿不准的词（越 → 月 问的是“月”，模型给“月之暗面”），或者是它的一部分。
-        // 韩文：问的是一个词（并起来的、改了的那个），模型给的多出隔着空格的整个词（라인프렌즈 → 라인프렌즈 스토어）不收
+        // Covers an unsure word (越 → 月 asks about "月", the model gives "月之暗面"), or is part of one.
+        // Korean: one word is asked about (the joined, changed one); a model term adding a whole space-separated word
+        // (라인프렌즈 → 라인프렌즈 스토어) isn't accepted
         let chunks = { (s: String) in s.split(whereSeparator: \.isWhitespace).count }
         let hangul = term.unicodeScalars.contains(where: isHangul)
         return asked.contains { u in
@@ -699,19 +774,19 @@ enum CorrectionRules {
         }
     }
 
-    /// 改成的那边全是这些的替换不发（评测的 STOP_EN / STOP_ZH）
+    /// Replacements whose fixed side is all of these aren't sent (STOP_EN / STOP_ZH from the evaluation)
     private static let stopWords: Set<String> = Set("""
         a an the to of and or is are was were be been it this that these those in on at for with by from as i you we they he she me my our your
         """.split(whereSeparator: \.isWhitespace).map(String.init)).union("的地得在再做作他她它们门是事有又一以已位为了着过吗呢吧啊么这那哪你我也都就还很不没把被给和与或而但".map(String.init))
 
-    /// 后台不收的字符：控制字符、换行 / 分段符、双向文字控制符（零宽连接符可以）
+    /// Characters the backend rejects: control characters, line / paragraph separators, bidi control characters (zero-width joiner is fine)
     private static func forbidden(_ u: Unicode.Scalar) -> Bool {
         if u.properties.generalCategory == .control || u.properties.generalCategory == .lineSeparator
             || u.properties.generalCategory == .paragraphSeparator { return true }
         return (0x202A...0x202E).contains(u.value) || (0x2066...0x2069).contains(u.value) || u.value == 0x200E || u.value == 0x200F || u.value == 0x061C
     }
 
-    /// 贴进去的那几句话在 baseline 里的范围（和 corrections 一样：从后往前找每一句）
+    /// The range of the pasted sentences in baseline (as in corrections: each sentence is searched for from the end)
     static func dictatedSpan(baseline: String, speech: [String]) -> Range<String.Index>? {
         var lo: String.Index?, hi: String.Index?
         var upTo = baseline.endIndex
@@ -726,7 +801,7 @@ enum CorrectionRules {
         return lo..<hi
     }
 
-    /// term 在 text 里作为完整的词出现了几次（按 tokens 切开比：Wisp 不算在 Wispr 里）
+    /// How many times term appears in text as a whole word (compared on tokens: Wisp doesn't count inside Wispr)
     static func occurrences(of term: String, in text: String) -> Int {
         let t = tokens(term).map(\.text), s = tokens(text).map(\.text)
         guard !t.isEmpty, s.count >= t.count else { return 0 }
@@ -735,19 +810,20 @@ enum CorrectionRules {
         return n
     }
 
-    /// 中日韩文字（词和词之间不空格的文字）
+    /// CJK scripts (written without spaces between words)
     static func isCompact(_ c: Character) -> Bool {
         guard let v = c.unicodeScalars.first?.value else { return false }
         switch v {
-        case 0x3005, 0x3040...0x30FF, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xAC00...0xD7AF, 0xF900...0xFAFF, 0x20000...0x2FA1F: return true   // 3005：々（佐々木）
+        case 0x3005, 0x3040...0x30FF, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xAC00...0xD7AF, 0xF900...0xFAFF, 0x20000...0x2FA1F: return true   // 3005: 々 (佐々木)
         default: return false
         }
     }
 
-    // MARK: 对比
+    // MARK: Diff
 
-    /// 两串词之间不一样的地方：每处是（原来的第几到第几个词, 改后的第几到第几个词），其中一边可以为空（纯删除 / 纯插入）。
-    /// 差别太大（去掉相同的头尾后还剩很多）返回 nil
+    /// Where two word sequences differ: each hunk is (original word range, edited word range); either side may be empty (pure deletion /
+    /// insertion).
+    /// nil if they differ too much (a lot left after removing the common start and end)
     static func hunks(_ a: [String], _ b: [String]) -> [(Range<Int>, Range<Int>)]? {
         var p = 0
         while p < a.count, p < b.count, a[p] == b[p] { p += 1 }
@@ -771,19 +847,19 @@ enum CorrectionRules {
             if i > i0 || j > j0 {
                 out.append(((p + i0)..<(p + i), (p + j0)..<(p + j)))
             } else {
-                i += 1; j += 1   // 没变的一对
+                i += 1; j += 1   // an unchanged pair
             }
         }
         return out
     }
 
-    // MARK: 判断一处改动
+    // MARK: Judging one change
 
     private struct Verdict { var term: String; var from: String; var sure: Bool; var modelOnly = false; var pairKeyed = false; var noModel = false }
 
     private static func judge(_ a: [Token], _ ra: Range<Int>, _ b: [Token], _ rb: Range<Int>, in final: String, baseline: String,
                               lines: LineCache) -> Verdict? {
-        // 两头的标点不算（“JRM，” → “GLM。”），中间还夹着标点的是改了句子结构
+        // Punctuation at the ends doesn't count ("JRM，" → "GLM。"); punctuation in the middle means the sentence structure changed
         var ra = ra, rb = rb
         while let f = ra.first, a[f].kind == .punct { ra = (f + 1)..<ra.upperBound }
         while let l = ra.last, a[l].kind == .punct { ra = ra.lowerBound..<l }
@@ -796,7 +872,8 @@ enum CorrectionRules {
         guard oldWords <= 4, oldHan <= 6 else { return nil }
         let newWords = b[rb].filter { $0.kind == .word }.count, newHan = rb.count - newWords
         if newWords > 0, newHan > 0 {
-            // 改词的时候顺手在旁边加了几个字（“JRM 存档” → “GLM 的存档”）：原来的全是拉丁字母的话，只看新的里面拉丁字母的那一段
+            // A few characters added next to the word while fixing it ("JRM 存档" → "GLM 的存档"): if the original is all Latin letters, only
+            // look at the Latin part of the new side
             guard oldHan == 0 else { return nil }
             var lead = 0
             while b[rb.lowerBound + lead].kind == .word { lead += 1 }
@@ -806,8 +883,9 @@ enum CorrectionRules {
             else if trail == newWords { rb = (rb.upperBound - trail)..<rb.upperBound }
             else { return nil }
         }
-        // 词尾的所有格 's（GLM's、JRM’s）不算词的一部分：学 GLM，不学 GLM's。
-        // 只裁 's：别的缩写（don't、it'll）裁了就不是原来的词；O'Brien 这样撇号在前面的不是所有格
+        // A trailing possessive 's (GLM's, JRM’s) isn't part of the word: learn GLM, not GLM's.
+        // Only 's is trimmed: other contractions (don't, it'll) wouldn't be the same word once trimmed; an apostrophe near the start, as in
+        // O'Brien, isn't a possessive
         var new = Array(b[rb])
         func possessive(_ x: inout [Token], in source: String) -> Bool {
             guard let t = x.last, t.kind == .word, t.text.count >= 3, t.text.hasSuffix("'s") || t.text.hasSuffix("’s") else { return false }
@@ -817,12 +895,13 @@ enum CorrectionRules {
             return true
         }
         let trimmed = [possessive(&old, in: baseline), possessive(&new, in: final)].contains(true)
-        // 只加了 / 删了 's（the CEO plan → the CEO's plan、Apple → Apple's），或者 's 换掉了旁边的字（iPhone 的 → iPhone's）：
-        // 裁完两边一样、或者改成的那几个词原来就在，没改词，不学
+        // Only 's added / removed (the CEO plan → the CEO's plan, Apple → Apple's), or 's replacing a character next to it
+        // (iPhone 的 → iPhone's): once trimmed both sides match, or the fixed words were already there; no word changed, nothing learned
         if trimmed, old.map(\.text) == new.map(\.text) || containsWords(old.map(\.text), new.map(\.text)) { return nil }
         let from = old.map(\.text).joined(separator: " ")
         let term = String(final[new[0].range.lowerBound..<new[new.count - 1].range.upperBound])
-        // 像密码、密钥、编号的：不学，也不进“再见到一次才学”的单子（那张单子明文存在设置里）
+        // Looks like a password, key or ID number: not learned, and not put on the "learn when seen again" list either (that list is stored
+        // in plain text in settings)
         guard term.count <= 40, !term.contains(where: \.isNewline), !looksLikeSecret(term) else { return nil }
         if new[0].kind == .word {
             return judgeLatin(old: old, new: new, term: term, from: from, b: b, start: rb.lowerBound, in: final)
@@ -830,31 +909,39 @@ enum CorrectionRules {
         return judgeHan(old: old, new: new, from: from, in: final, baseline: baseline, lines: lines)
     }
 
-    // MARK: 日语、韩语
+    // MARK: Japanese and Korean
 
-    /// 日语、韩语要交给模型的一处（corrections 和 modelPairs 共用）：原来的、改成的第几到第几个词，学的词（改成的那一截原文）、原来的那一截
+    /// A Japanese / Korean change to hand to the model (shared by corrections and modelPairs): original and fixed word ranges, the term to
+    /// learn (the fixed stretch of text) and the original stretch
     struct KanaGroup {
         var ra: Range<Int>, rb: Range<Int>
         var term: String, from: String
     }
 
-    /// 发给模型时每边最多几个汉字、假名、韩文（带上前后没改的字以后；片假名、韩文的词比汉字长）
+    /// At most this many Han / kana / Hangul characters per side when sent to the model (including surrounding unchanged characters;
+    /// katakana and Korean words are longer than Han ones)
     static let kanaCap = 12
 
-    /// 日语、韩语的改动：本机判断不了读音（片假名外来词、送假名、韩文同音、日语的汉字），只交给模型（modelOnly）。
-    /// - 哪些算：改动里有韩文；或者这句话是日语（isJapaneseText：按贴进去的那句话算，用户自己打的字、颜文字不算）、改动里有假名或全是汉字；
-    ///   不是日语的句子（中文）里只算改假名词本身（两边都有假名：ユニクル → ユニクロ）。没有假名、韩文的改动照旧按中文、英文判断。
-    /// - 同一个词里隔着不到 2 个字的几处改动并成一处（ワイスパ → ウィスパー、メール → メッセージ），再扩到整个片假名词、整个韩文词
-    ///   （前后不隔空格的韩文，카카오 독 → 카카오톡）：不发半个词。
-    /// - 韩文去掉的空格（카카오 톡 → 카카오톡、삼성 전자 서비스 → 삼성전자서비스）算改动，同一个词里的几处并成一处；
-    ///   空格后面是助词、补助动词、依存名词的（슬랙 에、보내 줘、할 수）是改空格的习惯，不算。
-    /// - 插进来的字：只算词中间的（前后两个字之间原来没有空格），只有假名、韩文、长音；只插了个 ー 的要跟在片假名后面。
-    /// - 只换了词尾助词的不算（韩文：词干一样，只是词尾的助词换了、加了、去了；日语：换的是助词，前面是汉字或片假名）。
-    /// - 假名 → 英文（ちゃっとじーぴーてぃー → ChatGPT）也算。
-    /// claimed：这些改动（hunks 的下标）归日语、韩语这边，不再按中文、英文判断；joins：其中去掉了几个空格
+    /// Japanese / Korean changes: pronunciation can't be judged locally (katakana loanwords, okurigana, Korean homophones, Japanese kanji),
+    /// so they go only to the model (modelOnly).
+    /// - What counts: the change has Hangul; or the sentence is Japanese (isJapaneseText: judged on the pasted sentence, not on text the
+    ///   user typed or emoticons) and the change has kana or is all Han; in a non-Japanese (Chinese) sentence, only changes to a kana word
+    ///   itself (kana on both sides: ユニクル → ユニクロ). Changes without kana or Hangul are judged as Chinese / English as before.
+    /// - Changes less than 2 characters apart in the same word are merged into one (ワイスパ → ウィスパー, メール → メッセージ), then
+    ///   widened to the whole katakana word or Korean word (Hangul with no spaces around it, 카카오 독 → 카카오톡): never half a word.
+    /// - Spaces removed in Korean (카카오 톡 → 카카오톡, 삼성 전자 서비스 → 삼성전자서비스) count as changes, merged within the same word;
+    ///   when what follows the space is a particle, auxiliary verb or bound noun (슬랙 에, 보내 줘, 할 수), it's a spacing habit and
+    ///   doesn't count.
+    /// - Inserted characters: only inside a word (no space originally between the two neighbours), and only kana, Hangul or the
+    ///   long-vowel mark; a lone inserted ー must follow katakana.
+    /// - A change of only the trailing particle doesn't count (Korean: same stem, the trailing particle swapped, added or removed;
+    ///   Japanese: what's swapped is a particle, after Han or katakana).
+    /// - Kana → English (ちゃっとじーぴーてぃー → ChatGPT) counts too.
+    /// claimed: these changes (indexes into hunks) belong to Japanese / Korean and aren't judged as Chinese / English; joins: how many
+    /// spaces among them were removed
     static func kanaGroups(_ a: [Token], _ b: [Token], _ hs: [(Range<Int>, Range<Int>)], baseline: String, final: String,
                            inSpeech: [Bool], japanese: [Bool], clause: [Int]) -> (groups: [KanaGroup], claimed: Set<Int>, joins: Int) {
-        // 没改的词两边一一对上：改成的第 j 个词是原来的第几个
+        // Unchanged words matched one to one: which original word word j of the fixed side is
         var bToA = [Int?](repeating: nil, count: b.count)
         do {
             var i = 0, j = 0
@@ -865,12 +952,13 @@ enum CorrectionRules {
         }
         struct Item { var ra: Range<Int>; var rb: Range<Int>; var hunk: Int?; var join: Bool }
         var items: [Item] = hs.enumerated().map { Item(ra: $1.0, rb: $1.1, hunk: $0, join: false) }
-        // 去掉的空格：只看贴进去的那句里的（用户自己打的字里改空格不算改动），改空格的习惯不算
+        // Removed spaces: only inside the pasted sentence (spacing changes in text the user typed don't count), and not spacing habits
         for (ai, bj) in spaceJoins(a, b, hs) where inSpeech[ai] && inSpeech[ai + 1] && !spacingHabit(a, ai) {
             items.append(Item(ra: ai..<(ai + 2), rb: bj..<(bj + 2), hunk: nil, join: true))
         }
-        // 能并进日语、韩语的一处的：本身有假名、韩文、ー 的，去掉的空格，日语句子里全是汉字的。旁边的英文、中文改动不并进来
-        // （JRMのクラウド → GLMのクロード：GLM 照旧按英文判断，クロード 问模型）
+        // What can merge into a Japanese / Korean change: changes with kana, Hangul or ー, removed spaces, and all-Han changes in a Japanese
+        // sentence. Adjacent English or Chinese changes aren't merged in
+        // (JRMのクラウド → GLMのクロード: GLM is judged as English as before, クロード goes to the model)
         func kanaish(_ it: Item) -> Bool {
             if it.join { return true }
             let toks = Array(a[it.ra]) + Array(b[it.rb])
@@ -878,7 +966,7 @@ enum CorrectionRules {
             return !it.ra.isEmpty && !it.rb.isEmpty && toks.allSatisfy({ $0.kind == .han && isHan($0.text) }) && japanese[it.ra.lowerBound]
         }
         items.sort { ($0.rb.lowerBound, $0.ra.lowerBound) < ($1.rb.lowerBound, $1.ra.lowerBound) }
-        // 每一处在改成的那边从哪到哪（删掉的：前一个词的末尾）
+        // Where each change spans on the fixed side (deletions: the end of the previous word)
         func end(_ it: Item) -> String.Index {
             if !it.rb.isEmpty { return b[it.rb.upperBound - 1].range.upperBound }
             return it.rb.lowerBound > 0 ? b[it.rb.lowerBound - 1].range.upperBound : final.startIndex
@@ -902,7 +990,7 @@ enum CorrectionRules {
         for g in merged {
             var i1 = g.map(\.ra.lowerBound).min()!, i2 = g.map(\.ra.upperBound).max()!
             var j1 = g.map(\.rb.lowerBound).min()!, j2 = g.map(\.rb.upperBound).max()!
-            // 两头的标点不算
+            // Punctuation at the ends doesn't count
             while i1 < i2, a[i1].kind == .punct { i1 += 1 }
             while i2 > i1, a[i2 - 1].kind == .punct { i2 -= 1 }
             while j1 < j2, b[j1].kind == .punct { j1 += 1 }
@@ -911,30 +999,32 @@ enum CorrectionRules {
             let scalars = (old + new).flatMap { Array($0.text.unicodeScalars) }
             let hangul = scalars.contains(where: isHangul)
             let oldKana = old.contains { hasKanaLetter($0.text) }, newKana = new.contains { hasKanaLetter($0.text) }
-            // 这一处所在的那一小句是不是日语（插进来的看前后两边，别的只看自己：前一行是日语不影响这一行开头的中文）
+            // Whether this change's clause is Japanese (insertions look at both neighbours, others only at themselves: a Japanese line before
+            // doesn't affect Chinese at the start of this line)
             let lineJapanese = old.isEmpty ? ((i1 < a.count && japanese[i1]) || (i1 > 0 && japanese[i1 - 1])) : japanese[i1]
             let allHan = !old.isEmpty && !new.isEmpty && (old + new).allSatisfy { $0.kind == .han && isHan($0.text) }
-            // 片假名词中间、后面插的字（ノション → ノーション、コンピュータ → コンピューター）
+            // Characters inserted inside or after a katakana word (ノション → ノーション, コンピュータ → コンピューター)
             let afterKatakana = old.isEmpty && i1 > 0 && isKatakanaWordToken(a[i1 - 1])
             let claim = hangul || (lineJapanese && (oldKana || newKana || allHan || afterKatakana))
                 || (oldKana && newKana) || (afterKatakana && new.allSatisfy(isKatakanaWordToken))
             guard claim else { continue }
             claimed.formUnion(g.compactMap(\.hunk))
             joins += g.filter(\.join).count
-            guard !new.isEmpty, !(old + new).contains(where: { $0.kind == .punct }) else { continue }   // 只删了字的不算；中间夹着标点的是改了句子
-            // 换上了英文（全换成英文，或者英文加假名：明日の会議は → Meetingが）：原来的得是一个假名、韩文写的词
-            // （ちゃっとじーぴーてぃー → ChatGPT），并且不是整个小句（ありがとうございます → Thanks、감사합니다 → Thanks 是整句换掉）；
-            // 带汉字的、整句的换成英文是重写
+            guard !new.isEmpty, !(old + new).contains(where: { $0.kind == .punct }) else { continue }   // deletions only don't count; punctuation inside means the sentence changed
+            // Replaced with English (all English, or English plus kana: 明日の会議は → Meetingが): the original must be one word written in kana
+            // or Hangul (ちゃっとじーぴーてぃー → ChatGPT) and not the whole clause (ありがとうございます → Thanks, 감사합니다 → Thanks replace
+            // the whole sentence); replacing text containing Han, or a whole sentence, with English is a rewrite
             if new.contains(where: { $0.kind == .word }), !old.contains(where: { $0.kind == .word }),
                !isOneKanaWord(a, i1..<i2) || wholeClause(a, i1..<i2, clause: clause) { continue }
             if old.isEmpty {
-                // 日语插进来的：只算片假名词里的（ノション → ノーション、コンピュータ → コンピューター）；
-                // 平假名、汉字之间分不出词的边界（明日すぐ会議、東京には），不发
+                // Japanese insertions: only inside katakana words (ノション → ノーション, コンピュータ → コンピューター);
+                // between hiragana and kanji the word boundaries can't be told (明日すぐ会議, 東京には), so they aren't sent
                 if !hangul, !(afterKatakana && new.allSatisfy(isKatakanaWordToken)) { continue }
-                // 插进来的：词中间（前后两个字原来挨着、都在贴进去的那句话里），只有假名、韩文、长音
+                // Insertions: inside a word (the two neighbours were adjacent and both in the pasted sentence), only kana, Hangul or the long-vowel
+                // mark
                 guard i1 > 0, i1 < a.count || afterKatakana, inSpeech[i1 - 1], i1 >= a.count || inSpeech[i1],
                       i1 >= a.count || a[i1 - 1].range.upperBound == a[i1].range.lowerBound,
-                      // 插完也还是一个词（前后不隔空格）：김민수에게 → 김민수 씨에게 是加了个隔开的词
+                      // Still one word after the insertion (no spaces around it): 김민수에게 → 김민수 씨에게 adds a separate word
                       j1 > 0, b[j1 - 1].range.upperBound == b[j1].range.lowerBound,
                       j2 >= b.count || b[j2 - 1].range.upperBound == b[j2].range.lowerBound,
                       isLetterToken(a[i1 - 1]), i1 >= a.count || isLetterToken(a[i1]),
@@ -945,7 +1035,8 @@ enum CorrectionRules {
                 guard (i1..<i2).allSatisfy({ inSpeech[$0] }) else { continue }
             }
             if particleSwap(old: old, new: new, b, j1, j2, final: final, hangul: hangul) { continue }
-            // 扩到整个词：片假名词（连着的片假名和 ー），韩文词（改成的那边前后不隔空格的韩文；原来那边可以隔着去掉的空格）
+            // Widen to the whole word: a katakana word (consecutive katakana and ー), a Korean word (Hangul with no spaces around it on the fixed
+            // side; on the original side it may span the removed spaces)
             let katakana = scalars.contains(where: isKatakanaLetter) || afterKatakana
             if katakana || hangul {
                 let fits = { (t: Token) in katakana ? isKatakanaWordToken(t) : isHangulToken(t) }
@@ -972,11 +1063,12 @@ enum CorrectionRules {
         return (groups, claimed, joins)
     }
 
-    /// 只换了词尾的助词（改语法，不是认错了词）：
-    /// 韩文——改成的那个词（前后不隔空格的韩文）和改之前的那个词，去掉词尾的助词以后一样（자료를 → 자료도、회의는 → 회의가、
-    /// 학교에서 → 학교에게、학교 → 학교에）；词中间的不算（배달이민족 → 배달의민족、정이선 → 정의선）。
-    /// 日语——换的、加的、去的都是助词，并且前面是汉字或片假名（資料が → 資料を、資料送って → 資料を送って）；
-    /// 前面是平假名的是词中间（ちいがわ → ちいかわ）
+    /// Only the trailing particle changed (a grammar fix, not a misheard word):
+    /// Korean: the fixed word (Hangul with no spaces around it) and the word before the edit are the same once trailing particles are
+    /// stripped (자료를 → 자료도, 회의는 → 회의가, 학교에서 → 학교에게, 학교 → 학교에); changes inside a word don't count
+    /// (배달이민족 → 배달의민족, 정이선 → 정의선).
+    /// Japanese: what was swapped, added or removed is all particles, after Han or katakana (資料が → 資料を, 資料送って → 資料を送って);
+    /// after hiragana it's inside a word (ちいがわ → ちいかわ)
     private static func particleSwap(old: [Token], new: [Token], _ b: [Token], _ j1: Int, _ j2: Int, final: String, hangul: Bool) -> Bool {
         let oldText = old.map(\.text).joined(), newText = new.map(\.text).joined()
         if hangul {
@@ -1000,31 +1092,35 @@ enum CorrectionRules {
         return isHanScalar(prev) || isKatakanaLetter(prev) || prev.value == 0x30FC
     }
 
-    /// 日语的助词
+    /// Japanese particles
     private static let jaParticles: Set<String> = Set("""
         は が を に で と も の へ や か ね よ から まで より ので けど って だけ など には では とは にも でも へは
         """.split(whereSeparator: \.isWhitespace).map(String.init))
-    /// 韩文的助词（长的在前：先去掉长的）
+    /// Korean particles (longest first: the long ones are stripped first)
     private static let koParticles: [String] = """
         에서는 에게서 으로는 에서도 이랑 하고 한테 에서 에게 께서 으로 까지 부터 처럼 보다 마다 밖에 이나 에는 에도 로는
         을 를 이 가 은 는 도 에 의 로 와 과 랑 만 께 나
         """.split(whereSeparator: \.isWhitespace).map(String.init).sorted { $0.count > $1.count }
     private static let koParticleSet = Set(koParticles)
-    /// 去掉的空格是不是改空格的习惯，不是把一个名字、产品名写到一起（카카오 톡 → 카카오톡）。macOS 的 NLTagger 不给韩文标词性、
-    /// 认人名（韩文只有 Language / Script / TokenType），所以按韩文语法里封闭的几类词看：空格后面那一截去掉词尾的助词以后——
-    /// - 什么都不剩（只是个助词：슬랙 에）；
-    /// - 是依存名词、量词（할 수、한 번、세 개）；
-    /// - 是补助动词、하다 / 되다、이다、있다 / 없다 的变化（보내 줘、영화 보자、정리 하면、운동 했는데、보내 드릴게요、하고 싶어、학생 입니다）；
-    /// - 以两个字以上的动词、形容词词尾结尾（먹었어、좋습니다、갔는데）；
-    /// 或者空格前面是数词、指示冠词（한 번、세 개、이 사람）。名字、产品名是“名词 + 名词”，不在这几类里，照样问模型。
-    /// 会漏的（不问，只少学、不学错）：名字的后一截正好是助词、依存名词（제주 도、삼다 수）；会多问的：主动词（밥 먹자：模型说不学）
+    /// Whether a removed space is a spacing habit rather than writing a name or product name together (카카오 톡 → 카카오톡). macOS's
+    /// NLTagger doesn't tag parts of speech or names in Korean (only Language / Script / TokenType), so this goes by the closed word
+    /// classes of Korean grammar: the part after the space, with trailing particles stripped,
+    /// - leaves nothing (just a particle: 슬랙 에);
+    /// - is a bound noun or counter (할 수, 한 번, 세 개);
+    /// - is a form of an auxiliary verb, 하다 / 되다, 이다, 있다 / 없다 (보내 줘, 영화 보자, 정리 하면, 운동 했는데, 보내 드릴게요, 하고 싶어,
+    ///   학생 입니다);
+    /// - ends in a verb / adjective ending of two or more characters (먹었어, 좋습니다, 갔는데);
+    /// or the part before the space is a numeral or demonstrative determiner (한 번, 세 개, 이 사람). Names and product names are
+    /// "noun + noun", not in these classes, so the model is still asked.
+    /// Misses (not asked: learns less, never wrongly): a name whose second part happens to be a particle or bound noun (제주 도, 삼다 수);
+    /// asks needlessly: main verbs (밥 먹자: the model says not to learn)
     private static func spacingHabit(_ a: [Token], _ ai: Int) -> Bool {
         var k = ai + 1, right = ""
         while k < a.count, isHangulToken(a[k]), k == ai + 1 || a[k - 1].range.upperBound == a[k].range.lowerBound { right += a[k].text; k += 1 }
         var l = ai, left = ""
         while l >= 0, isHangulToken(a[l]), l == ai || a[l].range.upperBound == a[l + 1].range.lowerBound { left = a[l].text + left; l -= 1 }
         if koDeterminers.contains(left) { return true }
-        // 词尾的助词一层层去掉（제주 도에：도에 → 도 → 也是助词，什么都不剩）
+        // Strip trailing particles layer by layer (제주 도에: 도에 → 도 → also a particle, nothing left)
         var stem = right
         for _ in 0..<3 {
             if koParticleSet.contains(stem) { stem = ""; break }
@@ -1036,31 +1132,32 @@ enum CorrectionRules {
         if koPredicateStems.contains(where: { stem.hasPrefix($0) }) && stem.count <= 4 { return true }
         return stem.count >= 2 && koEndings.contains(where: { stem.hasSuffix($0) && stem.count > $0.count })
     }
-    /// 数词、指示冠词（后面跟着量词、名词时分开写）
+    /// Numerals and demonstrative determiners (written apart from a following counter or noun)
     private static let koDeterminers: Set<String> = Set("한 두 세 네 몇 다섯 여섯 일곱 여덟 아홉 열 스무 첫 이 그 저 이런 그런 저런 어떤 무슨 모든 각 온 새 헌".split(separator: " ").map(String.init))
-    /// 依存名词、量词
+    /// Bound nouns and counters
     private static let koBoundNouns: Set<String> = Set("""
         수 것 거 게 때 데 줄 뿐 번 개 명 분 시 살 장 잔 권 대 등 중 쪽 편 적 채 만큼 대로 정도 동안 다음 뒤 앞 위 안 밖 마리 가지 번째 개월 년 달 주 일
         """.split(whereSeparator: \.isWhitespace).map(String.init))
-    /// 补助动词、하다 / 되다、이다、있다 / 없다 变化后的开头（后面最多再接三个字）
+    /// Beginnings of auxiliary verbs and of 하다 / 되다, 이다, 있다 / 없다 forms (followed by at most three more characters)
     private static let koPredicateStems: [String] = """
         하 해 했 할 한 합 되 돼 됐 될 된 됩 입니 이에 이었 이야 있 없 싶 드리 드릴 드려 드렸 드립 주세 주고 주면 줘 줄게 줄래 줬 줍 주시 주십 봐 볼게 볼래 봤 봅 보세 보고 보면 보자 보시 보십
         놓 놔 놨 둬 두고 버리 버려 버렸 같
         """.split(whereSeparator: \.isWhitespace).map(String.init)
-    /// 两个字以上的动词、形容词词尾（一个字的 다、요、자 这些名字里也常见：요기요、전자，不按它们算）
+    /// Verb / adjective endings of two or more characters (one-character ones like 다, 요, 자 are common in names too, 요기요, 전자, so
+    /// they aren't used)
     private static let koEndings: [String] = """
         습니다 니다 어요 아요 여요 해요 세요 네요 지요 는데 은데 던데 지만 려고 면서 니까 어서 아서 해서 게요 을게 래요 을래 겠다 었다 았다 였다 했다
         었어 았어 였어 했어 거든 잖아 는다 군요 더라
         """.split(whereSeparator: \.isWhitespace).map(String.init)
 
-    /// a[r] 是不是它那一小句里全部的字（标点不算）
+    /// Whether a[r] is all of its clause (punctuation aside)
     static func wholeClause(_ a: [Token], _ r: Range<Int>, clause: [Int]) -> Bool {
         guard !r.isEmpty, r.upperBound <= a.count, clause[r.lowerBound] >= 0 else { return false }
         let c = clause[r.lowerBound]
         return a.indices.allSatisfy { k in r.contains(k) || clause[k] != c || a[k].kind == .punct }
     }
 
-    /// 一个假名、韩文写的词（中间不隔空格；只有假名字母、ー、韩文）
+    /// One word written in kana or Hangul (no spaces inside; only kana letters, ー and Hangul)
     static func isOneKanaWord(_ a: [Token], _ r: Range<Int>) -> Bool {
         guard !r.isEmpty, r.upperBound <= a.count else { return false }
         return r.allSatisfy { k in
@@ -1069,20 +1166,20 @@ enum CorrectionRules {
         }
     }
 
-    /// 假名字母（平假名、片假名；・ ー ゛ 这类符号不算）
+    /// Kana letters (hiragana, katakana; symbols like ・ ー ゛ don't count)
     static func isKanaLetter(_ u: Unicode.Scalar) -> Bool { (0x3041...0x3096).contains(u.value) || (0x30A1...0x30FA).contains(u.value) }
     static func isHiragana(_ u: Unicode.Scalar) -> Bool { (0x3041...0x3096).contains(u.value) }
     static func isKatakanaLetter(_ u: Unicode.Scalar) -> Bool { (0x30A1...0x30FA).contains(u.value) }
     static func isHangul(_ u: Unicode.Scalar) -> Bool { (0xAC00...0xD7AF).contains(u.value) }
     static func hasKanaLetter(_ s: String) -> Bool { s.unicodeScalars.contains(where: isKanaLetter) }
-    /// 汉字（含 々）
+    /// Han characters (including 々)
     static func isHanScalar(_ u: Unicode.Scalar) -> Bool {
         switch u.value {
         case 0x3005, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF, 0x20000...0x2FA1F: return true
         default: return false
         }
     }
-    /// 一个字：汉字、假名字母、长音 ー、韩文（・ 这类间隔号、标点不算）
+    /// One letter: Han, a kana letter, the long-vowel mark ー, Hangul (interpuncts like ・ and punctuation don't count)
     static func isLetterToken(_ t: Token) -> Bool {
         t.kind == .han && t.text.unicodeScalars.allSatisfy { isHanScalar($0) || isKanaLetter($0) || $0.value == 0x30FC || isHangul($0) }
     }
@@ -1090,13 +1187,16 @@ enum CorrectionRules {
         t.kind == .han && t.text.unicodeScalars.allSatisfy { isKatakanaLetter($0) || $0.value == 0x30FC }
     }
     private static func isHangulToken(_ t: Token) -> Bool { t.kind == .han && t.text.unicodeScalars.allSatisfy(isHangul) }
-    /// 间隔号（克里斯・哥伦布）：带前后的字时不跨过它
+    /// Interpuncts (克里斯・哥伦布): surrounding characters aren't taken across them
     static func isDot(_ t: Token) -> Bool { t.text == "・" || t.text == "゠" }
 
-    /// 一小句（按句号、逗号、顿号、引号分开）是哪种：有中文才用的字（简体字和中文的虚词：们、这、说、你、她、吗、欢……，日语的新字体里不用）
-    /// 的是中文；有平假名的是日语；都没有的（只有汉字：斉藤部長、日系新聞）跟着同一句话里别的小句走——别的小句里有日语、没有中文，就算日语。
-    /// 小句末尾单独一个语气助词（好的ね、真的の）不算平假名：中文聊天里常这么写。中文句子里引的日语（她说了一句ありがとう）、夹的“の”
-    /// （这个の用法）、片假名的牌子名、ー、・ 都不算日语；汉字多的日语（株式会社日系新聞社の記者）算
+    /// What kind a clause is (clauses split at full stops, commas, enumeration commas and quotes): one with characters only Chinese uses
+    /// (simplified characters and Chinese function words: 们, 这, 说, 你, 她, 吗, 欢…, not used in Japanese shinjitai) is Chinese; one with
+    /// hiragana is Japanese; one with neither (only Han: 斉藤部長, 日系新聞) follows the other clauses of the same sentence: if they have
+    /// Japanese and no Chinese, it counts as Japanese.
+    /// A lone sentence-final particle at the end of a clause (好的ね, 真的の) doesn't count as hiragana: Chinese chat often writes it that
+    /// way. Japanese quoted in a Chinese sentence (她说了一句ありがとう), a stray "の" (这个の用法), katakana brand names, ー and ・ don't make
+    /// it Japanese; Han-heavy Japanese (株式会社日系新聞社の記者) does
     enum ClauseKind { case japanese, chinese, neutral }
     static func clauseKind(_ s: Substring) -> ClauseKind {
         var hira: [Unicode.Scalar] = [], last: Unicode.Scalar?
@@ -1109,18 +1209,21 @@ enum CorrectionRules {
         return hira.isEmpty ? .neutral : .japanese
     }
     static func isJapaneseText(_ s: String) -> Bool { clauseKind(s[...]) == .japanese }
-    /// 中文才用的字：常用的简体字（和日语新字体不同的）、中文的虚词、繁体中文常用而日语不用的字。
-    /// 每个字都核对过日语的常用词里不用（后、應、學、會、這 在 皇后、慶應、國學院、會津、這う 里用；喝、吃、聊 在 恐喝、吃音、聊か 里用：都不放）
+    /// Characters only Chinese uses: common simplified characters (differing from Japanese shinjitai), Chinese function words, and
+    /// characters common in Traditional Chinese but not used in Japanese.
+    /// Each was checked against common Japanese words (后, 應, 學, 會, 這 appear in 皇后, 慶應, 國學院, 會津, 這う; 喝, 吃, 聊 in 恐喝,
+    /// 吃音, 聊か: all left out)
     private static let chineseOnly: Set<Unicode.Scalar> = Set("""
         们这么吗呢吧啊呀嘛哦嗯啥咱你她很跟说话还给让对为时过个现发经动问题样开关车东应该专业门见长头实谱种习书买卖读认识记讲谢请访试课词语论设计订许诉证评议调谈谁员质赞费购贵资账货贴钱银铁错键锁镜页顺预领颜风飞饭馆马鸟鱼龙齐历场报处备复导层岁带帮广张录态总战户换无显杂权极构标树档气汉济测热爱环电简线结统继续网联听脑节药虽视觉贝负财转软输边运进选递适邮钟间闻阅队阶际难须频驾验
         师欢您从两儿几怎哪啦哈码鸡汤块亿
         們麼嗎說沒讓對發經樣關專實來裡
         """.unicodeScalars.filter { !$0.properties.isWhitespace })
-    /// 句子里分小句的符号
+    /// Characters that split a sentence into clauses
     private static let clauseBreaks: Set<Character> = Set("。．.！!？?，,、；;：:\n「」『』“”\"()（）【】")
 
-    /// 每个词在不在贴进去的那几句话里（从后往前找：输入框里前面已经有一句一模一样的话时，刚贴进去的是后面那句），
-    /// 所在的那一小句是不是日语（clauseKind；只有汉字的小句跟着同一句话里别的小句走），在第几个小句里（不在贴进去的话里是 -1）
+    /// For each word: whether it's in the pasted sentences (searched from the end: if the field already has an identical sentence earlier,
+    /// the one just pasted is the later one), whether its clause is Japanese (clauseKind; Han-only clauses follow the other clauses of the
+    /// same sentence), and which clause it's in (-1 if not in the pasted text)
     static func speechMarks(_ a: [Token], baseline: String, speech: [String]) -> (inSpeech: [Bool], japanese: [Bool], clause: [Int]) {
         var inSpeech = [Bool](repeating: false, count: a.count), japanese = inSpeech
         var clauseOf = [Int](repeating: -1, count: a.count), nextClause = 0
@@ -1128,7 +1231,7 @@ enum CorrectionRules {
         for line in speech.reversed() where line.count >= 2 {
             guard let r = baseline.range(of: line, options: .backwards, range: baseline.startIndex..<upTo)
                 ?? baseline.range(of: line, options: .backwards) else { continue }
-            // 一小句一小句地看
+            // Clause by clause
             var clauses: [(range: Range<String.Index>, kind: ClauseKind)] = []
             var lo = r.lowerBound, i = r.lowerBound
             while i <= r.upperBound {
@@ -1153,12 +1256,13 @@ enum CorrectionRules {
         return (inSpeech, japanese, clauseOf)
     }
 
-    /// 韩文去掉了一个空格的地方：没改的那几段里，原来两个韩文字之间有空格、现在挨着。返回（原来左边那个字的下标，现在左边那个字的下标）
+    /// Where a space was removed in Korean: in the unchanged stretches, two Hangul characters that had a space between them now touch.
+    /// Returns (index of the left character before, index of the left character now)
     static func spaceJoins(_ a: [Token], _ b: [Token], _ hs: [(Range<Int>, Range<Int>)]) -> [(Int, Int)] {
         var out: [(Int, Int)] = []
         var i = 0, j = 0
         func scan(until ai: Int) {
-            // a[i..<ai] 和 b[j..<…] 一一对上（没改的一段）
+            // a[i..<ai] and b[j..<…] match one to one (an unchanged stretch)
             while i + 1 < ai, j + 1 < b.count {
                 if isHangulToken(a[i]), isHangulToken(a[i + 1]), a[i].range.upperBound < a[i + 1].range.lowerBound,
                    b[j].range.upperBound == b[j + 1].range.lowerBound {
@@ -1175,14 +1279,17 @@ enum CorrectionRules {
         return out
     }
 
-    /// 模型给的词后面带着敬称（斎藤さん、김민수 씨）：裁掉，学名字本身。from、to：发出去的那一处。规则（不列具体的词）：
-    /// - 这一处要有假名、韩文（中文的“君”“様”是名字的一部分：王昭君、邓丽君）；
-    /// - 敬称是用户新加的（from 里没有）：from 里已经有名字本身时返回名字本身（它在 from 里，收词时会被拒：用户只是加了个敬称，
-    ///   斎藤に → 斎藤さんに），没有时原样返回；
-    /// - 韩文的 씨、님 跟名字之间隔着空格（김민수 씨、박지성 님，依存名词的写法）；连着写的是词（선생님、고객님、아저씨），不裁；
-    /// - 日语：裁完还剩 2 个字以上、里面有汉字或片假名（名字：斎藤、トム）、不以 お / ご 开头（お父さん、お客様、ご主人様 是词）；
-    ///   “君”只在前面是假名时裁（トム君；王昭君 这样前面是汉字的可能是名字本身）。
-    ///   一个字的（奥さん、赤ちゃん、王様、模様；森さん 这样一个字的姓也一样）和只有平假名的（みなさん）不裁
+    /// A model term followed by an honorific (斎藤さん, 김민수 씨): trim it and learn the name itself. from, to: the pair that was sent.
+    /// Rules (no word lists):
+    /// - the pair must have kana or Hangul (in Chinese, "君" and "様" are part of the name: 王昭君, 邓丽君);
+    /// - the honorific was newly added by the user (not in from): if from already has the bare name, return the bare name (it's in from,
+    ///   so it gets rejected when terms are accepted: the user only added an honorific, 斎藤に → 斎藤さんに); otherwise return it unchanged;
+    /// - Korean 씨 and 님 are separated from the name by a space (김민수 씨, 박지성 님, written as bound nouns); written together they're
+    ///   words (선생님, 고객님, 아저씨) and aren't trimmed;
+    /// - Japanese: at least 2 characters left after trimming, with Han or katakana in them (names: 斎藤, トム), not starting with お / ご
+    ///   (お父さん, お客様, ご主人様 are words);
+    ///   "君" is trimmed only after kana (トム君; after Han, as in 王昭君, it may be part of the name).
+    ///   One character left (奥さん, 赤ちゃん, 王様, 模様; also one-character surnames like 森さん) or hiragana only (みなさん): not trimmed
     static func trimHonorific(_ term: String, from: String, to: String) -> String {
         guard (from + to).unicodeScalars.contains(where: { isKanaLetter($0) || isHangul($0) }) else { return term }
         for h in ["さん", "さま", "様", "くん", "君", "ちゃん", "씨", "님"] where term.hasSuffix(h) {
@@ -1192,17 +1299,17 @@ enum CorrectionRules {
             if h == "씨" || h == "님" { return raw.last?.isWhitespace == true ? stem : term }
             guard stem.count >= 2, stem.unicodeScalars.contains(where: { isHanScalar($0) || isKatakanaLetter($0) }),
                   !stem.hasPrefix("お"), !stem.hasPrefix("ご") else { return term }
-            // 君：前面是汉字时也可能是名字的一部分（日语句子里说到 王昭君），只在前面是假名时裁（トム君）
+            // 君: after Han it may be part of the name (王昭君 mentioned in a Japanese sentence), so it's only trimmed after kana (トム君)
             if h == "君", !(stem.unicodeScalars.last.map(isKanaLetter) ?? false) { return term }
             return stem
         }
         return term
     }
 
-    /// 拉丁字母的词（GLM、Wispr Flow、Claude Code）
+    /// Latin-script words (GLM, Wispr Flow, Claude Code)
     private static func judgeLatin(old: [Token], new: [Token], term: String, from: String, b: [Token], start: Int, in final: String) -> Verdict? {
         guard new.count <= 3, term.contains(where: \.isLetter) else { return nil }
-        // 拉长的字（coool、SOOOO）不是词
+        // Stretched words (coool, SOOOO) aren't words
         guard !new.contains(where: { hasStretchedLetter($0.text) }) else { return nil }
         let oldText = old.map(\.text).joined()
         let oldKey = soundKey(oldText), newKey = soundKey(term)
@@ -1211,28 +1318,35 @@ enum CorrectionRules {
         let langs = spellLanguages(for: final[line])
         let lineHasHan = final[line].contains(where: isCompact)
         let atStart = startsSentence(b, start, in: final)
-        // 改成的写法特意写成了专有名词的样子：全大写（lead → LED、cause → COS），或者在句子中间首字母大写 / 中间有大写
-        // （feed → Fed、Run → Ran 这样的名字）。这时不按口语缩读、不规则变化、双写辅音这些看（以前的 s es ed ing 照旧）
+        // The fix is deliberately written like a proper noun: all caps (lead → LED, cause → COS), or capitalized / with inner capitals
+        // mid-sentence (names like feed → Fed, Run → Ran). Then spoken contractions, irregular forms and doubled consonants aren't considered
+        // (the old s es ed ing still apply)
         let styled = isAllCaps(term) || new.enumerated().contains { n, t in
             (n > 0 || !atStart) && (isCapitalized(t.text) || hasInnerCapital(t.text))
         }
-        // 改成的全是口语的缩读（want to → wanna、gon na → gonna、let me → lemme）：是口语写法，不是新词
-        // （拼写检查多半不认识它们，以前会被当成“拿不准”问模型、或者第二次就学进去）
+        // The fix is all spoken contractions (want to → wanna, gon na → gonna, let me → lemme): a colloquial spelling, not a new word
+        // (the spell checker mostly doesn't know them, so they used to be treated as "unsure" and sent to the model, or learned the second time)
         if !styled, new.allSatisfy({ colloquialForms.contains($0.text.lowercased().replacingOccurrences(of: "’", with: "'")) }) { return nil }
-        // 一个英文普通词改成了别的字母拼的常见缩写或者它的复数（lead → LED、leads → LEDs）：是换了个词，不是认错，不学也不问。
-        // 只改大小写的（ceo → CEO、aws → AWS、Ids → IDs）照旧按下面的办法学：用户在教识别器把缩写写成大写。
-        // 原来的就是缩写的（CPU → GPU、PDF → PNG）也照旧：可能是认错了一个字母，先记着
+        // An ordinary English word changed to a common acronym spelled with other letters, or its plural (lead → LED, leads → LEDs): a
+        // different word, not a misrecognition; neither learned nor asked about.
+        // Case-only changes (ceo → CEO, aws → AWS, Ids → IDs) are still learned as below: the user is teaching the recognizer to capitalize
+        // the acronym.
+        // If the original is already an acronym (CPU → GPU, PDF → PNG), also as before: maybe one misheard letter, remembered first
         if !isAllCaps(oldText), old.count == 1, new.count == 1, oldKey != newKey, isCommonAcronym(new[0].text),
            !commonAcronyms.contains(oldKey), isKnownWord(oldText.lowercased(), ["en"]) { return nil }
-        // 英文名字换成另一种常见拼法（Steven → Stephen、Sara → Sarah、John → Jon、Sofia → Sophia）：念起来一样（nameKey）、
-        // 拼法也像，改成的是词典里的人名（首字母大写才认得、小写不认得）。两种拼法都很常见，改一次说明不了这个人用哪种，
-        // 不能强行学一个：不当场学，也不问模型；同一对（原来的, 改成的）第二次出现才学（Outcome.pairKeyed）。
-        // 不管在句首、句中、句末都一样（以前要靠系统认出它是人名，换个位置就认不出来）。
-        // 改成的拼法词典不认得的（Rose → Roz、Jake → Jaik）不走这条，照旧问模型。
-        // 只看英文词典：两边都是英文词典里的名字（首字母大写才认得、小写不认得）。原来的是普通词的不算（Cloud → Claude 是把名字
-        // 听成了普通词，照旧按下面的办法学；Mark → Marc、Rob → Robb 也是这样），原来的不在词典里的也不算
-        // （Pariss → Paris 是打错了一个大家都认识的名字）；这一行别的语言的词典认得它的不算（德语名词也是首字母大写：Fater → Vater、Hause → Haus）。
-        // 两边都是三个字母以上、只有字母（I'm → Im、Cc → Ck 不算），星期、月份、节日不算（Mundy → Monday、Christmass → Christmas）
+        // An English name changed to another common spelling (Steven → Stephen, Sara → Sarah, John → Jon, Sofia → Sophia): sounds the same
+        // (nameKey), spelled similarly, and the fix is a name in the dictionary (known only capitalized, not lowercase). Both spellings are
+        // common, and one fix doesn't say which one this person uses, so don't force one: not learned on the spot and the model isn't asked;
+        // learned when the same pair (original, fixed) shows up a second time (Outcome.pairKeyed).
+        // The same at the start, middle or end of a sentence (it used to rely on the system recognizing a name, which failed in other
+        // positions).
+        // Fixes the dictionary doesn't know (Rose → Roz, Jake → Jaik) don't take this path and still go to the model.
+        // English dictionary only: both sides are names in the English dictionary (known only capitalized, not lowercase). Not when the
+        // original is an ordinary word (Cloud → Claude is a name heard as an ordinary word, learned as below; so are Mark → Marc, Rob → Robb),
+        // nor when the original isn't in the dictionary (Pariss → Paris is a typo of a well-known name); nor when another language's
+        // dictionary for this line knows it (German nouns are capitalized too: Fater → Vater, Hause → Haus).
+        // Both sides three or more letters, letters only (not I'm → Im, Cc → Ck); not weekdays, months or holidays (Mundy → Monday,
+        // Christmass → Christmas)
         let w0 = old.count == 1 ? old[0].text : "", w1 = new.count == 1 ? new[0].text : ""
         if let langs, w0.count >= 3, w1.count >= 3, w0.allSatisfy(\.isLetter), w1.allSatisfy(\.isLetter), isCapitalized(w0), isCapitalized(w1),
            !calendarWords.contains(w1.lowercased()), !holidays.contains(w1.lowercased()),
@@ -1242,14 +1356,15 @@ enum CorrectionRules {
             return Verdict(term: term, from: from, sure: false, pairKeyed: true, noModel: true)
         }
         if oldKey == newKey {
-            // 只改了大小写 / 空格：新的写法要有明显的专有名词样子（glm → GLM、Open AI → OpenAI、github → GitHub、k 8 s → k8s、
-            // fig ma → Figma）；“the → The”“not → NOT”这类不学。中文句子中间特意把一个普通词改成首字母大写（cursor → Cursor）：先记着
+            // Only case / spaces changed: the new spelling must clearly look like a proper noun (glm → GLM, Open AI → OpenAI, github → GitHub,
+            // k 8 s → k8s, fig ma → Figma); things like "the → The" or "not → NOT" aren't learned. An ordinary word deliberately capitalized in
+            // the middle of a Chinese sentence (cursor → Cursor): remembered first
             let joined = new.count < old.count
             var shaped = false, deliberate = false, modelOnly = false
             for t in new {
                 let w = t.text
                 if isCodeIdentifier(w) {
-                    deliberate = true   // getUserById：代码里的名字，拿不准（以前直接学，是确定的那些里唯一学错的）
+                    deliberate = true   // getUserById: a code identifier, unsure (it used to be learned directly: the only wrong one among the sure ones)
                 } else if hasInnerCapital(w) {
                     shaped = true
                 } else if isAllCaps(w), w.count >= 3, !isKnownWord(w.lowercased(), langs) {
@@ -1261,8 +1376,8 @@ enum CorrectionRules {
                     else if lineHasHan, isRareWord(w) { shaped = true }          // claude → Claude
                     else if lineHasHan, !atStart { deliberate = true }           // cursor → Cursor
                 } else if joined, w.count >= 3, !w.contains(where: \.isUppercase), old.allSatisfy({ $0.kind == .word }), !isKnownWord(w, langs) {
-                    // 几个词连成一个全小写的生词（red is → redis、F F Mpeg → ffmpeg）：以前直接扔，现在拿不准、问模型
-                    // （直接学的话 a lot → alot、hot fix → hotfix 也会学进去）
+                    // Several words joined into one unknown all-lowercase word (red is → redis, F F Mpeg → ffmpeg): used to be dropped, now unsure and
+                    // sent to the model (learning them directly would also learn a lot → alot, hot fix → hotfix)
                     modelOnly = true
                 }
             }
@@ -1271,63 +1386,69 @@ enum CorrectionRules {
             return deliberate ? Verdict(term: term, from: from, sure: false) : nil
         }
         if oldKey.contains(where: \.isNumber), newKey.contains(where: \.isNumber) {
-            // 两边都带数字。数变了（Q3 → Q4、v1.2 → v1.3），或者是“数 + 单位”（10am → 10pm、20MB → 20GB）：改的是数或者单位，不是词
+            // Digits on both sides. The number changed (Q3 → Q4, v1.2 → v1.3), or it's "number + unit" (10am → 10pm, 20MB → 20GB): the number or
+            // unit changed, not a word
             let sameDigits = oldKey.filter(\.isNumber) == newKey.filter(\.isNumber)
             guard sameDigits, let first = term.first, !first.isNumber else { return nil }
-            // 数没变、字母变了（JRM-4 → GLM-4、Kwen3 → Qwen3）：按字母部分判断，学的是带数字的整个写法。字母太少的（B2B → B2C）不学
+            // Same number, different letters (JRM-4 → GLM-4, Kwen3 → Qwen3): judged on the letters, and the whole spelling with digits is
+            // learned. Too few letters (B2B → B2C): not learned
             let oldLetters = oldKey.filter(\.isLetter), newLetters = newKey.filter(\.isLetter)
             guard oldLetters.count >= 3, newLetters.count >= 3 else { return nil }
             let caps = term.filter(\.isLetter).allSatisfy(\.isUppercase)
             let like = similar(oldLetters, newLetters, acronym: caps) && !(caps && commonAcronyms.contains(oldLetters))
             return Verdict(term: term, from: from, sure: like)
         }
-        // 只是加减了词尾（Config → Configs、Todo → Todos、HTTP → HTTPS），或者换了个不规则的变化（ran → run、children → child）、
-        // 双写辅音（stopped → stop、running → run）：不是换了个词
+        // Only an ending added or removed (Config → Configs, Todo → Todos, HTTP → HTTPS), an irregular form swapped (ran → run,
+        // children → child), or a doubled consonant (stopped → stop, running → run): not a different word
         if isInflection(oldKey, newKey, irregular: !styled) { return nil }
-        // 连字符前面一样、只换了后面一截（USB-A → USB-C）：换的是型号，不是词
+        // Same before the hyphen, only the part after it changed (USB-A → USB-C): a model variant changed, not a word
         if let o = oldText.lastIndex(of: "-"), let n = term.lastIndex(of: "-"),
            oldText[..<o].lowercased() == term[..<n].lowercased() { return nil }
-        var strong = false   // 样子上就是专有名词
-        var weak = false     // 证据不够：先记着，再见到一次才学
+        var strong = false   // looks like a proper noun
+        var weak = false     // not enough evidence: remember it, learn when seen again
         for (n, t) in new.enumerated() {
             let w = t.text
-            if calendarWords.contains(w.lowercased()) { continue }   // 星期、月份：换了一天而已
-            if isCodeIdentifier(w) { weak = true; continue }   // getUserById：拿不准
+            if calendarWords.contains(w.lowercased()) { continue }   // weekdays, months: just a different day
+            if isCodeIdentifier(w) { weak = true; continue }   // getUserById: unsure
             if hasInnerCapital(w) || (isAllCaps(w) && w.count >= 2) || hasLetterAndDigit(w) { strong = true; continue }
             let unknown = w.count >= 3 && w.allSatisfy(\.isLetter) && !isKnownWord(w, langs)
             if isCapitalized(w), w.count >= 3 {
-                // 首字母大写：拼写检查不认识的（Wispr、Vercel），或者不在句首、系统认得出是名字的，算专有名词。
-                // 中文句子里的：不是常用英文词的（Claude、Typeless、Gemini）算专有名词；是常用词的（Modal、Preview、Bot、Cursor）
-                // 和星期、月份只算“证据不够”——转写自己也会把普通英文词写成大写（Boat、Tablet、Model），光凭大写不够
+                // Capitalized: counts as a proper noun if the spell checker doesn't know it (Wispr, Vercel), or if it's not at the start of a sentence
+                // and the system recognizes it as a name.
+                // In a Chinese sentence: words that aren't common English words (Claude, Typeless, Gemini) count as proper nouns; common words (Modal,
+                // Preview, Bot, Cursor) and weekdays / months are only "not enough evidence": transcription itself capitalizes ordinary English words
+                // too (Boat, Tablet, Model), so capitals alone aren't enough
                 let inSentence = n > 0 || !atStart
-                if unknown, !lineHasHan, !inSentence { weak = true }   // 英文句子的句首本来就大写：可能只是打错了（Their → Theyre）
+                if unknown, !lineHasHan, !inSentence { weak = true }   // the start of an English sentence is capitalized anyway: maybe just a typo (Their → Theyre)
                 else if unknown || (inSentence && isName(t.range, in: final, line: line)) { strong = true }
                 else if lineHasHan { if isRareWord(w) { strong = true } else { weak = true } }
             } else if unknown {
-                weak = true   // 拼写检查不认识的小写词：也可能是打错了、打到一半
+                weak = true   // a lowercase word the spell checker doesn't know: could also be a typo or half typed
             }
         }
         guard strong || weak else { return nil }
         let acronym = isAllCaps(term) && term.allSatisfy(\.isLetter) && oldText.allSatisfy(\.isLetter)
         var sure = strong && similar(oldKey, newKey, acronym: acronym)
-        // 原来的是个大家都认识的缩写（CPU、PDF、CEO）：转写多半没认错，是用户改主意了
+        // The original is a well-known acronym (CPU, PDF, CEO): transcription most likely got it right and the user changed their mind
         if acronym, commonAcronyms.contains(oldKey) { sure = false }
         return Verdict(term: term, from: from, sure: sure)
     }
 
-    /// 节日（小写）：词典里也是首字母大写才认得，但不是人名（Christmass → Christmas 不按名字的拼法学）
+    /// Holidays (lowercase): the dictionary also knows them only capitalized, but they aren't names (Christmass → Christmas isn't learned
+    /// as a name spelling)
     private static let holidays: Set<String> = ["christmas", "easter", "halloween", "thanksgiving", "hanukkah", "ramadan", "diwali",
                                                 "passover", "valentine", "valentines", "xmas", "lent", "advent", "pentecost", "eid"]
 
-    /// 常见的缩写（CEO、LED），或者它的复数（LEDs、CPUs）：大写的字母都在、在 commonAcronyms 里
+    /// A common acronym (CEO, LED) or its plural (LEDs, CPUs): all the capital letters present, and in commonAcronyms
     static func isCommonAcronym(_ w: String) -> Bool {
         let stem = w.hasSuffix("s") && w.dropLast().allSatisfy(\.isUppercase) ? String(w.dropLast()) : w
         return stem.count >= 2 && stem.allSatisfy { $0.isUppercase && $0.isLetter } && commonAcronyms.contains(stem.lowercased())
     }
 
-    /// 英文名字念出来的样子（比较拼法不同的同一个名字用：Steven / Stephen → stfn，Sara / Sarah → sr，Mark / Marc → mrk）。
-    /// 照 Metaphone 的几条：ph → f、ck / q → k、c 在 e i y 前念 s 否则 k、z → s、v → f、x → ks、th 算一个音；
-    /// 去掉开头以外的元音（y 算元音）和不在元音前的 h、w，连着重复的只留一个
+    /// How an English name sounds (to compare different spellings of the same name: Steven / Stephen → stfn, Sara / Sarah → sr,
+    /// Mark / Marc → mrk).
+    /// A few Metaphone rules: ph → f, ck / q → k, c → s before e i y and k otherwise, z → s, v → f, x → ks, th is one sound;
+    /// vowels after the first letter (y counts as a vowel) and h, w not before a vowel are dropped, and repeats collapsed to one
     static func nameKey(_ w: String) -> String {
         var s = w.lowercased()
         for (a, b) in [("ph", "f"), ("ck", "k"), ("th", "0"), ("q", "k"), ("x", "ks"), ("z", "s"), ("v", "f")] {
@@ -1347,7 +1468,7 @@ enum CorrectionRules {
         return String(out)
     }
 
-    /// 常见的缩写（小写）：转写认它们很准，把它们换成别的缩写多半是改主意
+    /// Common acronyms (lowercase): transcription gets them right, so changing one to another acronym is most likely a change of mind
     private static let commonAcronyms: Set<String> = Set("""
         cpu gpu ram rom ssd hdd usb lan wan vpn vpc dns cdn ssh sso ftp tcp udp rpc ip id ui ux qa pr mr pm hr ai ml llm gpt api sdk jdk
         cli gui ide url uri pdf png jpg gif svg csv xml json html css sql http https aws gcp ios mac pc tv dvd cd os db vm ci kb mb gb tb
@@ -1355,18 +1476,20 @@ enum CorrectionRules {
         ceo cto cfo coo cmo vp okr kpi roi b2b b2c faq diy eta fyi asap usa uk eu un nba nfl bbc cnn fbi cia nasa mba phd rpg bi ar vr
         """.split(whereSeparator: \.isWhitespace).map(String.init))
 
-    /// a、b（soundKey：小写、只有字母数字）是不是同一个英文词的不同变化：
-    /// - 加减词尾 s es ed ing（Config → Configs、HTTP → HTTPS，以前就有）；
-    /// - “辅音 + 元音 + 辅音”结尾的双写末尾的辅音再加 ed ing（stop → stopped、run → running；er 不算：run → runner、plan → planner 是另一个词）；
-    /// - 去掉末尾的 e 再加 ed ing、或者加 d（make → making、use → used）；末尾的 y 换成 ies ied（city → cities、try → tried）；
-    /// - 不规则的动词、复数（ran → run、went → go、children → child），见 irregularForms。
-    /// irregular 为 false 时只看第一条（以前就有的）：改成的写法特意写成了专有名词的样子（LED、Fed、Ran），见 judgeLatin 的 styled
+    /// Whether a and b (soundKey: lowercase, letters and digits only) are forms of the same English word:
+    /// - an ending s es ed ing added / removed (Config → Configs, HTTP → HTTPS; the original rule);
+    /// - a "consonant + vowel + consonant" ending doubling its last consonant before ed ing (stop → stopped, run → running; not er:
+    ///   run → runner, plan → planner are other words);
+    /// - a final e dropped before ed ing, or d added (make → making, use → used); a final y becoming ies ied (city → cities, try → tried);
+    /// - irregular verbs and plurals (ran → run, went → go, children → child), see irregularForms.
+    /// With irregular false only the first rule applies (the original one): the fix is deliberately written like a proper noun (LED, Fed,
+    /// Ran), see styled in judgeLatin
     static func isInflection(_ a: String, _ b: String, irregular: Bool = true) -> Bool {
         guard a != b else { return false }
         for (base, form) in [(a, b), (b, a)] {
             for suffix in ["s", "es", "ed", "ing"] where form == base + suffix { return true }
             guard irregular else { continue }
-            // 只在“辅音 + 元音 + 辅音”结尾时双写（和 VoiceInk 的一样：stop、run、plan；add → added 不是双写）
+            // Double only after a "consonant + vowel + consonant" ending (stop, run, plan; add → added isn't doubled)
             let l = Array(base)
             if l.count >= 3, !"aeiouwxy".contains(l[l.count - 1]), "aeiou".contains(l[l.count - 2]), !"aeiou".contains(l[l.count - 3]) {
                 for suffix in ["ed", "ing"] where form == base + String(l[l.count - 1]) + suffix { return true }
@@ -1383,8 +1506,9 @@ enum CorrectionRules {
         return irregularForms[a].map { !$0.isDisjoint(with: irregularForms[b] ?? []) } ?? false
     }
 
-    /// 常见的不规则动词、名词复数：每行是同一个词的几种写法（一个写法可以在几行里：lay 是 lie 的过去式，也是 lay 本身）。
-    /// 只列常用的，宁可少列：不在表里的照旧按别的规则判断
+    /// Common irregular verbs and noun plurals: each line holds the forms of one word (a form may be on several lines: lay is the past
+    /// tense of lie, and also lay itself).
+    /// Only common ones, erring on listing fewer: anything not listed is judged by the other rules
     private static let irregularForms: [String: Set<Int>] = {
         let groups = """
             be is am are was were been being|have has had|do does did done|go goes went gone|run ran|come came|become became
@@ -1408,26 +1532,26 @@ enum CorrectionRules {
         return out
     }()
 
-    /// 口语的缩读写法（小写）：改成它们是口语化，不是新词
+    /// Spoken contractions (lowercase): changing to them makes it colloquial, not a new word
     private static let colloquialForms: Set<String> = Set("""
         wanna gonna gotta kinda sorta lemme gimme dunno outta lotta oughta hafta hasta tryna gotcha betcha whatcha
         shoulda coulda woulda musta cuz coz cos 'cause y'all ya'll ain't innit c'mon dontcha didja wassup sup
         """.split(whereSeparator: \.isWhitespace).map(String.init))
 
-    /// 中文（章伟、智谱）。日文假名、韩文不处理：读音比不了
+    /// Chinese (章伟, 智谱). Japanese kana and Korean aren't handled here: pronunciation can't be compared
     private static func judgeHan(old: [Token], new: [Token], from: String, in final: String, baseline: String, lines: LineCache) -> Verdict? {
         guard new.count <= 6, new.allSatisfy({ $0.kind == .han && isHan($0.text) }) else { return nil }
         let oldKey = syllables(old.map(\.text).joined()).map(fuzzy).joined()
         let newKey = syllables(new.map(\.text).joined()).map(fuzzy).joined()
         guard !newKey.isEmpty else { return nil }
-        // 读音一样（平翘舌、前后鼻音不分）的照旧按下面的办法；读音不一样的只看是不是“读音相近”（见 judgeNearHan），
-        // 不相近的是换了个说法
+        // Same pronunciation (not telling flat from retroflex, or front from back nasals): handled as below, as before; different
+        // pronunciation: only checked for "similar sound" (see judgeNearHan), and if not similar it's just different wording
         guard oldKey == newKey else { return judgeNearHan(old: old, new: new, from: from, in: final, lines: lines) }
         let lo = new[0].range.lowerBound, hi = new[new.count - 1].range.upperBound
         let line = lineAround(lo, in: final)
-        // 改的地方落在一个人名 / 地名 / 机构名里：学整个名字（只改了“张”也学“章伟”）。
-        // 例外：名字是系统分词本来就认得的词（上海），原来的也是个普通的词（伤害）——一个词换成另一个同音的词，不学；
-        // 原来的不是词（中官村 → 中关村）才是认错了
+        // The change falls inside a person / place / organization name: learn the whole name (even if only "张" changed, learn "章伟").
+        // Exception: the name is a word the system segmenter already knows (上海) and the original is also an ordinary word (伤害): one word
+        // swapped for a homophone, not learned; only if the original isn't a word (中官村 → 中关村) was it misrecognized
         if let name = nameRange(covering: lo..<hi, in: final, line: line), (2...6).contains(final[name].count) {
             if insideOrdinaryWord(name, in: final, line: line) {
                 let oldLo = old[0].range.lowerBound, oldHi = old[old.count - 1].range.upperBound
@@ -1435,13 +1559,16 @@ enum CorrectionRules {
             }
             return Verdict(term: String(final[name]), from: from, sure: true)
         }
-        // 不是名字：只换一个字的多半是改错别字（在 → 再、他门 → 他们），不学。
-        // 换上去的是一个普通的词（涉及 → 设计、回忆 → 会议）也不学：这是中文里的 model → modal，学了会把另一个词带偏
-        // （系统分词认得的词算普通词）。换上去的全是虚词、代词这类字（作的 → 做得、以为 → 一位、门再 → 们在）：改的是语法，不学。
-        // 剩下的（质朴 → 智谱）先记着，第二次改成它才学：系统分词不认得的两个字，可能是专有名词，也可能只是相邻两个词各占一个字
-        // （趣勘 → 去看、盖玩 → 改完），本机分不出来；专有名词会被反复改对，碎片不会
-        // 只换了一个字、不是虚字、换上去的字不在系统分词认得的词里（越之暗面 → 月之暗面、剪影 → 剪映）：本机只知道这一个字，
-        // 判断不了；能问模型时把带前后几个字的这一处送去（见 modelPairs），问不了就和以前一样不学
+        // Not a name: a single-character swap is most likely a typo fix (在 → 再, 他门 → 他们), not learned.
+        // A swap to an ordinary word (涉及 → 设计, 回忆 → 会议) isn't learned either: it's the Chinese model → modal, and learning it would
+        // skew another word (words the system segmenter knows count as ordinary). Swaps to only function words, pronouns and the like
+        // (作的 → 做得, 以为 → 一位, 门再 → 们在) fix grammar, not learned.
+        // The rest (质朴 → 智谱) is remembered and learned the second time it's fixed: two characters the segmenter doesn't know may be a
+        // proper noun, or just one character each from two adjacent words (趣勘 → 去看, 盖玩 → 改完), which can't be told apart locally; a
+        // proper noun gets fixed again and again, fragments don't
+        // A single character swapped, not a function character, and not part of a word the segmenter knows (越之暗面 → 月之暗面,
+        // 剪影 → 剪映): locally only that one character is known, so it can't be judged; when the model can be asked, this change is sent with
+        // a few characters around it (see modelPairs), otherwise not learned, as before
         if new.count == 1, old.count == 1, !(new[0].text.first.map(functionChars.contains) ?? false),
            !insideOrdinaryWord(lo..<hi, in: final, line: line) {
             return Verdict(term: String(final[lo..<hi]), from: from, sure: false, modelOnly: true)
@@ -1451,40 +1578,47 @@ enum CorrectionRules {
         return Verdict(term: String(final[lo..<hi]), from: from, sure: false)
     }
 
-    /// 读音相近、不完全一样的中文替换（例：“这目前怎么今天没来呀” → “铮沐剑一怎么今天没来呀”，zhe mu qian → zheng mu jian yi）。
-    /// 识别器把没听过的名字认成读音相近的常用字，还常常吞掉或多出一个音节，读音一样的那条规则抓不到。
-    /// 这一档放进来的改动比读音一样的多得多（随手改的错别字、换个词也常常读音相近），所以一律拿不准、从不当场学，
-    /// 而且只收看起来像一个新词的那一段：
-    /// - 读音相近按 nearSound 算；换上去的要 2 到 6 个汉字，原来的也全是汉字；
-    /// - 这一段的两头不能切开系统分词的词（我不知道 里的“不知”：切开了“知道”）；
-    /// - 这一段不能整个由系统分词认得的词（两个字以上的）和虚字拼成（一个、的时候、英文：都是普通词；
-    ///   铮沐剑一 分成 铮|沐|剑一，“铮”“沐”不是词也不是虚字，留下）；
-    /// - 两头的字不能是虚字、也不能是 looseChars 里的常用单字（以前说、的时候、最好；末尾的“一”除外：剑一、浩一 这样的名字常见），
-    ///   末尾也不能是 tailChars 里的补语、方位字（写完、群里）；
-    /// - 里面要有连着两个以上系统分词切成单字的字（铮|沐、智|谱：系统不认得的新词），或者是系统认成人名、姓单独切开的（刘|建国）。
-    /// 名字也一样拿不准（系统的人名 / 地名识别在这里不可靠：英文市场 会被认成地名），不当场学。
-    /// 拿不准的（sure: false）：能问模型时把这一处交给模型（和 质朴 → 智谱 一样走 modelPairs，只发这一小处），
-    /// 问不了、模型没回答时同一对（原来的, 改成的）第二次出现才学（见 Outcome.pairKeyed）。
-    /// 只加进词表（交给识别的提示），不记“原来的 → 改成的”的替换：“这目前还不行”里的“这目前”不能被换掉
+    /// Chinese replacements with similar but not identical pronunciation (for example: "这目前怎么今天没来呀" → "铮沐剑一怎么今天没来呀",
+    /// zhe mu qian → zheng mu jian yi).
+    /// The recognizer turns unfamiliar names into similar-sounding common characters, often dropping or adding a syllable, which the
+    /// same-pronunciation rule can't catch.
+    /// This tier lets in far more changes than same-pronunciation (casual typo fixes and rewordings often sound similar too), so all of
+    /// them are unsure and never learned on the spot, and only the stretch that looks like one new word is taken:
+    /// - similar sound per nearSound; the new side must be 2 to 6 Han characters, and the original all Han too;
+    /// - neither end of the stretch may split a system-segmenter word ("不知" in 我不知道 splits "知道");
+    /// - the stretch may not consist entirely of segmenter words (two or more characters) and function characters (一个, 的时候, 英文: all
+    ///   ordinary words; 铮沐剑一 splits into 铮|沐|剑一, and “铮”“沐” are neither words nor function characters, so it stays);
+    /// - the characters at either end may not be function characters or common single characters from looseChars (以前说, 的时候, 最好;
+    ///   except a final "一": names like 剑一、浩一 are common), and the end may not be a complement or locative from tailChars (写完, 群里);
+    /// - it must contain two or more consecutive characters the segmenter splits off singly (铮|沐, 智|谱: new words the system doesn't
+    ///   know), or be a name the system recognizes with the surname split off (刘|建国).
+    /// Names are just as unsure (the system's person / place recognition is unreliable here: 英文市场 gets tagged as a place) and aren't
+    /// learned on the spot.
+    /// Unsure (sure: false): when the model can be asked, the change goes to it (through modelPairs like 质朴 → 智谱, sending only this
+    /// small piece); if it can't be asked or doesn't answer, it's learned when the same pair (original, fixed) shows up a second time (see
+    /// Outcome.pairKeyed).
+    /// Only added to the dictionary (a hint for recognition), no "original → fixed" replacement recorded: "这目前" in "这目前还不行" must
+    /// not be replaced
     private static func judgeNearHan(old: [Token], new: [Token], from: String, in final: String, lines: LineCache) -> Verdict? {
         guard (2...6).contains(new.count), old.allSatisfy({ $0.kind == .han && isHan($0.text) }),
               nearSound(old.map(\.text).joined(), new.map(\.text).joined()) else { return nil }
         let lo = new[0].range.lowerBound, hi = new[new.count - 1].range.upperBound
         let function = { (t: Token) in t.text.first.map { functionChars.contains($0) || looseChars.contains($0) } ?? false }
-        // 两头是虚字、或者自己就能当一个词用的常用单字（末尾的“一”除外）；末尾是补语、方位字的（写完、帮到、群里）
+        // Either end is a function character or a common single character that works as a word on its own (except a final "一"); or the end
+        // is a complement or locative (写完, 帮到, 群里)
         let tail = new[new.count - 1].text.first.map(tailChars.contains) ?? false
         guard !function(new[0]), !(function(new[new.count - 1]) && new[new.count - 1].text != "一"), !tail else { return nil }
         let part = lines.window(final, around: lo..<hi)
         let words = lines.words(final, part)
-        // 切开了系统分词的一个词
+        // Splits a system-segmenter word
         guard !words.contains(where: { ($0.lowerBound < lo && $0.upperBound > lo) || ($0.lowerBound < hi && $0.upperBound > hi) }) else { return nil }
-        // 整个由普通词（两个字以上）和虚字拼成
+        // Made entirely of ordinary words (two or more characters) and function characters
         let inside = words.filter { $0.lowerBound >= lo && $0.upperBound <= hi }
         guard !inside.allSatisfy({ final[$0].count >= 2 || (final[$0].first.map(functionChars.contains) ?? false) }) else { return nil }
-        // 得像一个系统分词不认得的新词：里面有连着两个以上系统分词切成单字、又不是虚字（也不是 looseChars）的字
-        // （铮|沐|剑一、智|谱、通|义|千|问）；只有一个单字的多半是一个普通的字加一个普通的词（看|一下、能|不能、造|轮子），
-        // 带着 最、更、会 这类字的多半是两个常用单字（最|好、会|更）。
-        // 人名例外：系统认成人名、以常见的姓开头、姓单独切开的（刘|建国）
+        // Must look like a new word the segmenter doesn't know: two or more consecutive characters it splits off singly that aren't function
+        // characters (or looseChars) (铮|沐|剑一, 智|谱, 通|义|千|问); a single one is most likely an ordinary character plus an ordinary word
+        // (看|一下, 能|不能, 造|轮子), and ones with characters like 最, 更, 会 are most likely two common single characters (最|好, 会|更).
+        // Names are the exception: recognized as a name by the system, starting with a common surname, surname split off (刘|建国)
         let single = inside.map { final[$0].count == 1 && !(final[$0].first.map { functionChars.contains($0) || looseChars.contains($0) } ?? false) }
         let unknownRun = zip(inside, inside.dropFirst()).enumerated().contains { k, p in
             single[k] && single[k + 1] && p.0.upperBound == p.1.lowerBound
@@ -1495,19 +1629,23 @@ enum CorrectionRules {
         return Verdict(term: String(final[lo..<hi]), from: from, sure: false, pairKeyed: true)
     }
 
-    /// 自己就能当一个词用、系统分词常单独切出来的常用单字（副词、能愿动词、介词、量词）：读音相近那一档里，
-    /// 两头是它们、或者“不认得的单字”全是它们的，多半是两个普通的字（最好、会跟、才会、想要），不是新词。只在 judgeNearHan 里用
+    /// Common single characters that work as words on their own and that the segmenter often splits off (adverbs, modal verbs,
+    /// prepositions, measure words): in the similar-sound tier, a stretch with them at either end, or whose "unknown single characters" are
+    /// all these, is most likely two ordinary characters (最好, 会跟, 才会, 想要), not a new word. Used only in judgeNearHan
     private static let looseChars = Set<Character>("最更会能想要去先跟才只太够刚从向对让用拿个两几每各些啥加")
-    /// 读音相近那一档里末尾不收的补语、方位字（写完、帮到、试下、群里、贴上、拿出、想起、删掉）：结尾是它们的多半是动补、方位短语。
-    /// 成、中、光 不放进来（写成、改成 会漏网）：名字常以它们结尾（志成、建中、国光），放进来这些名字读音相近时就学不到了
+    /// Complements and locatives not accepted at the end in the similar-sound tier (写完, 帮到, 试下, 群里, 贴上, 拿出, 想起, 删掉): a
+    /// stretch ending in one is most likely a verb-complement or locative phrase.
+    /// 成, 中, 光 aren't included (so 写成, 改成 slip through): names often end in them (志成, 建中, 国光), and including them would stop those
+    /// names from being learned when they sound similar
     private static let tailChars = Set<Character>("完到下里上出起掉")
 
     private static let functionChars = Set<Character>("的地得在再做作他她它们门是事有又一以已位为了着过吗呢吧啊么这那哪你我也都就还很不没把被给和与或而但")
 
-    // MARK: 词的样子
+    // MARK: Word shapes
 
-    /// 代码里的名字：小写开头、中间有两处以上从小写换到大写（getUserById、setValueForKey）。iPhone、iOS、eBay、macOS 只有一处，不算；
-    /// 只有开头一个小写字母、紧接着大写的是品牌的写法（iPadOS、iPhoneSE、jQueryUI），也不算
+    /// Code identifiers: start lowercase, with two or more lowercase-to-uppercase switches inside (getUserById, setValueForKey). iPhone,
+    /// iOS, eBay, macOS have only one and don't count; a single leading lowercase letter followed directly by capitals is a brand spelling
+    /// (iPadOS, iPhoneSE, jQueryUI) and doesn't count either
     static func isCodeIdentifier(_ w: String) -> Bool {
         guard w.first?.isLowercase == true else { return false }
         if w.count >= 2, w[w.index(after: w.startIndex)].isUppercase { return false }
@@ -1538,12 +1676,13 @@ enum CorrectionRules {
         w.contains(where: \.isLetter) && w.contains(where: \.isNumber)
     }
 
-    /// 像密码、密钥、编号，不像型号、产品名的写法。按空格分开的每一段看，只看字母和数字混着的段
-    /// （GPT-5、M3、iOS17、B2B、k8s、Qwen2.5-72B-Instruct 这类型号不算）：
-    /// - 有连着 4 位以上的数字（PROJ-1234、abc2024、Tiger2024x；RTX4090 这种型号也一起放弃，宁可漏学）；
-    /// - 数字一共 4 位以上、或者整段 12 个字以上，又没有一截是 3 个以上字母的词（ab12-cd34、x9-k2-f8-q1-z7）；
-    ///   有这样的词的是带版本号、参数量的型号（Llama-3.1-70B）；
-    /// - 中间不断开的一截里字母、数字混着 12 个以上（sk9fJ2kd83jFx），或者字母、数字来回换了 4 截以上（P4ssw0rd、3f9a2b7c、a1b2c3）
+    /// Looks like a password, key or ID number rather than a model or product name. Each space-separated segment is checked, only those
+    /// mixing letters and digits (model names like GPT-5, M3, iOS17, B2B, k8s, Qwen2.5-72B-Instruct don't count):
+    /// - 4+ consecutive digits (PROJ-1234, abc2024, Tiger2024x; model names like RTX4090 are given up too, better to miss them);
+    /// - 4+ digits in total, or 12+ characters in the segment, with no part that's a word of 3+ letters (ab12-cd34, x9-k2-f8-q1-z7);
+    ///   ones with such a word are model names with versions or parameter counts (Llama-3.1-70B);
+    /// - an unbroken run of 12+ mixed letters and digits (sk9fJ2kd83jFx), or letters and digits alternating in 4+ runs (P4ssw0rd,
+    ///   3f9a2b7c, a1b2c3)
     static func looksLikeSecret(_ term: String) -> Bool {
         func isLetter(_ c: Character) -> Bool { c.isLetter && !isCompact(c) }
         func isDigit(_ c: Character) -> Bool { c.isASCII && c.isNumber }
@@ -1561,7 +1700,7 @@ enum CorrectionRules {
             if !hasWord, digits >= 4 || word.count >= 12 { return true }
             for piece in pieces where piece.contains(where: isDigit) && piece.contains(where: isLetter) {
                 if piece.count >= 12 { return true }
-                var runs = 0, last: Bool?   // 字母、数字各连成一截，一共几截（B2B、GPT4o 是 3 截，P4ssw0rd 是 5 截）
+                var runs = 0, last: Bool?   // how many runs of letters / digits (B2B, GPT4o have 3, P4ssw0rd has 5)
                 for c in piece where isDigit(c) != last {
                     runs += 1
                     last = isDigit(c)
@@ -1572,7 +1711,8 @@ enum CorrectionRules {
         return false
     }
 
-    /// 系统自带的英文词向量词表（约 5.7 万个常用词，小写；人名、地名、产品名基本不在里面）。有的系统上没有
+    /// The system's built-in English word-embedding vocabulary (about 57,000 common words, lowercase; names, places and products are mostly
+    /// absent). Missing on some systems
     private static let englishWords = NLEmbedding.wordEmbedding(for: .english)
     private static let calendarWords: Set<String> = Set("""
         monday tuesday wednesday thursday friday saturday sunday mon tue tues wed thu thur thurs fri sat sun
@@ -1580,17 +1720,18 @@ enum CorrectionRules {
         jan feb mar apr jun jul aug sep sept oct nov dec
         """.split(whereSeparator: \.isWhitespace).map(String.init))
 
-    /// 常用词表第一次用要读一下（约 0.1 秒）：先在后台读好，别等到主线程上判断时才读
+    /// The common-word list loads on first use (about 0.1 s): load it in the background ahead of time, not on the main thread while judging
     static func warmUp() { _ = isRareWord("a") }
 
-    /// 不是常用的英文词（Claude、Typeless 是；Modal、Preview、Monday 不是）。词表读不到时一律当常用词（不靠这条学）
+    /// Not a common English word (true for Claude, Typeless; false for Modal, Preview, Monday). If the list can't be loaded, everything
+    /// counts as common (nothing is learned through this)
     static func isRareWord(_ w: String) -> Bool {
         let key = w.lowercased()
         guard let englishWords, !calendarWords.contains(key) else { return false }
         return !englishWords.contains(key)
     }
 
-    /// 同一个字母连着三个以上（coool）
+    /// The same letter three or more times in a row (coool)
     static func hasStretchedLetter(_ w: String) -> Bool {
         let c = Array(w.lowercased())
         guard c.count >= 3 else { return false }
@@ -1601,17 +1742,18 @@ enum CorrectionRules {
         return false
     }
 
-    /// 汉字（不含假名、韩文）
+    /// Han characters (not kana or Hangul)
     static func isHan(_ s: String) -> Bool {
         s.unicodeScalars.allSatisfy { u in
             switch u.value {
-            case 0x3005, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF, 0x20000...0x2FA1F: return true   // 3005：々（只有日语用）
+            case 0x3005, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF, 0x20000...0x2FA1F: return true   // 3005: 々 (used only in Japanese)
             default: return false
             }
         }
     }
 
-    /// 系统拼写检查认识的词：langs 里有一种语言认识就算认识。langs 为 nil（见 spellLanguages）时没法判断，一律当认识
+    /// Words the system spell checker knows: known if any language in langs knows it. With langs nil (see spellLanguages) it can't tell,
+    /// so everything counts as known
     static func isKnownWord(_ w: String, _ langs: [String]?) -> Bool {
         guard let langs else { return true }
         let checker = NSSpellChecker.shared
@@ -1622,16 +1764,19 @@ enum CorrectionRules {
         return false
     }
 
-    /// 判断“拼写检查认不认识”时查哪些语言的词典：英文，加上用户说话用的语言（没选就是系统语言）和这一行看起来的语言。
-    /// 其中有用拉丁字母、系统又没有词典的语言（印尼语、马来语…）：这一行的词认不认识没法判断，返回 nil（不靠这条学词）
+    /// Which languages' dictionaries to check for "does the spell checker know it": English, plus the user's spoken language (the system
+    /// language if none was chosen) and the language this line appears to be in.
+    /// If one of them uses Latin letters and has no system dictionary (Indonesian, Malay…), whether this line's words are known can't be
+    /// told: returns nil (nothing is learned through this)
     static func spellLanguages(for line: Substring) -> [String]? {
         let available = NSSpellChecker.shared.availableLanguages
-        // 不用拉丁字母的语言：拼写检查和它们无关
+        // Languages that don't use Latin letters: the spell checker doesn't apply to them
         let nonLatin: Set<String> = ["zh", "ja", "ko", "yue", "ar", "he", "hi", "th", "ru", "uk", "el", "bg", "fa", "ur", "bn", "ta", "te",
                                      "ka", "hy", "mr", "ne", "pa", "gu", "kn", "ml", "si", "km", "lo", "my", "am", "sr", "mk", "be", "kk", "mn"]
         var codes = Transcriber.spokenLanguages
         if codes.isEmpty { codes = Locale.preferredLanguages.compactMap { Locale(identifier: $0).language.languageCode?.identifier } }
-        // 这一行主要是哪种语言（拉丁字母够多才认得准；中英混说的句子会认成中文，不影响）
+        // The line's main language (reliable only with enough Latin letters; mixed Chinese-English sentences come out as Chinese, which is
+        // fine)
         if line.filter({ $0.isLetter && !isCompact($0) }).count >= 12 {
             let recognizer = NLLanguageRecognizer()
             recognizer.processString(String(line))
@@ -1648,7 +1793,8 @@ enum CorrectionRules {
         return out
     }
 
-    /// 这个位置前面是不是一句话的开头（前面没有词，或者是句末标点 / 换行）：句首的大写不说明问题
+    /// Whether this position starts a sentence (no word before it, or sentence-final punctuation / a line break): a capital at the start
+    /// proves nothing
     private static func startsSentence(_ b: [Token], _ i: Int, in s: String) -> Bool {
         guard i > 0 else { return true }
         let prev = b[i - 1]
@@ -1678,12 +1824,14 @@ enum CorrectionRules {
         names(in: s, line: line).contains { $0.overlaps(r) }
     }
 
-    /// judgeNearHan 用的系统分词、人名：只看改动前后同一句里最多 20 个字（不是整行、整个输入框：一行几万字时每 0.7 秒
-    /// 重切一遍太慢），一次 corrections() 里同一段只算一次
+    /// System segmentation and names for judgeNearHan: only up to 20 characters around the change within the same sentence (not the whole
+    /// line or field: re-segmenting a line of tens of thousands of characters every 0.7 s is too slow), each stretch computed once per
+    /// corrections()
     final class LineCache {
         private var segmented: [Range<String.Index>: [Range<String.Index>]] = [:]
         private var named: [Range<String.Index>: [Range<String.Index>]] = [:]
-        /// r 前后不跨过换行、句末标点的最多 20 个字（不先找整行：一行几万字时找一遍也要几毫秒）
+        /// Up to 20 characters around r without crossing a line break or sentence-final punctuation (without finding the whole line first: on
+        /// a line of tens of thousands of characters even that takes a few milliseconds)
         func window(_ s: String, around r: Range<String.Index>) -> Range<String.Index> {
             let stops: Set<Character> = ["。", "！", "？", "!", "?", "；", ";"]
             let stop = { (c: Character) in c.isNewline || stops.contains(c) }
@@ -1693,13 +1841,13 @@ enum CorrectionRules {
             while hi < s.endIndex, n < 20, !stop(s[hi]) { hi = s.index(after: hi); n += 1 }
             return lo..<hi
         }
-        /// 只把这一段交给系统，切出来的位置换回 s 里的位置
+        /// Give the system only this stretch, and map the resulting positions back into s
         private func back(_ r: Range<String.Index>, from sub: String, _ s: String, _ part: Range<String.Index>) -> Range<String.Index> {
             let base = part.lowerBound.utf16Offset(in: s)
             return String.Index(utf16Offset: base + r.lowerBound.utf16Offset(in: sub), in: s)
                 ..< String.Index(utf16Offset: base + r.upperBound.utf16Offset(in: sub), in: s)
         }
-        /// 系统分词切成的词（和 segmenterWords 一样按简体还是繁体切）
+        /// Words from the system segmenter (as Simplified or Traditional, like segmenterWords)
         func words(_ s: String, _ part: Range<String.Index>) -> [Range<String.Index>] {
             if let w = segmented[part] { return w }
             let sub = String(s[part])
@@ -1707,7 +1855,7 @@ enum CorrectionRules {
             segmented[part] = w
             return w
         }
-        /// 系统认成人名的（只要人名，不要地名、机构名）
+        /// What the system tags as person names (names only, not places or organizations)
         func people(_ s: String, _ part: Range<String.Index>) -> [Range<String.Index>] {
             if let p = named[part] { return p }
             let sub = String(s[part])
@@ -1728,7 +1876,8 @@ enum CorrectionRules {
         names(in: s, line: line).first { $0.lowerBound <= r.lowerBound && $0.upperBound >= r.upperBound }
     }
 
-    /// 这一段是不是落在系统分词认得的一个词里（两个字以上的词）：是的话它是个普通的词，不是专有名词
+    /// Whether this stretch falls inside a word the system segmenter knows (two or more characters): if so it's an ordinary word, not a
+    /// proper noun
     private static func insideOrdinaryWord(_ r: Range<String.Index>, in s: String, line: Range<String.Index>) -> Bool {
         let tokenizer = NLTokenizer(unit: .word)
         tokenizer.string = s
@@ -1740,9 +1889,10 @@ enum CorrectionRules {
         return inside
     }
 
-    // MARK: 读音 / 拼写有多像
+    // MARK: How alike the sound / spelling is
 
-    /// 比较用的写法：汉字换成不带声调的拼音，只留小写字母和数字（“章伟” → zhangwei，“Wispr Flow” → wisprflow）
+    /// Comparison key: Han characters become toneless pinyin, keeping only lowercase letters and digits ("章伟" → zhangwei,
+    /// "Wispr Flow" → wisprflow)
     static func soundKey(_ s: String) -> String {
         let m = NSMutableString(string: s)
         CFStringTransform(m, nil, kCFStringTransformToLatin, false)
@@ -1750,7 +1900,7 @@ enum CorrectionRules {
         return (m as String).lowercased().filter { $0.isLetter || $0.isNumber }
     }
 
-    /// 一个字一个音节的拼音（不带声调）：“智谱” → ["zhi", "pu"]；拉丁字母的词原样算一个
+    /// Pinyin, one syllable per character (toneless): "智谱" → ["zhi", "pu"]; a Latin-script word counts as one, unchanged
     static func syllables(_ s: String) -> [String] {
         let m = NSMutableString(string: s)
         CFStringTransform(m, nil, kCFStringTransformToLatin, false)
@@ -1758,7 +1908,7 @@ enum CorrectionRules {
         return (m as String).lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
     }
 
-    /// 平翘舌、前后鼻音不分（按音节：声母 zh/ch/sh，韵尾 ng）
+    /// Ignore flat / retroflex and front / back nasal differences (per syllable: initials zh/ch/sh, final ng)
     private static func fuzzy(_ syllable: String) -> String {
         var s = syllable
         for (a, b) in [("zh", "z"), ("ch", "c"), ("sh", "s")] where s.hasPrefix(a) { s = b + s.dropFirst(2) }
@@ -1766,14 +1916,16 @@ enum CorrectionRules {
         return s
     }
 
-    /// 两串汉字读音相近、但不完全一样（judgeNearHan 用；完全一样的走 judgeHan 原来的办法）。按音节一一对上，算相近要同时满足：
-    /// - 两边音节数最多差一个；差一个时长的那边去掉一个音节再对（每个位置都试，有一种对法满足就算）——识别器常吞掉或多出一个音节
-    ///   （这目前 → 铮沐剑一 多了“一”）；
-    /// - 对上的至少两对，每一对都得是一样（fuzzy 之后）或者相近（nearSyllable）的，一对完全不像的都不能有
-    ///   （一钱水 / 以前说：shui、shuo 不像；这木头 / 这目前：tou、qian 不像）；
-    /// - 至少一对一样、至少一对相近：全都只是“有点像”的不算；全都一样、只多 / 少一个音节的（然后它 → 让他：ran = rang、ta = ta，
-    ///   少了 hou）多半是换了个说法，也不算。
-    /// 例：zhe mu qian / zheng mu jian yi：zhe≈zheng、mu=mu、qian≈jian，多出 yi —— 算相近
+    /// Two Han strings that sound similar but not identical (for judgeNearHan; identical ones take judgeHan's original path). Syllables
+    /// are matched one to one, and "similar" needs all of:
+    /// - syllable counts differ by at most one; if by one, drop one syllable from the longer side and match (trying every position; any
+    ///   match that passes counts): the recognizer often drops or adds a syllable
+    ///   (这目前 → 铮沐剑一 adds "一");
+    /// - at least two matched pairs, each the same (after fuzzy) or similar (nearSyllable), with no pair completely unlike
+    ///   (一钱水 / 以前说: shui, shuo unlike; 这木头 / 这目前: tou, qian unlike);
+    /// - at least one pair the same and at least one similar: all merely "somewhat alike" doesn't count; all the same with just one
+    ///   syllable more / less (然后它 → 让他: ran = rang, ta = ta, hou missing) is most likely a rewording and doesn't count either.
+    /// Example: zhe mu qian / zheng mu jian yi: zhe≈zheng, mu=mu, qian≈jian, plus an extra yi: similar
     static func nearSound(_ a: String, _ b: String) -> Bool {
         let x = syllables(a).map(fuzzy), y = syllables(b).map(fuzzy)
         guard x.count == a.count, y.count == b.count, x != y, abs(x.count - y.count) <= 1, min(x.count, y.count) >= 2 else { return false }
@@ -1791,7 +1943,8 @@ enum CorrectionRules {
         return false
     }
 
-    /// 两个音节（fuzzy 过的）念起来相近：声母一样、韵母相近，或者韵母一样、声母相近。两样都不一样的不算
+    /// Two syllables (after fuzzy) sound similar: same initial and similar final, or same final and similar initial. Both different
+    /// doesn't count
     private static func nearSyllable(_ p: String, _ q: String) -> Bool {
         let (ip, fp) = splitSyllable(p), (iq, fq) = splitSyllable(q)
         if ip == iq { return nearFinal(fp, fq) }
@@ -1799,43 +1952,48 @@ enum CorrectionRules {
         return false
     }
 
-    /// 声母、韵母（fuzzy 过的：zh ch sh 已经是 z c s）；y、w 当声母，没有声母的（an、e）声母是空的
+    /// Initial and final (after fuzzy: zh ch sh are already z c s); y and w count as initials, and syllables without one (an, e) have an
+    /// empty initial
     private static func splitSyllable(_ s: String) -> (initial: String, final: String) {
         guard s.count >= 2, let f = s.first, "bpmfdtnlgkhjqxrzcsyw".contains(f) else { return ("", s) }
         return (String(f), String(s.dropFirst()))
     }
 
-    /// 相近的声母（只列识别器常混的几组）：j q x、z c s（加上 fuzzy 就是 zh ch sh 也在里面）、b p、d t、g k、n l、f h、r l
+    /// Similar initials (only groups the recognizer often confuses): j q x, z c s (with fuzzy, zh ch sh too), b p, d t, g k, n l, f h, r l
     private static let nearInitials = ["jqx", "zcs", "bp", "dt", "gk", "nl", "fh", "rl"]
     private static func nearInitial(_ a: String, _ b: String) -> Bool {
         guard let x = a.first, let y = b.first, x != y else { return false }
         return nearInitials.contains { $0.contains(x) && $0.contains(y) }
     }
 
-    /// 相近的韵母：多 / 少一个鼻音韵尾（e / en、a / an、i / in、ia / ian、u / un；fuzzy 已经把 -ng 并成 -n，所以 e / eng、i / ing
-    /// 也算），另外 ian / ie。别的不算（ao / ou、ai / ei 这些听错的少，放进来容易把换了个说法的也算进去）
+    /// Similar finals: one more / fewer nasal ending (e / en, a / an, i / in, ia / ian, u / un; fuzzy already folds -ng into -n, so
+    /// e / eng, i / ing count too), plus ian / ie. Nothing else (ao / ou, ai / ei are rarely misheard, and including them would let
+    /// rewordings in)
     private static func nearFinal(_ a: String, _ b: String) -> Bool {
         guard a != b else { return false }
         if a + "n" == b || b + "n" == a { return true }
         return Set([a, b]) == ["ian", "ie"]
     }
 
-    /// 念出来像的字母（缩写是一个字母一个字母念的）：韵母一样的（B P D T E G C V Z；A J K H；F S X…），或者声母一样的（G / J）
+    /// Letters that sound alike (acronyms are spelled out letter by letter): same vowel sound (B P D T E G C V Z; A J K H; F S X…), or
+    /// same initial sound (G / J)
     private static let letterGroups = ["bpdtegcvz", "ajkh", "mn", "lr", "fsx", "iy", "quw", "gj", "cs", "kq"]
 
-    /// 像不像同一个词被听错了。
-    /// - 缩写（JRM / GLM）：三到五个字母、长度一样、至少一个字母没变，变了的每一对都得是念起来像的字母。别的都不算像
-    /// - 四个字母以内的词：最多差一个字母
-    /// - 再长的：改动不到一半（Whisper → Wispr、cloud code → Claude Code 算像；Monday → Tuesday、Claude → Codex 不算）；
-    ///   或者字母差得多、念起来却像（Tablets → Typeless、Shorvane → Sirven）：开头的辅音一样，辅音骨架最多差三分之一
+    /// Whether it looks like the same word misheard.
+    /// - Acronyms (JRM / GLM): three to five letters, same length, at least one letter unchanged, and every changed pair must be letters
+    ///   that sound alike. Nothing else counts as alike
+    /// - Words of up to four letters: at most one letter different
+    /// - Longer ones: less than half changed (Whisper → Wispr, cloud code → Claude Code are alike; Monday → Tuesday, Claude → Codex
+    ///   aren't); or letters far apart but sounding alike (Tablets → Typeless, Shorvane → Sirven): same leading consonant, and consonant
+    ///   skeletons at most a third apart
     static func similar(_ a: String, _ b: String, acronym: Bool) -> Bool {
         let x = Array(a), y = Array(b)
         let longest = max(x.count, y.count)
         guard longest > 0 else { return false }
         if acronym {
-            // 开头少认了一个字母（LM → GLM）
+            // One letter missed at the start (LM → GLM)
             if y.count == x.count + 1, (3...5).contains(y.count), Array(y.dropFirst()) == x { return true }
-            // 两个字母的缩写（ID → IP、GB → TB）证据太少；别的长度不一样的是换了个词
+            // Two-letter acronyms (ID → IP, GB → TB) are too little evidence; other length differences mean a different word
             guard x.count == y.count, (3...5).contains(x.count) else { return false }
             let changed = zip(x, y).filter { $0 != $1 }
             return changed.count < x.count && changed.allSatisfy { p in letterGroups.contains { $0.contains(p.0) && $0.contains(p.1) } }
@@ -1850,8 +2008,8 @@ enum CorrectionRules {
         return Double(distance(p, q)) / longer <= 0.34
     }
 
-    /// 辅音骨架：去掉元音，念起来相近的辅音并成一个（b/p、d/t、g/k/c/q、v/f、z/s），连着重复的只留一个。
-    /// “tablets” → tplts，“typeless” → tpls，“shorvane” / “sirven” → srfn
+    /// Consonant skeleton: drop vowels, fold similar-sounding consonants into one (b/p, d/t, g/k/c/q, v/f, z/s), and collapse repeats.
+    /// “tablets” → tplts, “typeless” → tpls, “shorvane” / “sirven” → srfn
     static func skeleton(_ key: String) -> String {
         var s = key
         let digraphs = [("ph", "f"), ("ck", "k"), ("sh", "s"), ("ch", "s"), ("th", "t"), ("wh", "w"), ("qu", "k"),
@@ -1882,12 +2040,13 @@ enum CorrectionRules {
         return prev[b.count]
     }
 
-    /// 网页里的输入框读出来常带不换行空格、零宽字符（和粘贴时一样的那几个，见 AX.zeroWidth）：换成普通的再比
+    /// Text read from web text fields often has no-break spaces and zero-width characters (the same ones as when pasting, see
+    /// AX.zeroWidth): normalize them before comparing
     static func clean(_ s: String) -> String {
         AX.withoutZeroWidth(s.replacingOccurrences(of: "\u{00A0}", with: " ")).replacingOccurrences(of: "\r\n", with: "\n")
     }
 
-    /// session.md 里说的话（一行一句）：不要操作行（“> 点击 …”）和最后那句读法说明
+    /// The spoken lines in session.md (one sentence per line): without action lines ("> Click …") and the closing note on how to read it
     static func speechLines(session text: String) -> [String] {
         var out: [String] = []
         for para in text.components(separatedBy: "\n\n") {
@@ -1901,7 +2060,7 @@ enum CorrectionRules {
     }
 }
 
-/// 自动粘贴之后盯着输入框，看用户把哪些词改了（见文件开头的说明）
+/// Watches the text field after an auto-paste to see which words the user changes (see the notes at the top of the file)
 final class CorrectionLearner {
     static let shared = CorrectionLearner()
 
@@ -1912,28 +2071,31 @@ final class CorrectionLearner {
         let speech: [String]
         let chunks: [String]
         let startedAt: Double
-        /// 这段话是哪个录制的（.corrections.json 记在这里；自测、结果卡片里没有）、什么时候贴的
+        /// Which recording this text came from (.corrections.json is written there; none in self-tests or the result card) and when it was
+        /// pasted
         var dir: URL? = nil
         var pastedAt = Date()
         var element: AXUIElement?
         var baseline: String?
-        /// 最后读到的一版、什么时候读的，以及这一版从什么时候起没再变过（按过键就从按键后的下一次读取重新算）
+        /// The last version read, when it was read, and since when it hasn't changed (a keypress restarts this from the next read after it)
         var last = ""
         var lastReadAt = 0.0
         var unchangedSince = 0.0
         var misses = 0
-        /// 输入框读得到、但里面空了（不是读不到）：发出去了
+        /// The field can be read but is empty (not unreadable): it was sent
         var cleared = false
-        /// 按回车那一下读到的一版（发送前的最后内容）；之后内容又变了就作废
+        /// The version read at the Return keypress (the last content before sending); void if the content changes afterwards
         var sent: String?
-        /// 最近一次打进这段话里的按键（回车除外）的时间
+        /// Time of the latest keypress (other than Return) typed into this text
         var lastKeyAt = 0.0
-        /// 刚按的键，还不知道是不是打在这段话里：下一次读到这段话还在，才算（记进 lastKeyAt）；读到输入框空了 / 读不到了，
-        /// 说明这一下是发出去之后按的（开始打下一句、关窗口），不算——不然刚加进去的词会被当成“没法核对”拿掉
+        /// A keypress not yet known to be in this text: it counts (into lastKeyAt) only if the next read still finds the text; if the field
+        /// reads empty / unreadable, the key was pressed after sending (starting the next message, closing the window) and doesn't count,
+        /// otherwise words just added would be removed as "can't be confirmed"
         var pendingKeyAt = 0.0
-        /// 每次按键、每次回车时的读取都加一：读输入框要一点时间，读的过程中它变了，说明读到的可能已经不是最新的
+        /// Incremented on every keypress and every Return read: reading the field takes a moment, and a change during the read means what was
+        /// read may already be stale
         var seq = 0
-        /// 已经拿去“边改边学”过的那一版（同一版不重复算）
+        /// The version already used for learning while editing (the same version isn't evaluated twice)
         var evaluated: String?
     }
 
@@ -1944,115 +2106,129 @@ final class CorrectionLearner {
     private var timer: DispatchSourceTimer?
     private var keyMonitor: Any?
     private var returnHandledAt = 0.0
-    /// 一次跟踪里学词的情况（只在主线程用）
+    /// Learning state for one tracking (main thread only)
     private struct Learning {
-        /// 这次跟踪里加进词表、现在还在的词（按加的先后），和每个词加的时候改了什么（拿掉 / 撤销时照着改回去）
+        /// Words added to the dictionary during this tracking that are still there (in the order added), and what adding each one changed
+        /// (reverted on removal / undo)
         var added: [Vocabulary.LearnedAdd] = []
-        /// “已加入词表”提示上现在列着的词（提示正显示着，或者排着队等胶囊空下来）
+        /// Words currently listed in the "Added to dictionary" notice (showing now, or queued until the pill is free)
         var announced: [String] = []
-        /// 撤销过 / 删过的词，现在在胶囊上问着的（“把 GLM 加入词表？”）
+        /// Undone / deleted words currently being asked about on the pill ("Add GLM to your dictionary?")
         var asking: [String] = []
-        /// 提示已经收起了的词（说过“已加入”的、问过的），和这次点了撤销的：这次跟踪里不再提第二遍
+        /// Words whose notice is already gone (announced as "Added", or asked about) and words undone this time: not mentioned again during
+        /// this tracking
         var past: Set<String> = []
-        /// 最后一次算的是哪一版（App 退出时拿它把还没定下来的词定下来，见 settleNow）
+        /// The version evaluated last (used to finalize tentative words when the app quits, see settleNow)
         var baseline = "", final = "", speech: [String] = []
-        /// 加进去的词原来被认成了什么（看它是不是被改回去了、换成了别的词）
+        /// What each added word was originally recognized as (to see whether it was changed back or replaced by another word)
         var from: [String: String] = [:]
-        /// 每个词加进去时的那一版文字和它在里面的位置（第几个词）：之后看那个位置上变成了什么
+        /// The text version when each word was added and its position in it (word index): later, check what that position has become
         var spots: [String: (text: String, at: Int)] = [:]
-        // 问后台模型（见 askModel）
-        /// 正在等回答；回答前又有新的要问（等这次回来再问）
+        // Asking the backend model (see askModel)
+        /// Waiting for an answer; something new to ask came up before it arrived (asked once this one returns)
         var inFlight = false, requery = false
-        /// 问过的那几处（同样的不再问）
+        /// Pairs already asked (the same ones aren't asked again)
         var sentPairs: [String] = []
-        /// 这次跟踪里问了几次（最多 maxQueries 次）；正在等的那次问了什么、什么时候问的（App 退出时还没回来的也记进 .corrections.json）
+        /// How many times this tracking asked (at most maxQueries); what the pending query asked and when (one still out when the app quits
+        /// is recorded in .corrections.json too)
         var sentCount = 0
         var inFlightPairs: [(from: String, to: String)] = []
         var inFlightAt = Date()
-        /// 模型说要学的词 → 那一处原来是什么
+        /// Words the model said to learn → what that spot originally was
         var modelAccepted: [String: String] = [:]
-        /// 模型说不学的拿不准的词：这次跟踪里不再问，退回本机的老办法时也不学
+        /// Unsure words the model said not to learn: not asked again during this tracking, and not learned when falling back to the old local
+        /// way either
         var modelSaidNo: Set<String> = []
-        /// declined：没有模型回答、连不上、超时：这次跟踪按本机的老办法（再见到一次才学）；
-        /// blocked：后台拒了（没登录、套餐、版本、限流）：拿不准的这次都不学，也不再问。
-        /// 后台说这次发的不对（400、413）不算：那几处不学，改了别处还可以问
+        /// declined: no model answer, no connection, or a timeout: this tracking uses the old local way (learn when seen again);
+        /// blocked: the backend refused (not signed in, plan, version, rate limit): no unsure words are learned this time, and no more asking.
+        /// The backend saying the request was bad (400, 413) doesn't count: those pairs aren't learned, but edits elsewhere can still be asked
         var modelDeclined = false, modelBlocked = false
-        /// 结算时还在等回答：等回答回来再结算（记下结算时能不能确认最后一版）
+        /// Still waiting for an answer at settling: settle once it comes back (recording whether the last version could be confirmed at
+        /// settling)
         var settleConfirmed: Bool?
-        /// 问了什么、回了什么（.corrections.json 记）
+        /// What was asked and answered (recorded in .corrections.json)
         var queries: [[String: Any]] = []
-        /// 结算时还在等回答：这段话是哪个录制的（回答回来、结算时写 .corrections.json）
+        /// Still waiting for an answer at settling: which recording this text came from (.corrections.json is written when the answer arrives
+        /// and settling finishes)
         var settleRecord: CorrectionRecord.Info?
     }
-    /// App 退出时马上结算，不等模型的回答（见 settleNow）
+    /// Settle right away when the app quits, without waiting for the model's answer (see settleNow)
     private var settlingNow = false
-    /// 正在算哪一次跟踪（evaluate 里提示当场显示时，状态还没存回 learning）
+    /// Which tracking is being evaluated (when evaluate shows a notice on the spot, the state isn't saved back to learning yet)
     private var evaluating: Int?
 
-    /// 开着“帮助改进”：学词关着也跟踪输入框，只为了写修改记录。自测里设 recordsOverride
+    /// "Help improve Say Here" is on: track the field even with learning off, just to write the correction records. Self-tests set
+    /// recordsOverride
     static var recordsForContribute: Bool { recordsOverride ?? Contribute.enabled }
     nonisolated(unsafe) static var recordsOverride: Bool?
 
-    /// 能不能问后台模型：
-    /// - 用户至少开着一样云端功能（云端转写，或者整理）：两样都关了（选了本机转写、关了整理），改了什么一律留在本机；
-    /// - 和整理一样要云端能用（登录了、套餐允许、版本不太旧）；
-    /// - 最近 10 分钟里后台没说过限流（429）。
-    /// 自测里设 modelAvailableOverride（限流那条照样看）、换掉 learnWordsCall
+    /// Whether the backend model can be asked:
+    /// - the user has at least one cloud feature on (cloud transcription, or cleanup): with both off (on-device transcription chosen,
+    ///   cleanup off), every edit stays on this Mac;
+    /// - the cloud must be usable, as for cleanup (signed in, the plan allows it, the version isn't too old);
+    /// - the backend hasn't reported rate limiting (429) in the last 10 minutes.
+    /// Self-tests set modelAvailableOverride (the rate-limit check still applies) and replace learnWordsCall
     static var modelAvailable: Bool {
         if Date() < modelBackoffUntil { return false }
         if let o = modelAvailableOverride { return o }
         guard cloudFeatureOn(mode: CloudTranscriber.mode, cleanup: TranscriptPolisher.enabled) else { return false }
         return CloudGate.allowed && (!Features.account || AuthToken.read() != nil)
     }
-    /// 用户开着至少一样云端功能：云端转写，或者整理
+    /// The user has at least one cloud feature on: cloud transcription, or cleanup
     static func cloudFeatureOn(mode: String, cleanup: Bool) -> Bool { mode == "cloud" || cleanup }
     nonisolated(unsafe) static var modelAvailableOverride: Bool?
-    /// 后台说限流（429）之后，所有输入框都先别问，到这个时候再说
+    /// After the backend reports rate limiting (429), don't ask for any field until this time
     nonisolated(unsafe) static var modelBackoffUntil = Date.distantPast
     static let backoffAfterRateLimit: TimeInterval = 600
-    /// 一次跟踪里最多问几次模型（在文档里长时间改来改去时，每停手一次、改动的那几处变了就会再问）
+    /// Max model queries per tracking (when editing a document back and forth for a long time, every pause with changed pairs asks again)
     static let maxQueries = 3
     nonisolated(unsafe) static var learnWordsCall: (@Sendable ([(from: String, to: String)]) async throws -> Backend.LearnWordsAnswer)?
-    /// 问模型最多等这么久（秒），超了按本机的老办法
+    /// Max wait for the model's answer (seconds); past that, fall back to the old local way
     nonisolated(unsafe) static var modelTimeout = 30.0
-    /// 胶囊上真的显示过“已加入”的词（排着队、还没显示就被收回的不算；见 markShown）：用户看到了没撤销，之后整句删了也留着
+    /// Words actually shown as "Added" on the pill (not ones withdrawn while still queued; see markShown): the user saw them and didn't
+    /// undo, so they stay even if the whole sentence is deleted later
     private var shownTerms: [Int: Set<String>] = [:]
     private var learning: [Int: Learning] = [:]
-    /// “已加入词表”+“撤销”留多久（鼠标停在上面时先不收，最多再多留 10 秒，见 PillController.undoable）
+    /// How long "Added to dictionary" + "Undo" stays up (not dismissed while the mouse is over it, for up to 10 more seconds; see
+    /// PillController.undoable)
     static let undoLife = 6.0
 
     private let pollInterval = 0.7
     private let maxSeconds = 180.0
-    private let maxFieldLength = 20_000   // UTF-16；再长的（长文档）不跟踪
-    /// 刚按完键这么久之内读到的内容，对方 App 可能还没把那个字放进去
+    private let maxFieldLength = 20_000   // UTF-16; anything longer (long documents) isn't tracked
+    /// Content read within this long after a keypress may not have that character in it yet
     private let keySettle = 0.12
-    /// 停手这么久、内容至少半秒没变：当作这一处改完了，马上学
+    /// After a pause this long, with the content unchanged for at least half a second: treat the edit as done and learn right away
     private let liveQuiet = 1.0
-    /// 按键之后这么久读一次（不等下一个 0.7 秒）：改完很快就发出去时，也要有一版是打完最后一个字之后读的
+    /// Read this long after a keypress (instead of waiting for the next 0.7 s tick): even when the text is sent right after editing, one
+    /// version is read after the last character was typed
     private let keyReadDelay = 0.15
-    /// 按回车时、结算时现读输入框，每个请求最多等这么久（秒）：读到的要赶在内容变掉之前，对方 App 卡着也不多等
+    /// Max wait per request (seconds) when reading the field at Return or at settling: the read must beat the content changing, and a
+    /// hung app gets no extra time
     private let urgentTimeout: Float = 0.1
-    /// 开始录制时要算的学词（查拼写词典、跑分词，第一次用还要加载）推迟这么久再在主线程上算：
-    /// fn 按下后 0.5 秒内松开算“按一下”，按多久是在主线程上处理松开时量的，这段时间主线程得空着
+    /// Learning evaluated when a recording starts (spell-checker lookups and segmentation, plus loading on first use) is delayed this long
+    /// before running on the main thread: releasing fn within 0.5 s counts as a tap, and the hold time is measured on the main thread when
+    /// handling the release, so the main thread must be free meanwhile
     static let deferAtRecordingStart = 1.0
 
     private var now: Double { ProcessInfo.processInfo.systemUptime }
 
-    /// 调试：`--learn-test` 用它把跟踪过程记下来（平时是 nil）
+    /// Debugging: `--learn-test` uses it to log the tracking (nil normally)
     var trace: ((String) -> Void)?
-    /// 调试：用它代替真的输入框（返回输入框现在的全文，nil = 读不到）。`--learn-track-check` 用：不用窗口、焦点和辅助功能权限，
-    /// 就能按真实的时间节奏把“贴 → 改 → 发”跑一遍
+    /// Debugging: stands in for the real text field (returns the field's current full text, nil = unreadable). Used by
+    /// `--learn-track-check` to run "paste → edit → send" at real-world timing without windows, focus or Accessibility permission
     var testField: (() -> String?)?
 
-    /// 读输入框：先看焦点所在的输入框，再看原来记下的那个。返回认得出的内容，或者“原来那个读得到、但是空的”
+    /// Reads the text field: the focused field first, then the one recorded earlier. Returns recognizable content, or "the original one
+    /// is readable but empty"
     private func readField(_ s: Session) -> (found: (AXUIElement?, String)?, blank: Bool) {
         if let testField {
             let raw = testField()
             if let text = good(raw, s) { return ((nil, text), false) }
             return (nil, raw?.allSatisfy(\.isWhitespace) ?? false)
         }
-        // 焦点还在那个 App 的输入框里、内容还认得出：就是它（网页里的输入框重画后会换一个对象）；
-        // 焦点去了别处：原来那个输入框还读得到就接着看（用户可能回来接着改）
+        // Focus still in that app's text field and the content still recognizable: that's the one (a web text field becomes a new object
+        // when redrawn); focus moved elsewhere: keep watching the original field if it can still be read (the user may come back to it)
         if let f = AX.focusedElement(), AX.pid(of: f) == s.pid, let text = good(AX.text(of: f, maxLength: maxFieldLength), s) {
             return ((f, text), false)
         }
@@ -2062,8 +2238,8 @@ final class CorrectionLearner {
         return (nil, raw?.allSatisfy(\.isWhitespace) ?? false)
     }
 
-    /// 只读原来记下的那个输入框（按回车时、结算时），每个请求最多等 urgentTimeout。只在 queue 上调用：
-    /// 读的时候临时改了这个元素的等待时间，和每 0.7 秒的读取在同一个串行队列上，才不会互相改到
+    /// Reads only the field recorded earlier (at Return, at settling), waiting at most urgentTimeout per request. Call only on queue:
+    /// the read temporarily changes this element's timeout, and sharing the serial queue with the 0.7 s reads keeps them from interfering
     private func readElement(_ s: Session) -> String? {
         dispatchPrecondition(condition: .onQueue(queue))
         if let testField { return good(testField(), s) }
@@ -2071,23 +2247,26 @@ final class CorrectionLearner {
         return good(AX.text(of: el, maxLength: maxFieldLength, timeout: urgentTimeout), s)
     }
 
-    /// 正在跟踪（FnKey 的按键拦截只在这时才来问）
+    /// Currently tracking (FnKey's key interception only asks while this is true)
     var isTracking: Bool {
         lock.lock(); defer { lock.unlock() }
         return session?.baseline != nil
     }
 
-    // MARK: 开始 / 结束
+    // MARK: Start / finish
 
-    /// 马上要自动粘贴了（在按 ⌘V 之前调用）：先结算上一次的，再等这次的文字贴进去后开始跟踪
+    /// An auto-paste is about to happen (called before pressing ⌘V): settle the previous tracking, then start tracking once this text is
+    /// pasted
     func willPaste(session text: String, dir: URL? = nil) {
         finish(reason: "next_paste")
-        // 学词关着、但开着“帮助改进”：照样跟踪、结算时写修改记录（.corrections.json），只是不加词、不问
+        // Learning off but "Help improve Say Here" on: still track and write the correction record (.corrections.json) at settling, just
+        // don't add words or ask
         guard Vocabulary.autoLearn || Self.recordsForContribute else { return }
         var pid: pid_t = 0, bundleID = ""
         if testField == nil {
             guard AX.isTrusted, let app = NSWorkspace.shared.frontmostApplication else { return }
-            // 终端（读到的是整屏文字，不是输入框）在 capture 里认：编辑器里的集成终端要读辅助功能树，不在主线程上做
+            // Terminals (what's read is the whole screen, not a text field) are detected in capture: terminals built into editors need the
+            // accessibility tree, which isn't read on the main thread
             pid = app.processIdentifier
             bundleID = app.bundleIdentifier ?? ""
         }
@@ -2100,27 +2279,30 @@ final class CorrectionLearner {
         session = Session(id: id, pid: pid, bundleID: bundleID, speech: speech, chunks: chunks, startedAt: now, dir: dir)
         lock.unlock()
         queue.async { CorrectionRules.warmUp() }
-        // 两步粘贴的 App（文字、再附件）、Electron 类的 App 要一会儿才贴完
+        // Apps that paste in two steps (text, then attachments) and Electron-style apps take a moment to finish pasting
         queue.asyncAfter(deadline: .now() + 1.0) { [weak self] in self?.capture(id, attempt: 0) }
     }
 
-    /// 开始下一次录制、马上要贴下一段、关掉这个功能时：马上结算（输入框还在的话现读一次，在后台读，这里不等）。
-    /// recordingStarts：开始录制时调用的，学词推迟 deferAtRecordingStart 秒再算
-    /// reason：为什么结算（记进 .corrections.json）：开始录制时是 next_recording，关掉学词时 turned_off
+    /// When the next recording starts, the next text is about to be pasted, or the feature is turned off: settle now (if the field is
+    /// still there, read it once more, in the background; no waiting here).
+    /// recordingStarts: called at recording start; learning is evaluated deferAtRecordingStart seconds later
+    /// reason: why it settled (recorded in .corrections.json): next_recording at recording start, turned_off when learning is turned off
     func finish(recordingStarts: Bool = false, reason: String? = nil) {
         settle(id: nil, reread: true, quiet: 1.0, evaluateAfter: recordingStarts ? Self.deferAtRecordingStart : 0,
                reason: reason ?? (recordingStarts ? "next_recording" : "finish"))
     }
 
-    /// 结算：这次跟踪到此为止，确定是改完了的内容才拿去学。
-    /// - 输入框还读得到（reread）：现在的内容就是最终的；刚按过键（quiet 秒内）可能字还没打完，不算。
-    /// - 读不到了 / 清空了：用最后读到的一版，但得是下面三种之一——
-    ///   按回车那一下读到的（发出去的就是它）；输入框是空了（发出去了）、而且这一版是打完最后一个字之后读的；
-    ///   或者这一版 1.3 秒以上没变过、中间没按过键（改完停了一会儿才切走）。
-    /// - 都不是（打到一半就切走了）：不学新词，但边改边学时加的词要按最后读到的这一版核对一遍，已经不成立的拿掉
-    ///   ——不然“Wisp”这种打到一半时加进去的词会留在词表里。
-    /// 现读（reread）放到 queue 上做：finish() 是在开始录制时、在主线程上调用的，不能在那里等对方 App。
-    /// evaluateAfter：读完之后过这么久再在主线程上算学哪些词
+    /// Settling: this tracking ends here, and only content known to be finished is learned from.
+    /// - The field is still readable (reread): its current content is final; right after a keypress (within quiet seconds) typing may
+    ///   not be finished, so it doesn't count.
+    /// - Unreadable / cleared: use the last version read, but only if it's one of these three:
+    ///   the one read at the Return keypress (that's what was sent); the field is empty (sent) and this version was read after the last
+    ///   character was typed; or this version went unchanged for 1.3 s or more with no keypress in between (a pause after editing before
+    ///   switching away).
+    /// - None of these (switched away mid-typing): no new words are learned, but words added while editing are checked against the last
+    ///   version read and removed if they no longer hold; otherwise a half-typed word like "Wisp" would stay in the dictionary.
+    /// The reread happens on queue: finish() is called on the main thread when a recording starts and can't wait on the other app there.
+    /// evaluateAfter: how long after the read to evaluate, on the main thread, which words to learn
     private func settle(id: Int?, reread: Bool, quiet: Double, evaluateAfter: Double = 0, reason: String) {
         let at = now
         lock.lock()
@@ -2138,7 +2320,8 @@ final class CorrectionLearner {
         }
     }
 
-    /// 结算的后半段（见 settle）：current 是结算时现读到的内容（没读 / 读不到是 nil），at 是结算的时刻
+    /// The second half of settling (see settle): current is the content read at settling (nil if not read / unreadable), at is the
+    /// settling time
     private func conclude(_ s: Session, current: String?, at: Double, quiet: Double, evaluateAfter: Double, reason: String) {
         guard let baseline = s.baseline else { return }
         let id = s.id
@@ -2162,20 +2345,29 @@ final class CorrectionLearner {
         }
     }
 
-    /// 按现在的内容学词（主线程）。一次跟踪里会算好几次（每次改完停手时、最后结算时），所以按“这次跟踪现在该有哪些词”来对：
-    /// - 该有而还没有的：加进词表，胶囊上说“已加入词表：GLM”+“撤销”。撤销过 / 删过的词不加，改成问“把 GLM 加入词表？”。
-    /// - 这次跟踪里已经加了（或者问着）的词：只有它自己的那处改动被改回去了才拿掉（收回）——这个词在文字里出现的次数回到了
-    ///   粘贴时的样子（改回原样、只打到一半又补成了别的）。后来又改了别处、整句换了说法（规则那边算成“重写”，不再给出任何词），
-    ///   它都还在：已经告诉过用户加了，不能因为接着改别的就不声不响地没了。
-    /// - 提示还在（正显示着或排着队）：内容变了就地换掉，一个不剩就收起。提示已经收起了：上面列过的词这次跟踪里不再提——
-    ///   之后拿掉的不声不响地拿掉，又成立了的不声不响地加回去，只有新出现的词才再说一条（不会“已加入 / 已移除”来回闪）。
-    /// - 点了撤销的词这次跟踪里不再管；问着的词点了“加入”是用户自己定的，之后怎么改都不拿掉。
-    /// - 跟踪结束前加的词还没定下来（Vocabulary.tentative）：先不交给识别，结算（last）时还成立的才定下来。
-    /// last：最后结算。只有这时才把“再见到一次才学”的那些记下来（记录留到这个词进了词表，见 Vocabulary.seenOnce）。
-    /// confirmed 为 false（结算时没法确定这一版是改完了的）：只拿掉 / 收回已经不成立的，不加新的、不记新的。
-    /// 功能中途关掉了：也只拿掉不成立的、把剩下的定下来，不加不问。
-    /// （不是 private：`--learn-check` 直接拿它测）
-    /// record：最后结算时，这段话是哪个录制的：改过的话把改了什么、规则怎么判的记进 .corrections.json（见 CorrectionRecord）
+    /// Learns from the current content (main thread). Runs several times per tracking (at each pause after an edit, and at final
+    /// settling), so it reconciles against "which words this tracking should have now":
+    /// - Should have but doesn't yet: add to the dictionary, and the pill says "Added to dictionary: GLM" + "Undo". Undone / deleted
+    ///   words aren't added; the pill asks "Add GLM to your dictionary?" instead.
+    /// - Words already added (or being asked about) in this tracking: removed (withdrawn) only if their own change was reverted: the
+    ///   word's count in the text is back to what it was at paste time (changed back, or half typed and then completed as something
+    ///   else). If other places were edited later or the whole sentence reworded (the rules call that a "rewrite" and give no words), it
+    ///   stays: the user was told it was added, and it mustn't quietly vanish because they went on editing something else.
+    /// - Notice still up (showing or queued): updated in place when the content changes, dismissed when none are left. Notice already
+    ///   gone: words listed on it aren't mentioned again in this tracking; later removals happen silently, words that hold again are
+    ///   silently re-added, and only newly appearing words get a new notice (no flipping between "Added" and "Removed").
+    /// - Words the user undid are left alone for the rest of this tracking; clicking "Add" on an asked word is the user's own decision,
+    ///   so it isn't removed whatever is edited afterwards.
+    /// - Words added before the tracking ends aren't final yet (Vocabulary.tentative): not passed to recognition, and only those that
+    ///   still hold at settling (last) become final.
+    /// last: final settling. Only then are the "learn when seen again" ones recorded (kept until the word gets into the dictionary, see
+    /// Vocabulary.seenOnce).
+    /// confirmed false (at settling it can't be confirmed that this version is finished): only remove / withdraw what no longer holds;
+    /// add nothing new and record nothing new.
+    /// Feature turned off midway: likewise only remove what no longer holds and finalize the rest; no adding or asking.
+    /// (Not private: `--learn-check` tests it directly)
+    /// record: at final settling, which recording this text came from: if it was edited, what changed and how the rules judged it is
+    /// written to .corrections.json (see CorrectionRecord)
     func evaluate(id: Int, baseline: String, final: String, speech: [String], last: Bool, confirmed: Bool = true,
                   record: CorrectionRecord.Info? = nil) {
         dispatchPrecondition(condition: .onQueue(.main))
@@ -2184,7 +2376,8 @@ final class CorrectionLearner {
         let outer = evaluating
         evaluating = id
         defer { evaluating = outer }
-        // 最后结算、但还在等模型的回答：先不收尾，等回答回来再结算一遍（App 退出时不等）
+        // Final settling while still waiting for the model: don't wrap up yet; settle again when the answer comes back (no waiting when the
+        // app quits)
         let settles = { last && (!st.inFlight || self.settlingNow) }
         if last, !settles() { st.settleConfirmed = confirmed }
         defer {
@@ -2193,7 +2386,7 @@ final class CorrectionLearner {
             syncTentative()
         }
         let learn = Vocabulary.autoLearn
-        // 提示已经收起了（到时间了、点过了）：上面列过的词这次不再提
+        // The notice is already gone (timed out, or clicked): words listed on it aren't mentioned again
         let (addedAlive, askAlive) = MainActor.assumeIsolated {
             (PillController.shared.hasNotice(tag: id), PillController.shared.hasNotice(tag: -id))
         }
@@ -2202,19 +2395,21 @@ final class CorrectionLearner {
         defer { if settles() { shownTerms[id] = nil } }
         if !askAlive { st.past.formUnion(st.asking); st.asking = [] }
 
-        // 这次跟踪里加了 / 问着的词还在改过的地方吗（整词，或者后面接着 ' - . 的写法：GLM's、GLM-4）
+        // Are the words added / asked about in this tracking still where they were changed (whole word, or followed by ' - .: GLM's, GLM-4)
         let holds = { (t: String) in CorrectionRules.stillChanged(t, baseline: baseline, final: final) }
         let outcome = CorrectionRules.corrections(baseline: baseline, final: final, speech: speech)
-        /// 加了的词什么时候拿掉：不在改过的地方了，而且——在它原来的位置上被接着打长了（Wisp → Wispr，看没看到过都算）；
-        /// 还没显示给用户看过；改回去了（原来认成的那个又回来了）；或者原来的位置上现在是规则认出来的另一个词（ZGLM → ZGLN）。
-        /// 用户看到了“已加入”没撤销、之后那句话删了：留着。
-        /// extended：被接着打长了的词 → 打长之后的那个（下面按当时那句话看它该不该学）
+        /// When an added word is removed: it's no longer where it was changed, and either it was typed further at its old position
+        /// (Wisp → Wispr, whether or not it was shown); it hasn't been shown to the user yet; it was changed back (the original recognition is
+        /// back); or the old position now holds another word the rules recognize (ZGLM → ZGLN).
+        /// If the user saw "Added", didn't undo, and then deleted the sentence: it stays.
+        /// extended: words typed further → the longer version (checked below against the sentence as it was then, to see whether to learn it)
         var extended: [(term: String, longer: String)] = []
         func gone(_ t: String) -> Bool {
             if holds(t) { return false }
             let r = st.spots[t].flatMap { CorrectionRules.replacement(at: $0.at, term: t, then: $0.text, now: final) }
             let now = r?.words
-            // 只看对着它原来位置的那个词（整句改写之后，同一处里别的词碰巧以它开头不算）
+            // Only the word aligned with its old position (after a whole-sentence rewrite, another word in the same change that happens to start
+            // with it doesn't count)
             if let longer = r?.aligned, CorrectionRules.extends(longer, t) {
                 extended.append((t, longer))
                 return true
@@ -2229,11 +2424,12 @@ final class CorrectionLearner {
         }
         let mine = st.added.map(\.term)
         let held = { (t: String) in mine.contains(t) || st.asking.contains(t) }
-        // 新的词（已经加了 / 问着的按上面那条管）：最多 maxLearnedPerEdit 个（已经加了的也算在里面）
+        // New words (already added / asked ones are handled above): at most maxLearnedPerEdit (counting those already added)
         var wanted: [String] = []
-        // 拿不准的问后台模型：功能开着、这一版能确认、云端能用、这次跟踪里后台没拒过也没断过
+        // Ask the backend model about unsure words: if the feature is on, this version can be confirmed, the cloud is usable, and the backend
+        // hasn't refused or dropped out during this tracking
         let askModel = learn && confirmed && Self.modelAvailable && !st.modelDeclined && !st.modelBlocked
-        var uncertain: [String] = []   // 这一版里拿不准、要问模型的词（只发它们所在的那几处，模型的回答也只认它们）
+        var uncertain: [String] = []   // unsure words in this version to ask the model about (only their pairs are sent, and only answers about them count)
         var modelSources: [String: String] = [:]
         if learn {
             let limit = CorrectionRules.maxLearnedPerEdit
@@ -2245,28 +2441,29 @@ final class CorrectionLearner {
             }
             for p in outcome.pending where count < limit {
                 if held(p.to) { count += 1; continue }
-                guard confirmed, !Vocabulary.has(p.to), !st.modelSaidNo.contains(p.to) else { continue }   // 模型说过不学的：不再问，也不学
-                if askModel, !outcome.noModel.contains(p.to) { uncertain.append(p.to); continue }   // 拿不准：问模型（下面发），不再“再见到一次才学”
-                if st.modelBlocked || outcome.modelOnly.contains(p.to) { continue }   // 后台拒了 / 本机只认得一个字：不学
-                // 问不了模型：以前被改成过它，这次一改就学（不用等发出去）；第一次见，最后结算时才记下来（免得输入法打到一半的拼音被记下来）
-                let seen = outcome.seenKey(from: p.from, to: p.to)   // 读音相近的中文按这一对记（见 Outcome.pairKeyed）
+                guard confirmed, !Vocabulary.has(p.to), !st.modelSaidNo.contains(p.to) else { continue }   // the model already said not to learn it: don't ask again, don't learn
+                if askModel, !outcome.noModel.contains(p.to) { uncertain.append(p.to); continue }   // unsure: ask the model (sent below), no more "learn when seen again"
+                if st.modelBlocked || outcome.modelOnly.contains(p.to) { continue }   // backend refused / only one character known locally: not learned
+                // Can't ask the model: if it was changed to this before, learn it on this edit (no need to wait for sending); if seen for the first
+                // time, record it only at final settling (so half-typed pinyin from an input method isn't recorded)
+                let seen = outcome.seenKey(from: p.from, to: p.to)   // similar-sounding Chinese is keyed by the pair (see Outcome.pairKeyed)
                 if Vocabulary.seenBefore(seen) { wanted.append(p.to); count += 1 } else if last { Vocabulary.noteSeen(seen) }
             }
-            // 模型说要学的：还在改过的地方才加（回答回来之前用户又改了的，不加）
+            // Words the model said to learn: added only if still where they were changed (not if the user edited again before the answer came back)
             for (t, from) in st.modelAccepted.sorted(by: { $0.key < $1.key }) where count < limit && confirmed && !held(t)
                 && !wanted.contains(t) && !Vocabulary.has(t) && holds(t) {
                 wanted.append(t); modelSources[t] = from; count += 1
             }
         }
 
-        // 不再成立的：这次跟踪里加的原样拿掉
+        // No longer holding: words added in this tracking are removed exactly as added
         let drop = st.added.filter { gone($0.term) }
         if !drop.isEmpty {
             Vocabulary.removeLearned(drop)
             st.added.removeAll { drop.contains($0) }
         }
-        // 被接着打长了的（Wisp → Wispr）：打长之后的那个放回当时那句话里按规则看（整段后来改成什么样不管——
-        // 接着又改写了整句时规则那边什么都不给），该学就学
+        // Typed further (Wisp → Wispr): put the longer version back into the sentence as it was then and apply the rules (whatever the text
+        // became later: if the whole sentence was then rewritten, the rules would give nothing), and learn it if they say so
         var extraSources: [String: String] = [:]
         for (t, longer) in extended where learn && confirmed && !Vocabulary.has(longer) && !wanted.contains(longer) {
             guard let spot = st.spots[t] else { continue }
@@ -2282,7 +2479,8 @@ final class CorrectionLearner {
                 Vocabulary.noteSeen(longer)
             }
         }
-        // 新的：撤销过 / 删过的改成问（这次跟踪里提过的不再问），别的直接加；问着的还成立就接着问（功能关掉了就不问了）
+        // New ones: undone / deleted words are asked about instead (not again if already mentioned in this tracking), others are added
+        // directly; words being asked about keep being asked while they hold (not once the feature is turned off)
         var add: [String] = []
         var fullLeft: [String] = []
         var ask = learn ? st.asking.filter(holds) : []
@@ -2290,15 +2488,16 @@ final class CorrectionLearner {
             if Vocabulary.wasRejected(t) { if !st.past.contains(t), !ask.contains(t) { ask.append(t) } } else { add.append(t) }
         }
         if !add.isEmpty {
-            // 这次跟踪里先加的词不能被后加的挤掉（每次停手只加一个，词表快满时第二个会把第一个挤出去）
-            // 别的还在跟踪的输入框里刚加的词也不挤
+            // Words added earlier in this tracking mustn't be pushed out by later ones (each pause adds one, and with the dictionary nearly full
+            // the second would push out the first)
+            // Words just added in other fields still being tracked aren't pushed out either
             let r = Vocabulary.addLearnedTracked(add, protecting: st.added.map(\.term) + Vocabulary.tentative)
             st.added += r.added
             for c in r.added {
                 st.from[c.term] = outcome.sources[c.term] ?? extraSources[c.term] ?? modelSources[c.term]
                 if let at = CorrectionRules.changedSpot(c.term, baseline: baseline, final: final) { st.spots[c.term] = (final, at) }
             }
-            // 词表满了放不下的：说是哪个没加进去（这次跟踪里每个词只说一次；排在“已加入”那条后面）
+            // Didn't fit because the dictionary is full: say which word wasn't added (once per word per tracking; queued after the "Added" notice)
             fullLeft = add.filter { t in !r.present.contains(t) && !st.past.contains(t) }
             st.past.formUnion(fullLeft)
         }
@@ -2307,7 +2506,7 @@ final class CorrectionLearner {
         if announce != st.announced {
             st.announced = announce
             if announce.isEmpty {
-                MainActor.assumeIsolated { PillController.shared.cancelNotice(tag: id) }   // 说加了的词都已经拿掉了
+                MainActor.assumeIsolated { PillController.shared.cancelNotice(tag: id) }   // all words announced as added have been removed
             } else {
                 Self.announce(st.added.filter { announce.contains($0.term) }, from: st.from, tag: id)
             }
@@ -2315,9 +2514,9 @@ final class CorrectionLearner {
         if ask != st.asking {
             st.asking = ask
             if ask.isEmpty {
-                MainActor.assumeIsolated { PillController.shared.cancelNotice(tag: -id) }   // 问的词已经不成立了
+                MainActor.assumeIsolated { PillController.shared.cancelNotice(tag: -id) }   // the asked words no longer hold
             } else {
-                // 原来被认成了什么：这一版里的改动给的，没有的话用之前记下的
+                // What it was originally recognized as: from this version's changes, or else what was recorded before
                 var askFrom = st.from
                 for t in ask { if let f = outcome.sources[t] ?? extraSources[t] ?? modelSources[t] ?? st.modelAccepted[t] { askFrom[t] = f } }
                 Self.ask(ask, from: askFrom, tag: -id)
@@ -2325,8 +2524,9 @@ final class CorrectionLearner {
         }
         if !fullLeft.isEmpty { Self.sayFull(fullLeft) }
         if !drop.isEmpty || !add.isEmpty { MainActor.assumeIsolated { Prefs.shared.changed() } }
-        // 有拿不准的：把它们所在的那几处（只有“原来的 → 改成的”）发给后台模型；同样的几处不重复问，正在等回答就等回来再问；
-        // 一次跟踪最多问 maxQueries 次，问够了拿不准的就不学了
+        // Unsure words: send their pairs (only "original → fixed") to the backend model; the same pairs aren't asked twice, and while waiting
+        // for an answer, ask again once it's back;
+        // at most maxQueries queries per tracking, after which unsure words aren't learned
         if askModel, !uncertain.isEmpty, !settlingNow {
             let withEdges = CorrectionRules.modelPairsWithEdges(baseline: baseline, final: final, speech: speech, terms: Set(uncertain),
                                                                 candidates: Set(outcome.learn + outcome.pending.map(\.to)))
@@ -2349,7 +2549,7 @@ final class CorrectionLearner {
         if let record {
             if settles() {
                 if st.inFlight {
-                    // App 退出时还在等回答：问了什么也记下来
+                    // Still waiting for an answer when the app quits: record what was asked too
                     st.queries.append(["sent_at": ISO8601DateFormatter().string(from: st.inFlightAt), "status": "pending_at_quit",
                                        "pairs": st.inFlightPairs.map { ["from": $0.from, "to": $0.to] }])
                 }
@@ -2362,17 +2562,18 @@ final class CorrectionLearner {
                         : Vocabulary.wasRejected(t) ? "undone" : byModel.contains(t) ? "model_yes_not_added"
                         : pending.contains(t) ? (answered ? "model_no" : "pending") : Vocabulary.has(t) ? "in_dictionary" : "ignored"
                 }
-                // 问了模型什么、回了什么（只有改动的那几处，和发出去的一样）
+                // What the model was asked and answered (only the changed pairs, same as what was sent)
                 if obj != nil, !st.queries.isEmpty { obj?["model_queries"] = st.queries }
                 CorrectionRecord.write(obj, to: record.dir)
             } else {
-                st.settleRecord = record   // 还在等模型的回答：回答回来、结算时再写
+                st.settleRecord = record   // still waiting for the model: written when the answer arrives and settling finishes
             }
         }
     }
 
-    /// 在后台问模型（不占主线程，最多等 modelTimeout 秒），回来后在主线程上按最新的一版再算一遍
-    /// asked：发的时候拿不准的那几个词（模型的回答只认盖住它们的）
+    /// Asks the model in the background (off the main thread, waiting at most modelTimeout seconds), then re-evaluates the latest version
+    /// on the main thread
+    /// asked: the words that were unsure when sent (only model answers covering them count)
     private func askModelNow(_ pairs: [(from: String, to: String)], edges: [(edges: CorrectionRules.PairEdges?, chinese: Bool, breaks: Set<Int>, optional: [Range<Int>])],
                              asked: Set<String>, id: Int) {
         let call = Self.learnWordsCall, timeout = Self.modelTimeout, sentAt = Date()
@@ -2385,25 +2586,26 @@ final class CorrectionLearner {
         }
     }
 
-    /// 模型回答了（或者出错、超时了）
+    /// The model answered (or it failed / timed out)
     private func modelAnswered(id: Int, pairs: [(from: String, to: String)], edges: [(edges: CorrectionRules.PairEdges?, chinese: Bool, breaks: Set<Int>, optional: [Range<Int>])],
                                asked: Set<String>, sentAt: Date,
                                result: Result<Backend.LearnWordsAnswer, Error>) {
         dispatchPrecondition(condition: .onQueue(.main))
-        guard var st = learning[id] else { return }   // 已经结算完了（App 退出时不等回答）
+        guard var st = learning[id] else { return }   // already settled (no waiting for the answer when the app quits)
         st.inFlight = false
         let iso = ISO8601DateFormatter()
         var entry: [String: Any] = ["sent_at": iso.string(from: sentAt), "answered_at": iso.string(from: Date()),
-                                    "pairs": pairs.map { ["from": $0.from, "to": $0.to] }]   // 发出去的时候就不含像密码的词（见 modelPairs）
+                                    "pairs": pairs.map { ["from": $0.from, "to": $0.to] }]   // what was sent already excludes password-like words (see modelPairs)
         switch result {
         case .success(let a) where a.decided:
             entry["status"] = "answered"
             entry["results"] = a.results.map { r -> [String: Any] in r.term.map { ["learn": r.learn, "term": $0] } ?? ["learn": r.learn] }
             for (k, (p, r)) in zip(pairs, a.results).enumerated() {
-                // 这一处里拿不准的词
+                // The unsure words in this pair
                 let mine = asked.filter { CorrectionRules.containsWords(CorrectionRules.tokens(p.to).map(\.text), CorrectionRules.tokens($0).map(\.text)) }
-                // 只认那一处 to 里完整的、盖住了拿不准的词的（见 acceptsModelTerm）；说不学的（或者给的词不对的）这次跟踪里不再问、也不学
-                // 日语、韩语的名字后面带着敬称（斎藤さん、김민수 씨）：裁掉，学名字本身
+                // Only accept whole words from that pair's to that cover an unsure word (see acceptsModelTerm); words the model said not to learn
+                // (or gave a bad term for) aren't asked again or learned in this tracking
+                // Japanese / Korean names followed by an honorific (斎藤さん, 김민수 씨): trim it and learn the name itself
                 if r.learn, let raw = r.term?.trimmingCharacters(in: .whitespaces), case let t = CorrectionRules.trimHonorific(raw, from: p.from, to: p.to),
                    CorrectionRules.acceptsModelTerm(t, from: p.from, to: p.to, asked: asked, edges: k < edges.count ? edges[k].edges : nil,
                                                     chinese: k < edges.count ? edges[k].chinese : nil, breaks: k < edges.count ? edges[k].breaks : [],
@@ -2414,17 +2616,17 @@ final class CorrectionLearner {
                 }
             }
         case .success:
-            entry["status"] = "undecided"   // 后台的模型都没回答：这次跟踪按本机的老办法
+            entry["status"] = "undecided"   // none of the backend's models answered: this tracking uses the old local way
             st.modelDeclined = true
         case .failure(let e):
             if let f = e as? Backend.Failure, case .http(let code, _) = f, [400, 413].contains(code) {
-                entry["status"] = "http_\(code)"   // 这次发的后台不收：这几处不学，不重发；改了别处还可以问
+                entry["status"] = "http_\(code)"   // the backend rejected this request: these pairs aren't learned or resent; edits elsewhere can still be asked
             } else if let f = e as? Backend.Failure, case .http(let code, _) = f, [401, 402, 426, 429].contains(code) {
-                entry["status"] = "http_\(code)"   // 后台拒了：拿不准的不学，这次跟踪里不再问
+                entry["status"] = "http_\(code)"   // the backend refused: unsure words aren't learned, no more asking in this tracking
                 st.modelBlocked = true
-                if code == 429 { Self.modelBackoffUntil = Date().addingTimeInterval(Self.backoffAfterRateLimit) }   // 限流：10 分钟内哪儿都不问
+                if code == 429 { Self.modelBackoffUntil = Date().addingTimeInterval(Self.backoffAfterRateLimit) }   // rate limited: don't ask anywhere for 10 minutes
             } else {
-                entry["status"] = (e as? URLError)?.code == .timedOut ? "timeout" : "error"   // 连不上、超时：按本机的老办法
+                entry["status"] = (e as? URLError)?.code == .timedOut ? "timeout" : "error"   // no connection, timeout: the old local way
                 st.modelDeclined = true
             }
         }
@@ -2432,36 +2634,39 @@ final class CorrectionLearner {
         st.queries.append(entry)
         st.requery = false
         learning[id] = st
-        // 按最新的一版再算一遍；结算时还在等这个回答的，这次就结算
+        // Re-evaluate the latest version; if settling was waiting for this answer, settle now
         evaluate(id: id, baseline: st.baseline, final: st.final, speech: st.speech, last: st.settleConfirmed != nil,
                  confirmed: st.settleConfirmed ?? true, record: st.settleRecord)
     }
 
-    /// 跟踪还没结束的这几次里加进词表的词：还没定下来，先不交给识别（Vocabulary.termsForRecognition）
+    /// Words added to the dictionary by trackings that haven't ended: not final yet, so not passed to recognition
+    /// (Vocabulary.termsForRecognition)
     private func syncTentative() {
         Vocabulary.tentative = Set(learning.values.flatMap { $0.added.map(\.term) })
     }
 
-    /// “已加入”的提示真的显示到胶囊上了（PillController 调）：这几个词用户看到过
+    /// The "Added" notice actually appeared on the pill (called by PillController): the user has seen these words
     private func markShown(_ terms: [String], id: Int) {
         dispatchPrecondition(condition: .onQueue(.main))
-        // 这次跟踪已经结算完了（提示排在录制后面才显示）：不用记，也不留下。正在算的那一次（提示当场就显示了）照记
+        // This tracking already settled (the notice was queued behind a recording): nothing to record or keep. The one being evaluated
+        // (notice shown on the spot) is recorded as usual
         guard learning[id] != nil || evaluating == id else { return }
         shownTerms[id, default: []].formUnion(terms)
     }
 
-    /// 自测：还留着“显示过”记录的跟踪有几次
+    /// Self-test: how many trackings still have "shown" records
     var shownSessionsForTesting: Int { shownTerms.count }
 
-    /// 自测：清掉还没结算的跟踪状态（测试直接调 evaluate，不一定走到 last）
+    /// Self-test: clear the state of unsettled trackings (tests call evaluate directly and don't always reach last)
     func forgetForTesting() {
         learning = [:]
         shownTerms = [:]
         syncTentative()
     }
 
-    /// App 要退出了：正在跟踪的这次马上结算（用最后读到的一版，不再现读），结算了还没算完的（推迟了 1 秒）也算完——
-    /// 跟踪中加进词表、还没定下来的词，已经不成立的拿掉，还成立的定下来（不然打到一半的“Wisp”会一直留在词表里）
+    /// The app is quitting: settle the current tracking right away (using the last version read, no reread), and finish any settling
+    /// still pending (deferred by 1 s): tentative words added during tracking are removed if they no longer hold and finalized if they
+    /// do (otherwise a half-typed "Wisp" would stay in the dictionary for good)
     func settleNow() {
         dispatchPrecondition(condition: .onQueue(.main))
         settlingNow = true
@@ -2476,16 +2681,19 @@ final class CorrectionLearner {
                      record: s.dir.map { CorrectionRecord.Info(dir: $0, pastedAt: s.pastedAt, settledBy: "quit") })
         }
         for (id, st) in learning {
-            // 结算时还在等模型回答的：照结算时能不能确认来，记录照写（等的那次记成 pending_at_quit）
+            // Still waiting for the model at settling: go by whether it could be confirmed at settling, and write the record anyway (the pending
+            // query is recorded as pending_at_quit)
             evaluate(id: id, baseline: st.baseline, final: st.final, speech: st.speech, last: true, confirmed: st.settleConfirmed ?? false,
                      record: st.settleRecord)
         }
-        Vocabulary.flush()   // App 马上就退出了：等词表写进文件
+        Vocabulary.flush()   // the app is about to quit: wait for the dictionary to be written to disk
     }
 
-    /// 胶囊上说“已加入词表：GLM”，带“撤销”：点了把这几个词原样拿掉（词表满时为它们挤掉的旧词放回去），
-    /// 记成撤销过的（以后再改对时先问，不自动加）。只列确实加进了词表的词。tag：跟踪的编号（结果卡片里改的是 nil）
-    /// from：每个词原来被认成了什么（知道的话）：只加了一个词、知道从什么改过来的，说“已加入词表：Sophia（刚才认成了 Sofia）”
+    /// The pill says "Added to dictionary: GLM" with "Undo": clicking it removes these words exactly as added (putting back old words
+    /// they pushed out of a full dictionary) and marks them as undone (asked first the next time they're fixed, not added automatically).
+    /// Lists only words actually added. tag: the tracking's number (nil for edits in the result card)
+    /// from: what each word was originally recognized as (if known): with just one word added and its origin known, it says
+    /// "Added to dictionary: Sophia (was heard as Sofia)"
     private static func announce(_ changes: [Vocabulary.LearnedAdd], from: [String: String] = [:], tag: Int?) {
         let separator = L.t("clip.listSep")
         let terms = changes.map(\.term)
@@ -2493,7 +2701,8 @@ final class CorrectionLearner {
             PillController.shared.undoable(addedText(terms, from: from), tag: tag,
                                            action: L.t("learn.undo"), seconds: undoLife,
                                            onShow: tag.map { id in { CorrectionLearner.shared.markShown(terms, id: id) } }) {
-                // 加了之后用户又手动加了一次（改成了手动的词）、或者已经从词表里删了：这些不用拿，也不算撤销过
+                // The user added it manually after it was learned (it's a manual word now), or already deleted it from the dictionary: nothing to
+                // remove, and not counted as undone
                 let removed = Vocabulary.removeLearned(changes)
                 Vocabulary.reject(removed)
                 if let tag { CorrectionLearner.shared.undone(terms, id: tag) }
@@ -2503,33 +2712,35 @@ final class CorrectionLearner {
         }
     }
 
-    /// 撤销过 / 删过的词又被改对了：不自动加，在胶囊上问“把 GLM 加入词表？”，带“加入”按钮。
-    /// 点了才加（不再算删过），然后显示一句“已加入词表：GLM”——只列确实在词表里的词。tag：-跟踪的编号（结果卡片里改的是 nil）
-    /// from：每个词原来被认成了什么（知道的话）。只问一个词、知道从什么改过来的：说清楚为什么问——
-    /// “把 Sofia 改成了 Sophia，加进词表？”+“加入”
+    /// An undone / deleted word was fixed again: don't add it automatically; the pill asks "Add GLM to your dictionary?" with an "Add"
+    /// button. Added only on a click (no longer counted as deleted), then "Added to dictionary: GLM" is shown, listing only words actually
+    /// in the dictionary. tag: minus the tracking's number (nil for edits in the result card)
+    /// from: what each word was originally recognized as (if known). When asking about one word whose origin is known, say why it asks:
+    /// "You changed Sofia to Sophia. Add Sophia to your dictionary?" + "Add"
     private static func ask(_ terms: [String], from: [String: String] = [:], tag: Int?) {
         let separator = L.t("clip.listSep")
         MainActor.assumeIsolated {
             PillController.shared.ask(askText(terms, from: from), tag: tag, action: L.t("learn.add")) {
                 Vocabulary.unreject(terms)
-                // 还在跟踪的输入框里刚加的词不挤
+                // Don't push out words just added in fields still being tracked
                 let present = Vocabulary.addLearnedTracked(terms, protecting: Array(Vocabulary.tentative)).present
                 if let tag { CorrectionLearner.shared.answered(terms, id: -tag) }
                 Prefs.shared.changed()
-                // 一个也没进词表：词表满了
+                // None made it into the dictionary: it's full
                 if present.isEmpty { return L.t("learn.full") }
                 let left = terms.filter { !present.contains($0) }
-                if !left.isEmpty { sayFull(left) }   // 放进了一部分：没放进去的另说一句
+                if !left.isEmpty { sayFull(left) }   // only some fit: a separate notice for the rest
                 return addedText(present, from: from)
             }
         }
     }
 
-    // MARK: 提示的说法
+    // MARK: Notice wording
 
-    /// 只有一个词、知道它原来被认成了什么（不是空的、和改成的不一样、不长、不跨行）：(原来的, 改成的)；别的情况 nil（用原来的说法）。
-    /// 原来的是按词连起来的（汉字一个字一个词，“这 目 前”——学词的键就这么记，不动）：显示时汉字、假名、全角标点旁边的空格去掉，
-    /// 拉丁字母的词之间照留（Open AI）
+    /// Just one word, with a known original recognition (not empty, different from the fix, not long, one line): (original, fixed);
+    /// otherwise nil (the plain wording).
+    /// The original is joined word by word (each Han character is a word, "这 目 前"; learning keys are stored like that, left as is): for
+    /// display, spaces next to Han, kana or fullwidth punctuation are removed, while spaces between Latin words stay (Open AI)
     static func fixPair(_ terms: [String], from: [String: String]) -> (from: String, to: String)? {
         guard terms.count == 1, let to = terms.first, let raw = from[to] else { return nil }
         let f = displayText(raw.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -2537,7 +2748,8 @@ final class CorrectionLearner {
         return (f, to)
     }
 
-    /// 按词连起来的文字给人看：一个空格两边有一边是汉字、假名、全角标点（History.isCJK；韩文词之间本来就有空格，不算）就去掉
+    /// Word-joined text for display: a space is removed when either side is Han, kana or fullwidth punctuation (History.isCJK; Korean
+    /// words have spaces between them anyway, so Hangul doesn't count)
     static func displayText(_ s: String) -> String {
         let chars = Array(s)
         var out = ""
@@ -2549,25 +2761,29 @@ final class CorrectionLearner {
         return out
     }
 
-    /// 问的那一句：“把 Sofia 改成了 Sophia，加进词表？”；说不清从什么改过来的：“把 Sophia 加入词表？”
+    /// The question: "You changed Sofia to Sophia. Add Sophia to your dictionary?"; when the origin isn't clear: "Add Sophia to your
+    /// dictionary?"
     static func askText(_ terms: [String], from: [String: String]) -> String {
         if let p = fixPair(terms, from: from) { return L.t("learn.askFix", p.from, p.to) }
         return L.t("learn.ask", terms.joined(separator: L.t("clip.listSep")))
     }
 
-    /// 加了之后说的那一句：“已加入词表：Sophia（刚才认成了 Sofia）”；说不清从什么改过来的：“已加入词表：Sophia”。
-    /// 学词只是把词加进词表、让识别更容易认出它，没有“以后把 Sofia 换成 Sophia”的规则：说法不能让人以为以后不会再出现 Sofia
+    /// The line after adding: "Added to dictionary: Sophia (was heard as Sofia)"; when the origin isn't clear: "Added to dictionary: Sophia".
+    /// Learning only adds the word to the dictionary so recognition picks it up more easily; there's no "replace Sofia with Sophia from now
+    /// on" rule, so the wording mustn't suggest that Sofia will never appear again
     static func addedText(_ terms: [String], from: [String: String]) -> String {
         if let p = fixPair(terms, from: from) { return L.t("learn.addedFix", p.from, p.to) }
         return L.t("learn.added", terms.joined(separator: L.t("clip.listSep")))
     }
 
-    /// 自测用：把带着“从什么改过来”的说法换回原来的说法（“已加入词表：GLM（刚才认成了 JRM）”→“已加入词表：GLM”，问的同理），
-    /// 原来就是原来的说法的原样返回。以前的用例只认词，不管原来被认成了什么
+    /// For self-tests: turns the wording with "what it was changed from" back into the plain wording
+    /// ("Added to dictionary: GLM (was heard as JRM)" → "Added to dictionary: GLM", likewise for the question); plain wording is returned
+    /// unchanged. Older test cases check only the words, not the original recognition
     static func plainWording(_ text: String) -> String {
         let from = NSRegularExpression.escapedPattern(for: "%1$@"), to = NSRegularExpression.escapedPattern(for: "%2$@")
         for (fix, plain) in [("learn.addedFix", "learn.added"), ("learn.askFix", "learn.ask")] {
-            // 文案里的 %1$@（原来的）换成通配，%2$@（改成的，可能出现两次）第一次记下、后面要一样，其余字面照对
+            // In the string, %1$@ (the original) becomes a wildcard, %2$@ (the fix, may appear twice) is captured the first time and must match
+            // after that, and the rest is matched literally
             let parts = NSRegularExpression.escapedPattern(for: L.t(fix)).components(separatedBy: to)
             guard parts.count >= 2 else { continue }
             let pattern = "^" + (parts[0] + "(?<to>.+?)" + parts.dropFirst().joined(separator: "\\k<to>"))
@@ -2580,13 +2796,13 @@ final class CorrectionLearner {
         return text
     }
 
-    /// 词表被手动加的词占满了，学到的词一个也放不进去
+    /// The dictionary is full of manually added words, so none of the learned words fit
     private static func sayFull(_ terms: [String]) {
         let list = terms.joined(separator: L.t("clip.listSep"))
         MainActor.assumeIsolated { PillController.shared.notice(L.t("learn.notAdded", list), action: "") }
     }
 
-    /// 用户点了撤销：这次跟踪里不再管这几个词（不再加、不再问、不再提）
+    /// The user clicked Undo: leave these words alone for the rest of this tracking (no adding, asking or mentioning)
     private func undone(_ terms: [String], id: Int) {
         guard var st = learning[id] else { return }
         st.added.removeAll { terms.contains($0.term) }
@@ -2596,7 +2812,8 @@ final class CorrectionLearner {
         syncTentative()
     }
 
-    /// 问着的词点了“加入”：是用户自己定的，之后怎么改都不拿掉；这次跟踪里不再问
+    /// The user clicked "Add" on an asked word: their own decision, so it isn't removed whatever is edited later; not asked again in this
+    /// tracking
     private func answered(_ terms: [String], id: Int) {
         guard var st = learning[id] else { return }
         st.asking.removeAll { terms.contains($0) }
@@ -2604,7 +2821,8 @@ final class CorrectionLearner {
         learning[id] = st
     }
 
-    /// 对比、按规则挑词、加进词表、在胶囊上说（可以撤销；撤销过 / 删过的词改成问）。结果卡片里改的字走这里。只在主线程调用
+    /// Diff, pick words by the rules, add them to the dictionary, and say so on the pill (with undo; undone / deleted words are asked about
+    /// instead). Edits in the result card go through here. Main thread only
     static func learn(baseline: String, final: String, speech: [String]) {
         dispatchPrecondition(condition: .onQueue(.main))
         guard Vocabulary.autoLearn else { return }
@@ -2612,36 +2830,37 @@ final class CorrectionLearner {
         let outcome = CorrectionRules.corrections(baseline: baseline, final: final, speech: speech)
         var wanted = Array(outcome.learn.filter { !Vocabulary.has($0) }.prefix(limit))
         for p in outcome.pending where wanted.count < limit && !Vocabulary.has(p.to) {
-            // 本机只认得一个字 / 几个小写词连成的生词（越 → 月、a lot → alot）：只有模型判断得了，结果卡片里不问模型，所以不学、也不记“见过”
+            // Locally only one character known / several lowercase words joined into an unknown word (越 → 月, a lot → alot): only the model can
+            // judge, and the result card doesn't ask the model, so not learned and not recorded as "seen"
             if outcome.modelOnly.contains(p.to) { continue }
             let seen = outcome.seenKey(from: p.from, to: p.to)
             if Vocabulary.seenBefore(seen) { wanted.append(p.to) } else { Vocabulary.noteSeen(seen) }
         }
         let add = wanted.filter { !Vocabulary.wasRejected($0) }
         let ask = wanted.filter(Vocabulary.wasRejected)
-        // 每个词原来被认成了什么（提示里说“把 Sofia 改成了 Sophia”）
+        // What each word was originally recognized as (the notice says "You changed Sofia to Sophia")
         var sources = outcome.sources
         for p in outcome.pending where sources[p.to] == nil { sources[p.to] = p.from }
         if !add.isEmpty {
-            // 还在跟踪的输入框里刚加的词不挤
+            // Don't push out words just added in fields still being tracked
             let r = Vocabulary.addLearnedTracked(add, protecting: Array(Vocabulary.tentative))
             if !r.added.isEmpty { announce(r.added, from: sources, tag: nil) }
             let left = add.filter { !r.present.contains($0) }
-            if !left.isEmpty { sayFull(left) }   // 词表满了放不下的：说是哪个
+            if !left.isEmpty { sayFull(left) }   // didn't fit because the dictionary is full: say which
             MainActor.assumeIsolated { Prefs.shared.changed() }
         }
         if !ask.isEmpty { Self.ask(ask, from: sources, tag: nil) }
     }
 
-    // MARK: 跟踪
+    // MARK: Tracking
 
-    /// 文字贴进去了没有：读焦点输入框的全文，里面找得到贴的话才开始跟踪
+    /// Whether the text got pasted: read the focused field's full text, and start tracking only if the pasted text is found in it
     private func capture(_ id: Int, attempt: Int) {
         lock.lock()
         let s = session
         lock.unlock()
         guard let s, s.id == id else { return }
-        // 终端（包括编辑器里焦点在集成终端）：读到的是整屏文字，不是输入框，不跟踪
+        // Terminals (including focus in an editor's built-in terminal): what's read is the whole screen, not a text field, so not tracked
         if testField == nil, Clipboard.focusInTerminal(bundleID: s.bundleID) {
             lock.lock()
             if session?.id == id { session = nil }
@@ -2690,7 +2909,7 @@ final class CorrectionLearner {
         t.setEventHandler { [weak self] in self?.tick(id) }
         t.resume()
         timer = t
-        // 只看“按了键”和“是不是回车”，不记按了什么
+        // Only "a key was pressed" and "was it Return"; which key is never recorded
         keyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in
             let isReturn = e.keyCode == 36 || e.keyCode == 76
             if isReturn, e.isARepeat { return }
@@ -2706,7 +2925,7 @@ final class CorrectionLearner {
         if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
     }
 
-    /// 读一次输入框。timer：每 0.7 秒的那次（读不到要计数）；按键之后补的那次不计数
+    /// Read the field once. timer: the regular 0.7 s read (failed reads are counted); the extra read after a keypress isn't counted
     private func tick(_ id: Int, timer: Bool = true) {
         lock.lock()
         let s = session
@@ -2719,21 +2938,21 @@ final class CorrectionLearner {
         guard session?.id == id else { lock.unlock(); return }
         if !timer { trace?("按键后补读: \(found.map { String($0.1.suffix(24)) } ?? (blank ? "空的" : "读不到")) seq一致=\(session?.seq == s.seq)") }
         guard let (el, text) = found else {
-            session?.pendingKeyAt = 0   // 这段话已经不在了：刚才那一下不是打在它里面的
+            session?.pendingKeyAt = 0   // the text is gone: that keypress wasn't in it
             if blank { session?.cleared = true }
             if timer { session?.misses += 1 }
             let gone = (session?.misses ?? 0) >= 2, cleared = session?.cleared == true
             lock.unlock()
-            if gone { settle(id: id, reread: false, quiet: 0, reason: cleared ? "cleared" : "unreadable") }   // 清空了（发出去了）或者读不到了
+            if gone { settle(id: id, reread: false, quiet: 0, reason: cleared ? "cleared" : "unreadable") }   // cleared (sent) or unreadable
             return
         }
         session?.misses = 0
         session?.cleared = false
-        // 读的过程中按了键 / 按回车时已经读过更新的一版：这次读到的作废
+        // A key was pressed during the read / a newer version was already read at Return: discard this read
         if session?.seq == s.seq {
             if let el { session?.element = el }
             let pending: Double = session?.pendingKeyAt ?? 0
-            if pending > 0 {   // 这段话还在：刚才那一下是打在它里面的
+            if pending > 0 {   // the text is still there: that keypress was in it
                 let committed: Double = max(session?.lastKeyAt ?? 0, pending)
                 session?.lastKeyAt = committed
                 session?.pendingKeyAt = 0
@@ -2742,12 +2961,13 @@ final class CorrectionLearner {
             let keyed = (session?.lastKeyAt ?? 0) > (session?.unchangedSince ?? 0)
             if changed {
                 session?.last = text
-                session?.sent = nil   // 按回车之后内容又变了（回车是换行，不是发送）
+                session?.sent = nil   // content changed after Return (Return was a newline, not send)
             }
             if changed || keyed { session?.unchangedSince = readAt }
             session?.lastReadAt = readAt
         }
-        // 边改边学：改完停手了（内容半秒以上没变、最近一秒没按键），而且这一版还没算过
+        // Learning while editing: the user paused after editing (content unchanged for half a second or more, no keypress in the last second),
+        // and this version hasn't been evaluated yet
         var live: (baseline: String, text: String)?
         if let cur = session, let baseline = cur.baseline, cur.last != cur.evaluated,
            cur.last != baseline || cur.evaluated != nil,
@@ -2767,7 +2987,7 @@ final class CorrectionLearner {
         }
     }
 
-    /// 读到的内容还是不是那个输入框的（还留着贴进去的话的三分之一以上）
+    /// Whether the content read still belongs to that field (still holds over a third of the pasted text)
     private func good(_ raw: String?, _ s: Session) -> String? {
         guard let raw, !raw.isEmpty else { return nil }
         let text = CorrectionRules.clean(raw)
@@ -2775,7 +2995,7 @@ final class CorrectionLearner {
         return hit * 3 >= s.chunks.count ? text : nil
     }
 
-    /// 贴进去的话切成 4 个字一段，用来认“还是不是那段话”
+    /// The pasted text cut into 4-character chunks, used to recognize "is it still that text"
     private static func chunks(_ speech: [String]) -> [String] {
         var out: [String] = []
         for line in speech {
@@ -2792,13 +3012,17 @@ final class CorrectionLearner {
         return (0..<60).map { out[Int(Double($0) * step)] }
     }
 
-    // MARK: 按键
+    // MARK: Keys
 
-    /// 按了回车（不是按住不放的重复）。FnKey 的按键拦截里调用：这时回车还没传给对方 App，输入框里是发送前的最后一版。
-    /// 拦截里不能等（等的时候整个系统的键盘输入都卡着），所以只记下按回车的时刻、派到 queue 上去读（每个请求最多等 0.1 秒），
-    /// 这里马上返回。读的请求和回车几乎同时到对方 App：多数时候先处理读，读到的还是发送前的那一版；
-    /// 对方先处理了回车、已经清空了的，这次读不到，结算时退回用按键后补读的那一版（见 settle）。
-    /// 读的时候又按了键：读到的可能带着回车之后打的字，不用。只在贴进去的那个 App 在最前面时才读
+    /// Return was pressed (not an auto-repeat). Called from FnKey's key interception: Return hasn't reached the other app yet, so the
+    /// field holds the last version before sending.
+    /// The interception can't wait (keyboard input for the whole system stalls meanwhile), so it only notes when Return was pressed and
+    /// dispatches a read on queue (at most 0.1 s per request), returning right away. The read request reaches the other app almost
+    /// together with Return: usually the read is handled first and still sees the version before sending;
+    /// if the app handled Return first and already cleared the field, this read gets nothing, and settling falls back to the read made
+    /// after the last keypress (see settle).
+    /// A key pressed during the read: the result may include text typed after Return, so it isn't used. Reads only while the app the
+    /// text was pasted into is frontmost
     func returnKeyDown() {
         let t = now
         lock.lock()
@@ -2809,13 +3033,13 @@ final class CorrectionLearner {
             guard s.element != nil, NSWorkspace.shared.frontmostApplication?.processIdentifier == s.pid else { return }
         }
         returnHandledAt = t
-        queue.async(qos: .userInteractive, flags: .enforceQoS) { [self] in   // 要赶在对方处理回车之前
+        queue.async(qos: .userInteractive, flags: .enforceQoS) { [self] in   // must beat the other app handling Return
             let readAt = now
             let text = readElement(s)
             lock.lock()
             defer { lock.unlock() }
             guard session?.id == s.id, session?.seq == s.seq, let text else { return }
-            session?.seq += 1   // 回车之前的按键安排的补读不用再做了：这一版比它们新
+            session?.seq += 1   // extra reads scheduled by keys before Return are no longer needed: this version is newer
             session?.misses = 0
             let lastKey: Double = max(session?.lastKeyAt ?? 0, session?.pendingKeyAt ?? 0)
             session?.lastKeyAt = lastKey
@@ -2823,16 +3047,17 @@ final class CorrectionLearner {
             if text != session?.last || lastKey > (session?.unchangedSince ?? 0) { session?.unchangedSince = readAt }
             session?.last = text
             session?.lastReadAt = readAt
-            // 按回车时离上一个键太近，对方可能还没把那个字放进去：这一版不当成“发出去的内容”
+            // Return came too soon after the previous key, which the app may not have inserted yet: this version isn't treated as "what was sent"
             let settled: Bool = t - lastKey >= keySettle
             session?.sent = settled ? text : nil
         }
     }
 
-    /// 按了别的键（不是 private：`--learn-test` 用它模拟按键）
+    /// Another key was pressed (not private: `--learn-test` uses it to simulate keypresses)
     func keyDown(isReturn: Bool) {
         if isReturn {
-            // 拦截那边刚处理过就不重复；没有拦截（还没装上）时尽量读一次，对方可能已经清空了
+            // Skip if the interception just handled it; without the interception (not installed yet), try a read anyway, though the app may have
+            // cleared the field already
             if now - returnHandledAt > 0.3 { returnKeyDown() }
             return
         }
@@ -2841,7 +3066,7 @@ final class CorrectionLearner {
         session?.pendingKeyAt = now
         let id = session?.id, seq = session?.seq
         lock.unlock()
-        // 打完这个键之后补读一次（后面又按了键就算了，等最后一个键的那次）
+        // One extra read after this key (dropped if another key follows; the last key's read does it)
         guard let id, let seq else { return }
         queue.asyncAfter(deadline: .now() + keyReadDelay) { [self] in
             lock.lock()

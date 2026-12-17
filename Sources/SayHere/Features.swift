@@ -1,28 +1,32 @@
 import Foundation
 
-/// 还没正式上线的功能：代码都在，后台和网站准备好之前先不出现在界面里、也不在后台运行。
-/// 本机想先试：defaults write here.say.mac featureAccount -bool true（featureContribute 同理），重开 App。
+/// Features not launched yet: the code is all here, but until the backend and the site are ready they don't appear in the UI or run in the background.
+/// To try one locally first: defaults write here.say.mac featureAccount -bool true (same for featureContribute), then reopen the app.
 enum Features {
-    /// 登录、试用、付费、录音上限、用量上报（见 Account）。0.5.0 起默认开着；
-    /// 本机临时关掉：defaults write here.say.mac featureAccount -bool false。
-    /// 服务端没开收费时（/me 没有 plan）一切照旧；登录服务连不上时先用本机转写（见 Account.signInServiceDown）
+    /// Sign-in, trial, payment, recording limit, usage reporting (see Account). On by default since 0.5.0;
+    /// to turn it off locally for now: defaults write here.say.mac featureAccount -bool false.
+    /// When the server hasn't turned on billing (/me has no plan) everything works as before; when the sign-in service is unreachable,
+    /// transcribe on this Mac for now (see Account.signInServiceDown)
     static var account: Bool { UserDefaults.standard.object(forKey: "featureAccount") as? Bool ?? true }
 
-    /// “帮助改进 Say Here”（见 Contribute）：引导登录那一步底下的一行开关、设置里的开关和删除按钮、录完上传。0.7.0 起默认开着：
-    /// /api/contrib/* 和改写后的隐私页 2026-11-30 已上线。各地默认开还是关由后台 /api/auth/me 返回的 contrib_default 决定
-    /// （加上系统地区：美国、日本、香港、新西兰，见 Contribute.defaultOnRegions），
-    /// 免费版不上传。本机临时关掉：defaults write here.say.mac featureContribute -bool false
+    /// "Help improve Say Here" (see Contribute): the switch under the sign-in step of onboarding, the switch and delete button in Settings,
+    /// uploading after recording. On by default since 0.7.0:
+    /// /api/contrib/* and the rewritten privacy page went live 2026-11-30. Whether it defaults on or off per region is decided by contrib_default from
+    /// the backend's /api/auth/me
+    /// (plus the system region: US, Japan, Hong Kong, New Zealand, see Contribute.defaultOnRegions);
+    /// the free plan doesn't upload. To turn it off locally for now: defaults write here.say.mac featureContribute -bool false
     static var contribute: Bool { UserDefaults.standard.object(forKey: "featureContribute") as? Bool ?? true }
 
-    /// 套餐模拟（见 PlanSimulator.swift）：在本机假装 /me 返回了某种套餐，看 App 在各种情况下的样子。
-    /// 模拟中 Account.reportUsage 不向后台上报用量，所以**普通账户绝不能打开**：只有
-    /// - 服务端认证的管理员账户（Account.isAdmin，/me 的 is_admin；换哪台机器、哪个版本都认），或
-    /// - 测试版（bundle id 以 .test 结尾的 Say Here Test，没有管理员账户时也能测）
-    /// 才有。以前正式版还认 featurePlanSimulator 这个 UserDefaults 键（谁都能 `defaults write` 打开），已彻底去掉。
+    /// Plan simulation (see PlanSimulator.swift): pretend locally that /me returned some plan, to see how the app looks in each case.
+    /// While simulating, Account.reportUsage doesn't report usage to the backend, so **ordinary accounts must never get it**: only
+    /// - admin accounts verified by the server (Account.isAdmin, is_admin from /me; recognized on any machine and any version), or
+    /// - the test build (Say Here Test, bundle id ending in .test; testable without an admin account too)
+    /// have it. The release build used to also honor the featurePlanSimulator UserDefaults key (anyone could turn it on with `defaults write`);
+    /// that's gone entirely.
     static var planSimulator: Bool {
         Bundle.main.bundleIdentifier?.hasSuffix(".test") == true || adminUnlocked
     }
-    /// Account 在主线程更新 isAdmin 时写进来（见 Account.isAdmin 的 didSet），给非隔离的 planSimulator 读。
-    /// Account 是 @MainActor、Features 不是，用这个镜像避开隔离（同 TestBuild.yieldKeys 的做法）。启动默认 false，fail-closed
+    /// Written by Account when it updates isAdmin on the main thread (see Account.isAdmin's didSet), read by the nonisolated planSimulator.
+    /// Account is @MainActor and Features isn't; this mirror sidesteps isolation (same approach as TestBuild.yieldKeys). Defaults to false at launch, fail-closed
     nonisolated(unsafe) static var adminUnlocked = false
 }

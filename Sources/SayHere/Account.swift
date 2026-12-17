@@ -2,24 +2,31 @@ import AppKit
 import CryptoKit
 import Security
 
-/// 账户登录（Google / 邮箱）和套餐（试用、Pro、Free）。登录是必须的（新手引导第 2 步，不能跳过）；没登录不能录制。
-/// 登录在 say.here 的网页上完成（默认浏览器：Chrome 里已经登着 Google 的，选一下账号就行），用 PKCE 把结果安全地交回 App。
-/// 接口约定（后台的代码不在这个仓库里）：
-/// 1. App 生成 verifier（32 字节随机数）、challenge = base64url(SHA256(verifier))、state，
-///    打开 say.here/<界面语言>/login/?challenge=…&state=…（英文不带语言前缀）
-/// 2. 网页登录完跳回 sayhere://auth?code=…&state=…（Info.plist 里注册了 sayhere 这个 URL scheme，AppDelegate 收到后交给 handle）。
-///    测试版（./build.sh test）注册的是 sayhere-test，登录页多带 app=test，网页就跳回 sayhere-test://（见 callbackScheme）
-/// 3. 核对 state，POST /api/auth/exchange {code, verifier} 换到令牌 sh_…，存钥匙串（只在本机）
-/// 令牌不用刷新：退出登录或 180 天没用才失效。启动时、之后每天最多一次、打开账户页 / 升级页时 GET /api/auth/me 核对，
-/// 只有 401 signed_out 才算已退出；断网、5xx、限流都不动令牌。
+/// Account sign-in (Google / email) and plans (trial, Pro, Free).
+/// Sign-in is required (onboarding step 2, can't be skipped); no recording without signing in.
+/// Sign-in happens on a say.here web page (in the default browser: if Chrome is already signed in to Google,
+/// just pick the account), with PKCE handing the result back to the app securely.
+/// API contract (the backend code isn't in this repo):
+/// 1. The app generates a verifier (32 random bytes), challenge = base64url(SHA256(verifier)) and state,
+///    and opens say.here/<UI language>/login/?challenge=…&state=… (no language prefix for English)
+/// 2. After sign-in the page redirects to sayhere://auth?code=…&state=… (Info.plist
+///    registers the sayhere URL scheme; AppDelegate receives it and passes it to handle).
+///    The test build (./build.sh test) registers sayhere-test and adds app=test to the login page,
+///    so the page redirects to sayhere-test:// (see callbackScheme)
+/// 3. Check state, POST /api/auth/exchange {code, verifier} for a token sh_…, and store it in the keychain (this Mac only)
+/// The token needs no refresh: it expires only on sign-out or after 180 days unused.
+/// GET /api/auth/me checks it at launch, then at most once a day, and when opening the account / upgrade page;
+/// only 401 signed_out counts as signed out; offline, 5xx and rate limiting leave the token alone.
 ///
-/// 套餐：/me 和 /exchange 的返回里带 plan（后台没开收费时没有，那时一切照旧）。云端转写和整理只给 trial、pro；
-/// 后台拦下时（/api/stt-token、/api/polish）：
-/// - 401 sign_in_required：令牌无效，删掉，回到登录
-/// - 402 plan_required：Free。改用本机转写（模型没下载就下载，带进度）、不整理，提示升级一次；
-///   本次启动内不再试云端，等 /me 显示套餐变了（付了款、拿到推荐的免费月份）再用
-/// - 426 update_required：版本太旧，提示更新（Updater）
-/// 付款、管理订阅都在浏览器里（Stripe 的结账页、客户中心）；付完跳回 sayhere://account，或者 App 回到前台时，刷新套餐。
+/// Plans: /me and /exchange return plan (absent while the backend hasn't turned billing on;
+/// everything works as before then). Cloud transcription and cleanup are only for trial and pro;
+/// when the backend blocks them (/api/stt-token, /api/polish):
+/// - 401 sign_in_required: invalid token; delete it and go back to sign-in
+/// - 402 plan_required: Free. Switch to on-device transcription (downloading the model with progress if needed), no cleanup, prompt to upgrade once;
+///   don't try the cloud again during this launch until /me shows the plan changed (paid, or got a free referral month)
+/// - 426 update_required: version too old, prompt to update (Updater)
+/// Payment and subscription management happen in the browser (Stripe checkout and customer portal);
+/// the plan is refreshed on the redirect back to sayhere://account after paying, or when the app returns to the foreground.
 @MainActor
 final class Account: ObservableObject {
     static let shared = Account()
@@ -30,32 +37,35 @@ final class Account: ObservableObject {
         var name: String?
         var avatarURL: String?
         var provider: String?   // google / email
-        var isAdmin: Bool?      // 服务端 /me、/exchange 的 is_admin：只有管理员名单里的账户为 true；缺省 / 旧服务端 = 不是
+        var isAdmin: Bool?      // is_admin from the server's /me and /exchange: true only for accounts on the admin list; missing / older servers = not an admin
         enum CodingKeys: String, CodingKey { case id, email, name, provider, avatarURL = "avatar_url", isAdmin = "is_admin" }
     }
 
-    /// 套餐，后台算好的（/api/auth/me 的 plan）
+    /// The plan, as worked out by the backend (plan in /api/auth/me)
     struct Plan: Codable, Equatable {
         var name: String            // trial / pro / free
-        var cloud: Bool             // 能不能用云端转写和整理
+        var cloud: Bool             // Whether cloud transcription and cleanup are allowed
         var trialEndsAt: Date?
-        var proUntil: Date?         // 订阅本期结束或推荐奖励到期，取较晚的
-        var renews: Bool?           // 订阅会不会自动续；没订阅为 nil
+        var proUntil: Date?         // End of the current subscription period or of a referral reward, whichever is later
+        var renews: Bool?           // Whether the subscription auto-renews; nil without a subscription
         var interval: String?       // month / year
-        var discount: String?       // student / educator：学校邮箱认证过、还在一年有效期内（结账自动用学生 5 折 / 教师 6 折）
-        var edu: Edu?               // 学校邮箱认证：认证过就有（过期了也还在，这时 discount 是 nil）
-        var paymentFailed = false   // 续费扣款失败：请用户去客户中心换卡
+        var discount: String?       // student / educator: school email verified, still within its one year (checkout applies 50% off for students, 40% off for educators automatically)
+        var edu: Edu?               // School email verification: present once verified (still there after it expires; discount is nil then)
+        var paymentFailed = false   // Renewal charge failed: ask the user to change the card in the customer portal
         var referral: Referral?
-        /// 试用是 14 天或 5,000 字 Pro，先到为准：已用的字数、上限；试用为什么结束了（words 用满字数 / time 到了 14 天）
+        /// The trial is 14 days or 5,000 words of Pro, whichever comes first: words used,
+        /// the limit; why the trial ended (words: word limit reached / time: 14 days up)
         var trialWordsUsed: Int?
         var trialWordsLimit: Int?
         var trialEnded: String?
-        /// 单次录音最长几秒（后台下发，可以做 A/B：免费版 2 / 3 / 5 分钟哪个好）。没下发时用默认值（RecordingLimit）
+        /// Max seconds per recording (sent by the backend, so it can be A/B tested:
+        /// is 2 / 3 / 5 minutes best for Free?). The default (RecordingLimit) when not sent
         var freeRecordingSeconds: Int?
         var proRecordingSeconds: Int?
 
-        /// 学校邮箱认证：哪个邮箱、认证有效到哪天；
-        /// priceUntil：订阅上的学生 / 教师价到哪天（优惠只给 12 个月，到期前再认证从当天续 12 个月），没订阅上优惠价时为 nil
+        /// School email verification: which email, and until when the verification is valid;
+        /// priceUntil: until when the subscription has the student / educator price (the discount lasts only 12 months;
+        /// verifying again before it ends extends it 12 months from that day); nil without a discounted subscription
         struct Edu: Codable, Equatable {
             var email: String
             var until: Date?
@@ -76,17 +86,18 @@ final class Account: ObservableObject {
             }
         }
 
-        /// 邀请（2026-11-23 起）：朋友用满 2,000 字或开始付费，双方各得 $15 账单抵扣（约 1 个月 Pro），不再送 Pro 时长、没有 30 天试用
+        /// Referrals (since 2026-11-23): when a friend reaches 2,000 words or starts paying,
+        /// both get a $15 billing credit (about 1 month of Pro); no more Pro time, no 30-day trial
         struct Referral: Codable, Equatable {
             var code: String
             var link: String
-            /// 还能填朋友的推荐码（没有推荐人、建账户不到 7 天、没付过费）。老后台没有这个字段
+            /// Can still enter a friend's referral code (no referrer, account under 7 days old, never paid). Older backends don't have this field
             var canClaim: Bool?
-            /// 每邀请成功一人，双方各得多少（美分）
+            /// What each side gets per successful invite (cents)
             var rewardCents = 1500
-            /// 邀请成功的人数（朋友已用满 2,000 字或开始付费）
+            /// Number of successful invites (friend reached 2,000 words or started paying)
             var friends = 0
-            /// 累计得到的抵扣（当推荐人和当被邀请的朋友都算）、还没抵掉的（从下一张账单扣）
+            /// Total credit earned (both as the referrer and as an invited friend), and what's not used up yet (taken off the next bill)
             var creditCents = 0
             var creditLeftCents = 0
             enum CodingKeys: String, CodingKey {
@@ -124,7 +135,7 @@ final class Account: ObservableObject {
             self.trialWordsUsed = trialWordsUsed; self.trialWordsLimit = trialWordsLimit; self.trialEnded = trialEnded
         }
 
-        /// 字段缺了也能读（后台以后加减字段时 App 不至于整个套餐都读不出来）
+        /// Reads even with fields missing (so the app can still read the plan when the backend adds or removes fields later)
         init(from d: Decoder) throws {
             let c = try d.container(keyedBy: CodingKeys.self)
             name = try c.decode(String.self, forKey: .name)
@@ -164,56 +175,62 @@ final class Account: ObservableObject {
         }
 
         var isTrial: Bool { name == "trial" }
-        /// 免费版 / Pro（试用也算 Pro）单次最长几秒：后台下发的，没有就用默认的 3 分钟 / 60 分钟
+        /// Max seconds per recording on Free / Pro (the trial counts as Pro): sent by the backend, otherwise the defaults of 3 minutes / 60 minutes
         var freeLimitSeconds: Int { freeRecordingSeconds ?? RecordingLimit.defaultFreeSeconds }
         var proLimitSeconds: Int { proRecordingSeconds ?? RecordingLimit.defaultProSeconds }
-        /// 现在这个套餐单次最长几秒
+        /// Max seconds per recording on the current plan
         var recordingLimitSeconds: Int { isFree ? freeLimitSeconds : proLimitSeconds }
-        /// 学生 / 教师优惠还在有效期内（结账自动打折）
+        /// The student / educator discount is still valid (checkout discounts automatically)
         var eduDiscount: Bool { discount == "student" || discount == "educator" }
-        /// 认证过、但已经过了一年：提示重新认证
+        /// Verified, but over a year ago: prompt to verify again
         var eduExpired: Bool { edu != nil && !eduDiscount }
-        /// 订阅上还是学生 / 教师价（price_until 还没到）
+        /// The subscription still has the student / educator price (price_until not reached yet)
         func eduPriceActive(now: Date = Date()) -> Bool { (edu?.priceUntil).map { $0 > now } ?? false }
-        /// 订阅上的学生 / 教师价已经结束（price_until 过了），现在按原价续费
+        /// The subscription's student / educator price has ended (price_until passed); it now renews at the regular price
         func eduPriceEnded(now: Date = Date()) -> Bool { (edu?.priceUntil).map { $0 <= now } ?? false }
         var isPro: Bool { name == "pro" }
         var isFree: Bool { name == "free" }
-        /// 有 Stripe 订阅（客户中心能用：换月付年付、取消、换卡、发票）
+        /// Has a Stripe subscription (the customer portal works: switch monthly / yearly, cancel, change card, invoices)
         var subscribed: Bool { renews != nil || interval != nil || paymentFailed }
 
-        /// 试用还剩几天：不足一天算一天，过了是 0
+        /// Days left in the trial: part of a day counts as a day, 0 once over
         func trialDaysLeft(now: Date = Date()) -> Int {
             guard let end = trialEndsAt, end > now else { return 0 }
             return Int((end.timeIntervalSince(now) / 86_400).rounded(.up))
         }
 
-        /// 试用还剩多少字（后台给了字数上限时）
+        /// Words left in the trial (when the backend gives a word limit)
         var trialWordsLeft: Int? {
             guard let limit = trialWordsLimit, limit > 0 else { return nil }
             return max(0, limit - (trialWordsUsed ?? 0))
         }
 
-        /// 试用快到头了：字数用了八成，或者只剩两天
+        /// The trial is nearly over: 80% of the words used, or only two days left
         func nearTrialEnd(now: Date = Date()) -> Bool {
             guard isTrial else { return false }
             if let limit = trialWordsLimit, limit > 0, Double(trialWordsUsed ?? 0) >= 0.8 * Double(limit) { return true }
             return trialEndsAt != nil && trialDaysLeft(now: now) <= 2
         }
 
-        /// 试用是因为用满字数结束的（不是到了 14 天）
+        /// The trial ended because the word limit was reached (not because 14 days were up)
         var trialEndedByWords: Bool { trialEnded == "words" }
     }
 
-    /// 启动时先按本机存的账户信息算（不在主线程读钥匙串），start() 里再到后台读令牌核对（见 loadToken）
+    /// At launch, go by the account info stored locally (no keychain read on the main thread);
+    /// start() then reads the token in the background and checks it (see loadToken)
     @Published private(set) var signedIn = UserDefaults.standard.data(forKey: Account.userKey) != nil { didSet { updateGate() } }
-    /// 当前账户是不是管理员（服务端 /me、/exchange 的 is_admin 说了算）。只在收到服务端响应时更新，**不持久化**：
-    /// 每次启动默认 false，直到 /me 回来，fail-closed。解锁套餐模拟（见 Features.planSimulator）。didSet 把值镜像给非隔离的 Features
+    /// Whether the current account is an admin (decided by is_admin in the server's /me and /exchange).
+    /// Updated only on server responses, **not persisted**:
+    /// false on every launch until /me returns, fail-closed. Unlocks the plan simulator
+    /// (see Features.planSimulator). didSet mirrors the value to the nonisolated Features
     @Published private(set) var isAdmin = false { didSet { Features.adminUnlocked = isAdmin } }
-    /// 钥匙串这次读不出来（锁着、访问规则对不上）：先照“已登录”算，过一会儿或屏幕解锁后再读
+    /// The keychain couldn't be read this time (locked, access rules mismatched):
+    /// treat as signed in for now, read again in a while or after the screen unlocks
     @Published private(set) var tokenReadFailed = false
-    /// 登录服务连不上（登录接口还没上线返回 404、没联网、5xx）：没登录也不拦录音，照常试云端（后台没开登录时转写不用登录），
-    /// 提示稍后登录；每分钟、App 被激活、按录音键时重新探测，好了就恢复（见 probeSignInService）
+    /// The sign-in service is unreachable (sign-in endpoint not live yet and returning 404, offline, 5xx): don't block recording
+    /// while signed out, try the cloud as usual (transcription needs no sign-in while the backend hasn't turned sign-in on),
+    /// and suggest signing in later; probe again every minute, when the app becomes active and
+    /// when the record key is pressed, and recover once it's back (see probeSignInService)
     @Published private(set) var signInServiceDown = false {
         didSet {
             guard signInServiceDown != oldValue else { return }
@@ -228,36 +245,40 @@ final class Account: ObservableObject {
     }
     private var probeTimer: Timer?
     private var lastProbe = Date.distantPast
-    /// 正在探测登录服务（登录页上“重试”旁边转圈）
+    /// Probing the sign-in service (spinner next to "Try Again" on the sign-in page)
     @Published private(set) var probingSignIn = false
     @Published private(set) var user: User?
     @Published fileprivate(set) var plan: Plan? { didSet { updateGate() } }
-    /// 已经打开了登录网页，等着跳回来
+    /// The sign-in page is open in the browser; waiting for the redirect back
     @Published private(set) var waiting = false
-    /// 正在换令牌
+    /// Exchanging for a token
     @Published private(set) var exchanging = false
-    /// 正在删除账户（等后台回复）：这期间账户页的“退出登录”不能点
+    /// Deleting the account (waiting for the backend's reply): "Sign Out" on the account page can't be clicked meanwhile
     @Published private(set) var deletingAccount = false
-    /// 上一次删除账户没删成（账户还在，可以再试）。放在这里而不是账户页自己的状态里：删除要几分钟，
-    /// 这期间离开那一页再回来，页面自己记的话就丢了，转圈停了却什么都不说
+    /// The last account deletion failed (the account is still there, can try again).
+    /// Kept here rather than in the account page's own state: deletion takes minutes,
+    /// and if the user leaves that page and comes back meanwhile,
+    /// state kept by the page itself is lost, and the spinner would stop without saying anything
     @Published private(set) var deleteFailed = false
-    /// 正在删的是哪个登录（那一刻的令牌）。这台 Mac 中途被退出、换了人登录时，“正在删”的状态不能压在后来的人身上
+    /// Which sign-in is being deleted (the token at that moment). If this Mac gets signed out
+    /// and someone else signs in midway, the "deleting" state mustn't fall on the later person
     private var deletingToken: String?
     @Published private(set) var error: String?
-    /// 402 之后、/me 又说能用云端时，等多久再回云端（转写接口那边的套餐缓存约 60 秒）。plan-test 里改短
+    /// After a 402, once /me says the cloud is allowed, how long to wait before going back to the
+    /// cloud (the transcription endpoint caches the plan for about 60 seconds). Shortened in plan-test
     nonisolated(unsafe) static var denialHoldSeconds: Double = 90
     private var deniedAt: Date?
-    /// 后台拒绝了云端（402 plan_required）：先改用本机，向 /me 核对后再决定（见 rejected、applyPlan）
+    /// The backend refused the cloud (402 plan_required): switch to on-device for now, and decide after checking /me (see rejected, applyPlan)
     @Published fileprivate(set) var cloudDenied = false { didSet { updateGate() } }
     private var deniedPlan: Plan?
-    /// 426 update_required：这个版本太旧，后台不再给云端
+    /// 426 update_required: this version is too old, the backend no longer serves it the cloud
     @Published fileprivate(set) var updateRequired = false { didSet { updateGate() } }
-    /// 正在开结账页（month / year）或客户中心（portal）
+    /// Opening the checkout page (month / year) or the customer portal (portal)
     @Published private(set) var billingBusy: String?
     @Published var billingError: String?
-    /// 刚付完款、正在等后台确认（webhook 可能晚几秒到）
+    /// Just paid, waiting for the backend to confirm (the webhook may arrive a few seconds late)
     @Published private(set) var confirmingPayment = false
-    /// 套餐模拟中（只在测试版里）：界面按模拟的套餐走，后台的真实套餐记在 realPlan
+    /// Plan simulation (test builds only): the UI follows the simulated plan, and the backend's real plan is kept in realPlan
     @Published fileprivate(set) var simulation: Simulation?
     fileprivate var realPlan: Plan?
     fileprivate var realUpdateRequired = false
@@ -269,42 +290,42 @@ final class Account: ObservableObject {
     private static let claimedKey = "referralClaimDone"
     private var timer: Timer?
     private var awaitingBilling = false
-    /// 登录成功、付完款回来时把窗口叫出来（调试命令 --auth-test、--plan-test 里关掉）
+    /// Bring windows forward after a successful sign-in or payment (turned off in the debug commands --auth-test, --plan-test)
     var showWindows = true
-    /// 在浏览器里打开结账页、客户中心（调试命令里换成只记下来）
+    /// Opens the checkout page or customer portal in the browser (debug commands swap this for just recording it)
     var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
-    /// AppDelegate 给：正在录制 / 整理时为 true。这时不弹窗口，空闲了再弹
+    /// Provided by AppDelegate: true while recording / cleaning up. No windows pop up then; they wait until idle
     var isBusy: () -> Bool = { false }
-    /// AppDelegate 给：在底部胶囊上轻轻提示一句（试用快到头了）。不弹窗口
+    /// Provided by AppDelegate: a gentle one-line note on the bottom pill (trial nearly over). No window
     var showNote: (String) -> Void = { _ in }
 
     private init() {
         if signedIn, let data = UserDefaults.standard.data(forKey: Self.userKey) {
             user = try? JSONDecoder().decode(User.self, from: data)
         }
-        Contribute.markExistingAccount(user?.id)   // 更新到这一版后第一次启动：这时登录着的账号是老用户，“帮助改进”不用告知
-        Contribute.accountChanged(to: user?.id)   // “帮助改进”按账号记同意、按账号传
+        Contribute.markExistingAccount(user?.id)   // First launch after updating to this version: the account signed in now is an existing user, so "Help improve" needs no notice
+        Contribute.accountChanged(to: user?.id)   // "Help improve" records consent and uploads per account
         if signedIn, let data = UserDefaults.standard.data(forKey: Self.planKey) {
             plan = try? JSONDecoder().decode(Plan.self, from: data)
         }
         updateGate()
     }
 
-    /// 启动时调用：核对一次登录状态和套餐；App 一直开着的话之后每天核对一次（每核对一次，180 天重新计算）
+    /// Called at launch: checks the sign-in state and plan once; if the app stays open, once a day after that (each check restarts the 180 days)
     func start() {
-        loadToken()   // 后台读令牌；读到了再核对套餐、报上次没报出去的用量（tokenLoaded）
-        // 屏幕解锁时：钥匙串上次没读出来的话再读一次
+        loadToken()   // Reads the token in the background; once read, checks the plan and reports usage that didn't get reported last time (tokenLoaded)
+        // When the screen unlocks: read the keychain again if it couldn't be read last time
         DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { if Account.shared.tokenReadFailed { Account.shared.loadToken() } }
         }
-        // 每天核对一次；本机存的套餐是 Free 时每半小时一次（见 refreshIfFreeStale）
+        // Check once a day; every half hour when the stored plan is Free (see refreshIfFreeStale)
         timer = Timer.scheduledTimer(withTimeInterval: 30 * 60, repeats: true) { _ in
             MainActor.assumeIsolated {
                 Account.shared.refresh()
                 Account.shared.refreshIfFreeStale(maxAge: 25 * 60)
             }
         }
-        // 从付款页、客户中心回到 App：刷新套餐
+        // Back to the app from the payment page or customer portal: refresh the plan
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { Account.shared.appBecameActive() }
         }
@@ -312,7 +333,8 @@ final class Account: ObservableObject {
 
     private var tokenRetry: Timer?
 
-    /// 到后台读钥匙串里的令牌（启动时不在主线程读：访问规则对不上时系统可能弹框问，会卡住）
+    /// Reads the token from the keychain in the background (not on the main thread at launch:
+    /// with mismatched access rules the system may show a prompt and block)
     func loadToken() {
         DispatchQueue.global(qos: .userInitiated).async {
             let r = AuthToken.load()
@@ -326,17 +348,17 @@ final class Account: ObservableObject {
         case .token:
             tokenReadFailed = false
             if !signedIn {
-                // 本机没存账户信息、令牌却在（老版本登录过）：当已登录，信息等 /me 来补
+                // No account info stored locally, yet there's a token (signed in with an older version): treat as signed in, and /me fills in the info
                 signedIn = true
             }
             refresh(force: true)
-            flushUsage()   // 上次没报出去的用量
+            flushUsage()   // Usage that didn't get reported last time
         case .none:
             tokenReadFailed = false
-            if signedIn { clear() }   // 账户信息还在、令牌没了：当没登录
+            if signedIn { clear() }   // Account info still there but the token is gone: treat as signed out
             if needsSignIn { Task { await probeSignInService() } }
         case .failed:
-            // 读不出来：先照已登录算，不当成退出（30 秒后或屏幕解锁后再读）
+            // Couldn't read it: treat as signed in for now, not as signed out (read again after 30 seconds or after the screen unlocks)
             tokenReadFailed = true
             tokenRetry = Timer.scheduledTimer(withTimeInterval: 30, repeats: false) { _ in
                 MainActor.assumeIsolated { Account.shared.loadToken() }
@@ -344,8 +366,9 @@ final class Account: ObservableObject {
         }
     }
 
-    /// 登录服务能不能用：不带令牌问一次 /api/auth/me，回 401 = 在；404（还没上线）、5xx、没联网 = 连不上。
-    /// 404 时后台本身是通的（只是没开登录）：照常用云端，不下载本机模型；没联网、5xx 时云端也不行，后台下好本机模型
+    /// Whether the sign-in service works: ask /api/auth/me once without a token; 401 = up; 404 (not live yet), 5xx, offline = unreachable.
+    /// On 404 the backend itself is reachable (sign-in just isn't on): use the cloud as usual, don't download the on-device model;
+    /// offline or on 5xx the cloud won't work either, so download the on-device model in the background
     func probeSignInService() async {
         lastProbe = Date()
         probingSignIn = true
@@ -363,25 +386,27 @@ final class Account: ObservableObject {
         }
     }
 
-    /// 登录服务连不上时再探测一次（最多 30 秒一次）：联网了、接口上线了就恢复，不用重开 App
+    /// Probes again while the sign-in service is unreachable (at most once every 30 seconds):
+    /// recovers once online and the endpoint is live, no app restart needed
     func reprobeSignInIfDown() {
         guard signInServiceDown, !signedIn, Date().timeIntervalSince(lastProbe) > 30 else { return }
         Task { await probeSignInService() }
     }
 
-    // MARK: 用量（试用的 5,000 字）
+    // MARK: Usage (the trial's 5,000 words)
 
-    /// 没报出去的用量：按账户分开存（pendingUsage.<账户 id>）。以前所有账户共用一个队列，
-    /// 离线时排队的、401 之后剩下的会在下一个登录这台 Mac 的账户名下报出去，扣的是别人的试用字数
+    /// Unreported usage: stored per account (pendingUsage.<account id>). All accounts used to share one queue,
+    /// so entries queued offline or left after a 401 got reported under the next account to sign in on this Mac, using up someone else's trial words
     nonisolated static let legacyPendingUsageKey = "pendingUsage"
     nonisolated static func pendingUsageKey(_ userID: String) -> String { "pendingUsage." + userID }
     private var pendingKey: String? { user.map { Self.pendingUsageKey($0.id) } }
 
-    /// 一段用云端转写的录制录完了：报给后台（按 recording 去重，重报不会多算）。后台回来的套餐马上用上（试用剩多少字）。
-    /// 失败（断网、5xx、限流）先存着，下次录完或下次启动再报；后台说不要（4xx）就丢掉
+    /// A recording transcribed in the cloud finished: report it to the backend (deduplicated by recording,
+    /// so reporting again doesn't count twice). The plan in the reply is applied right away (trial words left).
+    /// On failure (offline, 5xx, rate limiting), keep it and report after the next recording or launch; drop it if the backend refuses it (4xx)
     func reportUsage(recording: String, words: Int, seconds: Double, polished: Bool) {
         guard Features.account, signedIn, plan != nil else { return }
-        if simulation != nil { simulateUsage(words: words); return }   // 模拟中：在本机记字数，不报给后台
+        if simulation != nil { simulateUsage(words: words); return }   // Simulating: count the words locally, don't report them to the backend
         guard let key = pendingKey else { return }
         var pending = UserDefaults.standard.array(forKey: key) as? [[String: Any]] ?? []
         pending.removeAll { $0["recording"] as? String == recording }
@@ -392,9 +417,9 @@ final class Account: ObservableObject {
 
     private var flushing = false
 
-    /// 把这个账户没报出去的用量报掉（一次一条，按顺序）。中途换了账户（退出、换人登录）就停下
+    /// Reports this account's unreported usage (one entry at a time, in order). Stops if the account changes midway (signed out, someone else signed in)
     func flushUsage() {
-        UserDefaults.standard.removeObject(forKey: Self.legacyPendingUsageKey)   // 老版本共用的队列：不知道是谁的，丢掉
+        UserDefaults.standard.removeObject(forKey: Self.legacyPendingUsageKey)   // The shared queue of older versions: no telling whose it is, so drop it
         guard Features.account, signedIn, !tokenReadFailed, !flushing, let key = pendingKey else { return }
         flushing = true
         Task {
@@ -411,29 +436,30 @@ final class Account: ObservableObject {
                     drop()
                     if obj["plan"] != nil, pendingKey == key { setPlan(obj["plan"]) }
                 } catch let e as Backend.Failure where (400..<500).contains(e.status) && e.status != 429 && e.status != 401 {
-                    drop()   // 后台不要（参数不对、没有这个接口）：重报也一样
+                    drop()   // The backend refuses it (bad parameters, no such endpoint): reporting again won't help
                 } catch {
-                    return   // 断网、5xx、限流、要登录：留着下次再报
+                    return   // Offline, 5xx, rate limited, sign-in needed: keep it for next time
                 }
             }
         }
     }
 
-    // MARK: 改用本机转写时说清楚（DowngradeNotice）
+    // MARK: Saying clearly when switching to on-device transcription (DowngradeNotice)
 
-    /// 告诉用户体验变了（每个账户一次）：试用结束、从这段起本机转写、不整理。第一段改用本机转写的录制录完时，
-    /// 或者在试用结束页点了“继续用本机转写”时调用
+    /// Tells the user the experience changed (once per account): trial over, on-device transcription from this recording on,
+    /// no cleanup. Called when the first recording that switched to on-device finishes,
+    /// or when "Continue with On-Device Transcription" is clicked on the trial-ended page
     func noteDowngrade() {
         guard Features.account, signedIn, plan?.isFree == true || cloudDenied, let id = user?.id else { return }
         let key = "downgradeNoticeAt." + id
         guard UserDefaults.standard.object(forKey: key) == nil else { return }
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: key)
-        // 付过费、后来不续了的：不说“试用结束”，用通用的“已改用免费版”
+        // Paid before and later stopped renewing: don't say "trial ended", use the general "You're now on the free plan"
         let paidBefore = UserDefaults.standard.bool(forKey: "hadPro." + id)
         if showWindows { DowngradeNotice.shared.show(.switched, plan: paidBefore ? nil : plan) }
     }
 
-    /// 还是免费版、离上次告诉已经三天以上：再提醒一次，之后不再弹
+    /// Still on Free and three days or more since the last notice: remind once more, then never again
     func remindDowngradeIfDue() {
         guard Features.account, signedIn, plan?.isFree == true, let id = user?.id,
               let at = UserDefaults.standard.object(forKey: "downgradeNoticeAt." + id) as? Double,
@@ -444,72 +470,78 @@ final class Account: ObservableObject {
         if showWindows { DowngradeNotice.shared.show(.reminder, plan: plan) }
     }
 
-    /// 一段录完了（AppDelegate 调用）：usedLocal——想用云端，但这段是本机转写的（免费版）
+    /// A recording finished (called by AppDelegate): usedLocal — the cloud was wanted, but this recording was transcribed on device (Free)
     func recordingFinished(usedLocal: Bool) {
         if usedLocal { noteDowngrade() }
         remindDowngradeIfDue()
     }
 
-    /// 又能用云端了（付了款、拿到推荐月份）：收起提示；以后再变回免费版时重新告诉一次
+    /// The cloud works again (paid, got a referral month): hide the notice; tell again if the plan goes back to Free later
     private func cloudBack() {
         guard let id = user?.id else { return }
         DowngradeNotice.shared.close()
         for k in ["downgradeNoticeAt.", "downgradeReminderShown.", "freeNoticeShown."] { UserDefaults.standard.removeObject(forKey: k + id) }
     }
 
-    /// 试用快到头了（字数用了八成，或只剩两天）：在胶囊上轻轻提示一次（每个账户一次），主页上也有一条可以关掉的提示
+    /// The trial is nearly over (80% of the words used, or only two days left):
+    /// a gentle note on the pill once (once per account); Home also has a dismissible banner
     private func noteTrialIfNeeded(_ p: Plan) {
         guard p.nearTrialEnd(), let id = user?.id else { return }
         let key = "trialNoteShown." + id
         guard !UserDefaults.standard.bool(forKey: key) else { return }
         UserDefaults.standard.set(true, forKey: key)
         let text = PlanText.nearEnd(p)
-        // 刚录完时胶囊上正显示“已粘贴”：等它过去再提示
+        // Right after recording, the pill is showing "Pasted": wait for it to pass before the note
         DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) { Account.shared.showNote(text) }
     }
 
-    /// 必须登录：功能开着、还没登录
+    /// Sign-in required: the feature is on and the user isn't signed in yet
     var needsSignIn: Bool { Features.account && !signedIn }
 
-    /// 这次录音最长几秒（按套餐，见 RecordingLimit）。登录功能关着、没登录、后台没开收费（没有 plan）时 nil：按 60 分钟
+    /// Max seconds for this recording (by plan, see RecordingLimit). nil when the sign-in feature is off,
+    /// the user isn't signed in, or the backend hasn't turned billing on (no plan): 60 minutes then
     var recordingLimitSeconds: Int? {
         guard Features.account, signedIn, let p = plan else { return nil }
-        if simulation != nil, p.isFree, let s = RecordingLimit.simFreeOverride { return s }   // 套餐模拟：免费版上限临时改短，方便试
+        if simulation != nil, p.isFree, let s = RecordingLimit.simFreeOverride { return s }   // Plan simulation: a temporarily shorter Free limit, for easier testing
         return p.recordingLimitSeconds
     }
 
-    // MARK: 登录
+    // MARK: Sign-in
 
-    /// 登录网页把结果交回来的 URL scheme：看自己 Info.plist 里注册的。正式版 sayhere；测试版（./build.sh test）sayhere-test。
-    /// 测试版和正式版都认 sayhere:// 时，macOS 只交给系统记着的那一个（这台 Mac 2026-11-23 起记成了测试版），
-    /// 在正式版里点的登录就永远等不到结果。用旧办法打包、还注册着 sayhere 的测试版照旧走 sayhere
+    /// The URL scheme the sign-in page hands the result back to: whatever our own Info.plist registers.
+    /// Release build: sayhere; test build (./build.sh test): sayhere-test.
+    /// When both the test and release builds claim sayhere://,
+    /// macOS hands it only to the one it remembers (on this Mac, the test build since 2026-11-23),
+    /// so a sign-in started in the release build would never get its result.
+    /// Test builds packaged the old way that still register sayhere keep using sayhere
     static let callbackScheme: String = {
         let types = Bundle.main.infoDictionary?["CFBundleURLTypes"] as? [[String: Any]] ?? []
         let schemes = types.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }.map { $0.lowercased() }
         return schemes.contains("sayhere-test") && !schemes.contains("sayhere") ? "sayhere-test" : "sayhere"
     }()
 
-    /// 登录网页的地址（不带参数）
+    /// The sign-in page's address (without parameters)
     static var loginPage: URL {
         let base = Backend.base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         return URL(string: base + "/" + (L.code == "en" ? "" : L.code + "/") + "login/")!
     }
 
-    /// 生成这次登录的 verifier / state（10 分钟内有效，存在 UserDefaults：App 被回调地址重新打开时也读得到），返回要打开的网址。
-    /// method：google / email，登录页可以直接进入这种方式（不认识就忽略）
+    /// Generates this sign-in's verifier / state (valid for 10 minutes, stored in UserDefaults so
+    /// it's still readable when the callback URL relaunches the app), and returns the URL to open.
+    /// method: google / email; the sign-in page can go straight to that method (ignored if unknown)
     func prepareSignIn(method: String? = nil) -> URL {
         let verifier = Self.randomURLSafe(32), state = Self.randomURLSafe(16)
         UserDefaults.standard.set(["verifier": verifier, "state": state, "at": Date().timeIntervalSince1970], forKey: Self.pendingKey)
         var c = URLComponents(url: Self.loginPage, resolvingAgainstBaseURL: false)!
         c.queryItems = [URLQueryItem(name: "challenge", value: Self.challenge(for: verifier)), URLQueryItem(name: "state", value: state)]
         if let method { c.queryItems?.append(URLQueryItem(name: "method", value: method)) }
-        if Self.callbackScheme == "sayhere-test" { c.queryItems?.append(URLQueryItem(name: "app", value: "test")) }   // 网页跳回 sayhere-test://
+        if Self.callbackScheme == "sayhere-test" { c.queryItems?.append(URLQueryItem(name: "app", value: "test")) }   // The page redirects to sayhere-test://
         error = nil
         waiting = true
         return c.url!
     }
 
-    /// 在默认浏览器里打开登录页
+    /// Opens the sign-in page in the default browser
     func signIn(method: String? = nil) {
         NSWorkspace.shared.open(prepareSignIn(method: method))
     }
@@ -519,8 +551,8 @@ final class Account: ObservableObject {
         waiting = false
     }
 
-    /// 回调地址：sayhere://auth?code=…&state=…（登录），sayhere://account（付完款从网页回来）；测试版是 sayhere-test://auth。
-    /// 返回是否是我们的回调（不是我们发起的、过期了的登录回调直接忽略）
+    /// Callback URLs: sayhere://auth?code=…&state=… (sign-in), sayhere://account (back from the payment page); sayhere-test://auth in the test build.
+    /// Returns whether it's our callback (sign-in callbacks we didn't start, or expired ones, are ignored)
     @discardableResult
     func handle(_ url: URL) -> Bool {
         guard let scheme = url.scheme?.lowercased(), scheme == "sayhere" || scheme == Self.callbackScheme else { return false }
@@ -543,7 +575,8 @@ final class Account: ObservableObject {
         return true
     }
 
-    /// 换令牌：断网、5xx 用同一个 code 再试两次（5 分钟内都有效）；400（code 过期、用过了，或 verifier 不对）就请用户重新登录
+    /// Exchanges for a token: when offline or on 5xx, retry twice with the same code (valid for 5 minutes);
+    /// on 400 (code expired or already used, or wrong verifier), ask the user to sign in again
     func exchange(code: String, verifier: String) async {
         waiting = false
         exchanging = true
@@ -565,12 +598,13 @@ final class Account: ObservableObject {
                 signedIn = true
                 UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.checkedKey)
                 if showWindows {
-                    // 从浏览器回到 App：在设置向导里登录的，回到向导（显示“已登录”）；不然显示账户页
+                    // Back to the app from the browser: if signing in from onboarding,
+                    // go back to onboarding (showing "You're signed in"); otherwise show the account page
                     if Onboarding.shared.isShowing { Onboarding.shared.bringToFront() } else { MainWindow.shared.show(.account) }
                 }
                 return
             } catch Backend.Failure.http(404, _) {
-                // 登录接口还没上线：不是“链接过期”，是登录服务用不了；先照常用（云端还能用）
+                // Sign-in endpoint not live yet: not "link expired" but the sign-in service being unavailable; keep working as usual for now (the cloud still works)
                 signInServiceDown = true
                 error = L.t("account.serviceDown2")
                 return
@@ -579,7 +613,7 @@ final class Account: ObservableObject {
                 return
             } catch {
                 if attempt == 2 {
-                    signInServiceDown = true   // 连不上（断网、5xx）：云端多半也不行，本机模型在后台下好
+                    signInServiceDown = true   // Can't connect (offline, 5xx): the cloud most likely won't work either, so download the on-device model in the background
                     if !Transcriber.modelDownloaded { LocalModel.shared.download() }
                     self.error = L.t("account.serviceDown2")
                     return
@@ -589,7 +623,7 @@ final class Account: ObservableObject {
         }
     }
 
-    /// 令牌没能存进钥匙串：这次照常用，但下次打开要重新登录，告诉用户
+    /// The token couldn't be saved to the keychain: works for now, but the next launch needs a new sign-in; tell the user
     private func keychainSaveFailed(_ status: OSStatus) {
         whenIdle {
             guard Account.shared.showWindows else { return }
@@ -600,22 +634,25 @@ final class Account: ObservableObject {
         }
     }
 
-    // MARK: 核对、退出
+    // MARK: Checking, signing out
 
-    /// 核对登录状态和套餐（GET /api/auth/me）：force 为 false 时一天最多一次；
-    /// force（启动、打开账户页 / 升级页）也至少隔一分钟：在设置里来回切页面时不用每次都请求
-    /// 截图预览（SAYHERE_PREVIEW_PLAN，见 loadPreviewPlan）：不向后台核对（没有令牌，一核对就当成退出登录，预览的套餐就没了）
+    /// Checks the sign-in state and plan (GET /api/auth/me): at most once a day when force is false;
+    /// force (launch, opening the account / upgrade page) still waits at least a minute:
+    /// switching back and forth between settings pages doesn't need a request each time
+    /// Screenshot preview (SAYHERE_PREVIEW_PLAN, see loadPreviewPlan): no backend check (there's no token,
+    /// so a check would count as signed out and the previewed plan would be gone)
     nonisolated(unsafe) static var previewing = false
 
     func refresh(force: Bool = false) {
-        guard signedIn, !tokenReadFailed, !Self.previewing else { return }   // 钥匙串读不出令牌：先不问（不带令牌会被当成退出登录）
+        guard signedIn, !tokenReadFailed, !Self.previewing else { return }   // The keychain can't read the token: don't ask yet (asking without a token would count as signed out)
         let last = UserDefaults.standard.double(forKey: Self.checkedKey)
         guard Date().timeIntervalSince1970 - last > (force ? 60 : 86_400) else { return }
         Task { await fetchMe() }
     }
 
-    /// 本机存的套餐说不能用云端（Free、402）时，比平时更勤地向后台核对：在网页上或另一台 Mac 上付了款的，
-    /// 几分钟内就能用回云端，不用等每天那一次。开始录音、App 被激活、每半小时的定时器都会调（不等结果，这段照旧按现在的套餐）
+    /// When the stored plan says no cloud (Free, 402), check with the backend more often than usual: someone who paid on the web or on another Mac
+    /// gets the cloud back within minutes instead of waiting for the daily check. Called on starting a recording,
+    /// app activation and by the half-hour timer (without waiting for the result; this recording goes by the current plan)
     func refreshIfFreeStale(maxAge: Double = 120) {
         guard Features.account, signedIn, !tokenReadFailed, simulation == nil, cloudDenied || plan?.cloud == false else { return }
         let last = UserDefaults.standard.double(forKey: Self.checkedKey)
@@ -623,43 +660,44 @@ final class Account: ObservableObject {
         Task { await fetchMe() }
     }
 
-    /// 马上核对一次（不管上次是什么时候）。返回是否拿到了结果
+    /// Checks right away (however recently the last check was). Returns whether a result came back
     @discardableResult
     func fetchMe() async -> Bool {
         guard signedIn, !tokenReadFailed else { return false }
-        // 先自己读令牌：读不出来（钥匙串锁着、访问规则对不上）就不发。不带令牌的请求后台回 401 signed_out，
-        // 下面会当成退出登录把人登出
+        // Read the token ourselves first: if it can't be read (keychain locked, access rules mismatched),
+        // don't send. The backend answers a request without a token with 401 signed_out,
+        // which below would count as signing out and sign the user out
         let token: String
         switch AuthToken.load() {
         case .token(let t): token = t
-        case .none: clear(); return false   // 令牌真的没了：当没登录
-        case .failed: tokenLoaded(.failed(0)); return false   // 过一会儿再读
+        case .none: clear(); return false   // The token really is gone: treat as signed out
+        case .failed: tokenLoaded(.failed(0)); return false   // Read again in a while
         }
         do {
             let obj = try await Backend.request("api/auth/me", method: "GET", timeout: 10, token: token)
-            // 问的这段时间里换了令牌（退出又登录了别的账号）：这份回答是上一个令牌的，不用
+            // The token changed while asking (signed out and signed in to another account): this reply is for the previous token, don't use it
             guard AuthToken.read() == token else { return false }
             UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.checkedKey)
             let u = Self.user(from: obj["user"])
             if let u { setUser(u) }
             contributeDefault(obj["contrib_default"])
-            isAdmin = (u?.isAdmin == true)   // 每次 /me 都重算：从名单里移除后下次核对就失效，不用重新登录
-            setPlan(obj["plan"])   // 模拟中这只更新 realPlan（见 setPlan），下面结束模拟时用得上
-            if !Features.planSimulator, simulation != nil { endSimulation() }   // 不再是管理员：结束模拟，恢复用量上报
+            isAdmin = (u?.isAdmin == true)   // Recomputed on every /me: removal from the list takes effect on the next check, no new sign-in needed
+            setPlan(obj["plan"])   // While simulating, this only updates realPlan (see setPlan), which ending the simulation below needs
+            if !Features.planSimulator, simulation != nil { endSimulation() }   // No longer an admin: end the simulation and resume usage reporting
             return true
         } catch Backend.Failure.http(401, let body) where body.contains("signed_out") {
-            // 带着令牌问的，后台说退出了（注销、过期）：才清掉
-            guard AuthToken.read() == token else { return false }   // 期间换了新令牌：不动
+            // Asked with the token and the backend says signed out (signed out elsewhere, expired): only then clear it
+            guard AuthToken.read() == token else { return false }   // A new token came in meanwhile: leave it alone
             clear()
-            whenIdle { Onboarding.shared.showSignIn() }   // 必须登录：回到登录
+            whenIdle { Onboarding.shared.showSignIn() }   // Sign-in required: back to sign-in
             return false
         } catch {
-            return false   // 断网、5xx、限流：不算退出，下次再查
+            return false   // Offline, 5xx, rate limited: not a sign-out, check again next time
         }
     }
 
-    /// 退出登录：告诉后台（不等结果），本地令牌不管成不成功都删。
-    /// 正在删除账户时不退（按钮也是禁用的）：那时退出，删除的结果就没法核对了
+    /// Signs out: tells the backend (without waiting for the result); the local token is deleted either way.
+    /// Not while deleting the account (the button is disabled too): signing out then would leave no way to check the deletion's result
     func signOut() {
         guard !deletingAccount else { return }
         if let token = AuthToken.read() {
@@ -668,67 +706,84 @@ final class Account: ObservableObject {
         clear()
     }
 
-    /// 删除账户的结果。deleted：后台回了“删成了”。failed：没删成（断网、后台出错），账户还在，可以再试。
-    /// unknown：请求发出去了但没等到回复，之后这台 Mac 的登录也失效了——分不清是账户删掉了，还是只是登录结束了
-    /// （比如这期间在网站账户页上点了“退出所有设备”）。这时不能说“已删除”：订阅可能还在扣款
+    /// Result of deleting the account. deleted: the backend replied "deleted". failed:
+    /// not deleted (offline, backend error), the account is still there, can try again.
+    /// unknown: the request went out but no reply came, and this Mac's sign-in has since become invalid
+    /// — can't tell whether the account was deleted or the session just ended
+    /// (e.g. "Sign out of all devices" was clicked on the website's account page meanwhile).
+    /// Then we can't say "deleted": the subscription may still be charging
     enum DeleteOutcome { case deleted, failed, unknown }
 
-    /// 删除账户：后台立即删掉账户和关联的一切，不能撤销；成功后本机退出登录。
+    /// Deletes the account: the backend immediately deletes the account and everything linked to it,
+    /// which can't be undone; on success this Mac signs out.
     func deleteAccount() async -> DeleteOutcome {
-        guard !deletingAccount else { return .failed }   // 已经在删了（页面离开再回来，按钮状态靠 deletingAccount，这里再挡一道）
-        // 从头到尾用点“删除”那一刻的令牌和账户，不在半路重读：删除要几分钟，这期间这台 Mac 可能被别处“退出所有设备”、
-        // 又登录了另一个账户——后面的请求绝不能带着那个账户的令牌去删它，删成之后的收尾也不能落到它头上
+        guard !deletingAccount else { return .failed }   // Already deleting (after leaving the page and coming back, the button state comes from deletingAccount; this is a second guard)
+        // Use the token and account from the moment "Delete" was clicked all the way through, never re-read midway:
+        // deletion takes minutes, and meanwhile this Mac may be signed out by "Sign out of all devices" elsewhere
+        // and another account signed in — later requests must never carry that account's
+        // token and delete it, and the wrap-up after success mustn't land on it either
         guard signedIn, let token = AuthToken.read() else {
-            deleteFailed = signedIn   // 登录着但令牌读不出来（钥匙串锁着）：没删成，要说出来
+            deleteFailed = signedIn   // Signed in but the token can't be read (keychain locked): not deleted, and that has to be said
             return .failed
         }
         let id = user?.id
-        // 还是不是点“删除”时的那个登录：只看令牌（换账户一定换令牌；user 可能这时才从 /me 回来，不能拿它比）
+        // Still the sign-in from when "Delete" was clicked: compare only the token (switching accounts
+        // always changes the token; user may only now be arriving from /me, so it can't be compared)
         let same = { AuthToken.read() == token }
         deletingAccount = true
         deletingToken = token
         deleteFailed = false
-        // 中途被退出（clear 会把“正在删”放开，后来登录的人不该被锁着）、别人又开始删自己的：只收自己的那一份
+        // Signed out midway (clear releases "deleting" so whoever signs in next isn't locked),
+        // or someone else started deleting their own: only clear our own share
         defer { if deletingToken == token { deletingToken = nil; deletingAccount = false } }
-        // 没删成。还是那个登录：留一句“没删成”。已经不是了（被退出、换了人）：那句话不能出现在别人的账户页上，
-        // 这台 Mac 也看不到那个账户了 → 说不准（提示里带着那个账户的邮箱）
+        // Not deleted. Still the same sign-in: leave a "couldn't delete" note. No longer (signed out,
+        // someone else signed in): that note mustn't appear on someone else's account page,
+        // and this Mac can't see that account anymore → unknown (the message includes that account's email)
         let fail = { [self] () -> DeleteOutcome in
             guard same() else { return .unknown }
             deleteFailed = true
             return .failed
         }
-        // “帮助改进”：这台 Mac 分享过的录制里，有的后台没记账户（当时令牌没认出来），只能凭这台 Mac 的贡献编号删。
-        // 放在最前面，趁还登录着、编号还在：等账户删掉、本机退出，编号就换了，再也删不到。
-        // 只按这台 Mac 的编号删（不带令牌，很快）；账户名下其余的由后台删账户的第 0 步删。
-        // 没删完、断网都不拦着往下走：这台 Mac 剩下的编号在删成之后（afterDeleted）再试一次
+        // "Help improve": some recordings this Mac shared aren't tied to an account on the backend
+        // (the token wasn't recognized then), and can only be deleted by this Mac's contributor IDs.
+        // Done first, while still signed in and the IDs still exist: once the account is
+        // deleted and this Mac signs out, the IDs change and those can never be reached again.
+        // Delete only by this Mac's IDs (no token, quick); the rest under the account is deleted by step 0 of the backend's account deletion.
+        // Unfinished or offline doesn't stop what follows: this Mac's remaining IDs are tried again after a successful deletion (afterDeleted)
         if Features.contribute { _ = try? await Contribute.deleteShared(accountWide: false) }
-        // 后台一次最多跑 300 秒。分享过很多录制的账户一次删不完：后台回 503 not_done，同一个请求再发就接着删
+        // The backend runs for at most 300 seconds per call. Accounts that shared many recordings may not finish in one call:
+        // the backend returns 503 not_done, and sending the same request again continues
         let maxAttempts = 6
         for _ in 0..<maxAttempts {
-            // 这台 Mac 已经不是点“删除”时的那个登录了（被退出，或者换了账户）：不再发，也说不准删没删成
+            // This Mac is no longer the sign-in from when "Delete" was clicked (signed out,
+            // or switched accounts): don't send again, and we can't tell whether it was deleted either
             guard same() else { return .unknown }
             do {
                 _ = try await Backend.request("api/account/delete", body: ["confirm": "delete"], timeout: 320, token: token)
             } catch let e as Backend.Failure where e.status == 503 && e.code == "not_done" {
-                continue   // 还没删完：再发一次；发满 maxAttempts 次还没完，落到循环后面当没删成
+                continue   // Not finished yet: send again; if still not done after maxAttempts sends, fall through past the loop as not deleted
             } catch let e as Backend.Failure where e.status == 401 {
-                // 后台不认这个令牌了：账户已经没了（上一次删成了但回复丢了），或者登录被别处结束了——后台回的是同一句，分不清。
-                // 核对一次，让这台 Mac 回到登录（/me 的 401 会清掉本机的令牌）；核对不上、本机还登录着，就当没删成
+                // The backend no longer accepts this token: the account is gone (deleted last time but the reply was lost),
+                // or the session was ended elsewhere — the backend replies the same either way.
+                // Check once so this Mac goes back to sign-in (a 401 from /me clears the local token);
+                // if the check fails and this Mac is still signed in, treat it as not deleted
                 _ = await fetchMe()
                 return same() && signedIn ? fail() : .unknown
             } catch Backend.Failure.http {
-                return fail()   // 后台说没删成
+                return fail()   // The backend says it wasn't deleted
             } catch {
-                // 没等到能看懂的回复（超时、断网）：后台可能已经删完了，也可能没有。还登录着就问一次“我还登录着吗”：
-                // 问到了（账户还在），或者问不到但本机还登录着：没删成，可以再试。
-                // 这台 Mac 已经不在登录状态（后台说令牌失效了）：账户没了和“登录被别处结束了”后台回的是同一句，分不清 → 说不准
+                // No readable reply (timeout, offline): the backend may or may not have finished. If still signed in, ask once "am I still signed in":
+                // got an answer (the account is still there), or no answer but this Mac is still signed in: not deleted, can try again.
+                // This Mac is no longer signed in (the backend says the token is invalid):
+                // a deleted account and "session ended elsewhere" get the same reply, can't tell → unknown
                 if same(), signedIn {
                     _ = await fetchMe()
                     if same(), signedIn { return fail() }
                 }
                 return .unknown
             }
-            // 后台回了 200：删成了。本机的收尾只在还是同一个登录时做（期间换了账户：那个账户的东西不动，只清掉删掉的这个账户的记号）
+            // The backend replied 200: deleted. The local wrap-up happens only if it's still the same sign-in
+            // (account switched meanwhile: leave that account's things alone, only clear the deleted account's marks)
             if same() {
                 await afterDeleted(id)
                 if same() { clear() }
@@ -740,24 +795,25 @@ final class Account: ObservableObject {
         return fail()
     }
 
-    /// 账户删掉之后本机的收尾：这台 Mac 分享过的录制、按账户存的那些记号
+    /// Local wrap-up after the account is deleted: recordings this Mac shared, and the marks stored per account
     private func afterDeleted(_ id: String?) async {
-        // 不带令牌：账户已经没了，令牌是废的；只删这台 Mac 还没删完的编号（没有就不发请求）
+        // No token: the account is gone, so its token is useless; delete only this Mac's unfinished IDs (no request if there are none)
         if Features.contribute { _ = try? await Contribute.deleteShared(accountWide: false) }
         forgetMarks(of: id)
     }
 
-    /// 按账户存在本机的那些记号（提示有没有弹过、没报出去的用量）
+    /// The marks stored locally per account (whether notices were shown, unreported usage)
     private func forgetMarks(of id: String?) {
         guard let id else { return }
         for k in ["trialNoteShown.", "freeNoticeShown.", "downgradeNoticeAt.", "downgradeReminderShown.", "banner.trialNearEnd.", "hadPro."] {
             UserDefaults.standard.removeObject(forKey: k + id)
         }
-        UserDefaults.standard.removeObject(forKey: Self.pendingUsageKey(id))   // 没报出去的用量：账户没了，不用报了
+        UserDefaults.standard.removeObject(forKey: Self.pendingUsageKey(id))   // Unreported usage: the account is gone, no need to report it
     }
 
     private func clear() {
-        // 套餐模拟中（测试版）退出登录：模拟一起结束，不留红色标记，也不把上一个账户的套餐套到下一个人身上
+        // Signing out during plan simulation (test builds): the simulation ends too,
+        // without leaving the red tag or carrying the last account's plan over to the next person
         if simulation != nil {
             simulation = nil
             realPlan = nil
@@ -765,34 +821,36 @@ final class Account: ObservableObject {
             updateRequired = realUpdateRequired
             DowngradeNotice.shared.close()
         }
-        // 这个账户没报出去的用量按账户留着（pendingUsage.<id>）：同一个人下次登录再报，换人登录也不会算到别人头上
+        // This account's unreported usage stays per account (pendingUsage.<id>):
+        // the same person reports it on the next sign-in, and someone else signing in won't be charged for it
         AuthToken.delete()
         for k in [Self.userKey, Self.planKey, Self.checkedKey] { UserDefaults.standard.removeObject(forKey: k) }
         signedIn = false
         deleteFailed = false
-        // 正在删的那个登录被退出了：放开“正在删”（那次删除自己会发现令牌换了，不再往下做）
+        // The sign-in being deleted was signed out: release "deleting" (that deletion will notice the token changed and stop)
         deletingAccount = false
         deletingToken = nil
-        isAdmin = false   // 退出登录：不再是管理员（套餐模拟跟着关）
+        isAdmin = false   // Signed out: no longer an admin (the plan simulator closes with it)
         user = nil
-        Contribute.accountChanged(to: nil)   // “帮助改进”换一个新编号，还没传的不传了、正在传的停下
+        Contribute.accountChanged(to: nil)   // "Help improve" takes a new ID; nothing not yet uploaded gets uploaded, and the upload in progress stops
         plan = nil
         cloudDenied = false
         deniedPlan = nil
     }
 
-    /// “帮助改进”：后台说这个账号能不能默认开（见 Contribute.defaultOn：引导里、设置里那个开关一开始是不是开着）
+    /// "Help improve": whether the backend lets this account be on by default (see Contribute.defaultOn:
+    /// whether the switch in onboarding and Settings starts out on)
     private func contributeDefault(_ value: Any?) {
         Contribute.serverDefaultChanged(value as? String)
     }
 
     private func setUser(_ u: User) {
         user = u
-        Contribute.accountChanged(to: u.id)   // 换了账号：“帮助改进”换一个新编号，上一个账号还没传的不传了
+        Contribute.accountChanged(to: u.id)   // Account switched: "Help improve" takes a new ID, and the previous account's pending uploads are dropped
         if let data = try? JSONEncoder().encode(u) { UserDefaults.standard.set(data, forKey: Self.userKey) }
     }
 
-    /// 存下后台给的套餐。后台没开收费时没有 plan：一切照旧（不拦云端、不显示套餐）
+    /// Stores the plan from the backend. No plan while the backend hasn't turned billing on: everything as before (no cloud block, no plan shown)
     private func setPlan(_ any: Any?) {
         guard let dict = any as? [String: Any] else {
             if simulation != nil { realPlan = nil; return }
@@ -803,17 +861,20 @@ final class Account: ObservableObject {
         guard JSONSerialization.isValidJSONObject(dict), let data = try? JSONSerialization.data(withJSONObject: dict),
               let p = try? JSONDecoder().decode(Plan.self, from: data) else { return }
         if let d = try? JSONEncoder().encode(p) { UserDefaults.standard.set(d, forKey: Self.planKey) }
-        // 正在模拟：后台的真实套餐先记着，界面照旧显示模拟的（“回到真实状态”时换回来）
+        // Simulating: keep the backend's real plan aside; the UI keeps showing the simulated one (swapped back on "Back to Real State")
         if simulation != nil { realPlan = p; return }
         applyPlan(p)
     }
 
-    /// 用上一个套餐：Free 时准备本机转写、快到头时提示、又能用云端时收起降级提示……（真实的和模拟的都走这里）
+    /// Applies a plan: prepare on-device transcription when Free, note when the trial is nearly over,
+    /// hide the downgrade notice when the cloud is back… (both real and simulated plans go through here)
     fileprivate func applyPlan(_ p: Plan) {
         let was = plan
         plan = p
-        // 402 之后：/me 说能用云端就重新用（哪怕套餐看起来没变：刚付完款时，转写接口那边可能还缓存着旧套餐，回了一次 402）。
-        // 但不马上：402 之后先等一会儿（denialHoldSeconds），这段时间转写接口多半还是 402，不每段录音都白试一遍
+        // After a 402: if /me says the cloud is allowed, use it again (even when the plan looks unchanged:
+        // right after paying, the transcription endpoint may still cache the old plan and have returned one 402).
+        // But not right away: wait a while after the 402 (denialHoldSeconds), since the transcription
+        // endpoint will most likely still return 402 then, rather than every recording trying in vain
         if cloudDenied, p.cloud {
             let wait = Self.denialHoldSeconds - Date().timeIntervalSince(deniedAt ?? .distantPast)
             if wait <= 0 {
@@ -836,14 +897,15 @@ final class Account: ObservableObject {
         if let was, !was.isPro, p.isPro { confirmingPayment = false }
     }
 
-    // MARK: 后台拦下云端（401 / 402 / 426）
+    // MARK: The backend blocking the cloud (401 / 402 / 426)
 
-    /// Backend 收到 /api/stt-token、/api/polish、付款、推荐接口的 401 / 402 / 426 时调用。token：那个请求带的令牌
+    /// Called by Backend on a 401 / 402 / 426 from /api/stt-token, /api/polish, the payment or referral endpoints. token: the token that request carried
     func rejected(status: Int, error code: String?, token: String?) {
         switch status {
         case 401 where code == "sign_in_required":
             guard Features.account else { return }
-            // 令牌无效（注销了、过期了）：删掉。只删那个请求带的令牌：期间刚登录换到的新令牌不能被旧请求的 401 删掉
+            // Invalid token (signed out elsewhere, expired): delete it. Only the token that request carried:
+            // a new token from a sign-in meanwhile mustn't be deleted by an old request's 401
             if signedIn, token != nil, AuthToken.read() == token { clear() }
             guard !signedIn else { return }
             whenIdle { Onboarding.shared.showSignIn() }
@@ -852,7 +914,8 @@ final class Account: ObservableObject {
             deniedPlan = plan
             deniedAt = Date()
             cloudDenied = true
-            // 先向 /me 核对：它也说不能用云端，才当成 Free（下载本机模型、弹升级页）；它说能用就过一会儿恢复云端（见 applyPlan）
+            // Check /me first: only if it also says no cloud, treat as Free (download the on-device model,
+            // show the upgrade page); if it says yes, return to the cloud after a while (see applyPlan)
             Task {
                 await fetchMe()
                 if plan?.cloud == false { prepareFree() }
@@ -860,15 +923,16 @@ final class Account: ObservableObject {
         case 426 where code == "update_required":
             guard !updateRequired else { return }
             updateRequired = true
-            Updater.shared.checkInBackground()   // 查到新版就在后台下好，侧边栏出现“重启更新”
+            Updater.shared.checkInBackground()   // If there's a new version, download it in the background; the sidebar shows "Restart to update"
             whenIdle { if Account.shared.showWindows { MainWindow.shared.show() } }
         default:
             break
         }
     }
 
-    /// 用不了云端（Free）：后台下载本机转写模型（约 0.6 GB，带进度），第一次把升级页拿出来（每个账户一次）。
-    /// 只按后台刚给的结果做（/me、402），不按上次存下的套餐：用户可能已经在网页上付了款
+    /// No cloud (Free): download the on-device transcription model in the background (about 0.6 GB,
+    /// with progress), and show the upgrade page the first time (once per account).
+    /// Acts only on what the backend just said (/me, 402), not on the last stored plan: the user may already have paid on the web
     private func prepareFree() {
         guard Features.account else { return }
         if !Transcriber.modelDownloaded { LocalModel.shared.download() }
@@ -876,29 +940,30 @@ final class Account: ObservableObject {
         let key = "freeNoticeShown." + id
         guard !UserDefaults.standard.bool(forKey: key) else { return }
         whenIdle {
-            // 设置向导开着（刚登录）时先不弹，也不记成弹过：下次知道是 Free 时再弹
+            // While onboarding is open (just signed in), don't show it yet and don't mark it as shown: show it the next time Free is known
             guard Account.shared.showWindows, !Onboarding.shared.isShowing else { return }
             UserDefaults.standard.set(true, forKey: key)
             MainWindow.shared.show(.upgrade)
         }
     }
 
-    /// 设置向导关上了：刚在向导里登录、是 Free 的，这时才弹升级页（向导开着时没弹）
+    /// Onboarding closed: only now show the upgrade page to someone who just signed in
+    /// during onboarding and is on Free (it wasn't shown while onboarding was open)
     func onboardingClosed() {
         guard Features.account, signedIn, cloudDenied || plan?.cloud == false else { return }
         DispatchQueue.main.async { Account.shared.prepareFree() }
     }
 
-    /// 给不在主线程的转写、整理代码看的开关
+    /// The gate read by transcription and cleanup code off the main thread
     private func updateGate() {
         CloudGate.block = updateRequired ? .update
             : !Features.account ? .none
-            : !signedIn ? (signInServiceDown ? .none : .signIn)   // 登录服务连不上：照常试云端（没开登录的后台不要求登录）
+            : !signedIn ? (signInServiceDown ? .none : .signIn)   // Sign-in service unreachable: try the cloud as usual (a backend without sign-in doesn't require it)
             : (cloudDenied || plan?.cloud == false) ? .plan
             : .none
     }
 
-    /// 正在录制 / 整理时先不弹窗口，空闲了再弹
+    /// While recording / cleaning up, hold windows back; show them once idle
     private func whenIdle(_ action: @escaping @MainActor () -> Void) {
         guard isBusy() else { action(); return }
         Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { t in
@@ -910,13 +975,15 @@ final class Account: ObservableObject {
         }
     }
 
-    // MARK: 付款、管理订阅（都在浏览器里）
+    // MARK: Payment, subscription management (both in the browser)
 
-    /// 升级：要一个结账页（月付 / 年付），在浏览器里打开。已经有订阅（包括扣款失败还在重试的）就改开客户中心
-    /// 返回是否真的打开了付款页（结账页或客户中心）：401、正忙、出错时是 false（向导据此决定要不要关）
+    /// Upgrade: get a checkout page (monthly / yearly) and open it in the browser.
+    /// With an existing subscription (including one whose charge failed and is being retried), open the customer portal instead
+    /// Returns whether a payment page actually opened (checkout page or customer portal):
+    /// false on 401, while busy, or on error (onboarding uses it to decide whether to close)
     @discardableResult
     func checkout(_ interval: String) async -> Bool {
-        guard billingBusy == nil else { return false }   // 连点两下：只开一个结账页
+        guard billingBusy == nil else { return false }   // Double click: open only one checkout page
         billingBusy = interval
         billingError = nil
         defer { billingBusy = nil }
@@ -926,16 +993,17 @@ final class Account: ObservableObject {
             openBilling(url)
             return true
         } catch Backend.Failure.http(409, _) {
-            return await openPortal()   // 已经订阅过：改开客户中心（还算这次在忙）
+            return await openPortal()   // Already subscribed: open the customer portal instead (still counts as busy with this one)
         } catch Backend.Failure.http(401, _) {
-            return false   // 统一处理（rejected）：回到登录
+            return false   // Handled in one place (rejected): back to sign-in
         } catch {
             billingError = L.t("plan.billingFailed")
             return false
         }
     }
 
-    /// 管理订阅：Stripe 的客户中心（换月付年付、取消、换卡、发票）。连点两下只开一个；返回是否打开了
+    /// Manage subscription: Stripe's customer portal (switch monthly / yearly, cancel,
+    /// change card, invoices). A double click opens only one; returns whether it opened
     @discardableResult
     func portal() async -> Bool {
         guard billingBusy == nil else { return false }
@@ -965,14 +1033,16 @@ final class Account: ObservableObject {
         openURL(url)
     }
 
-    /// App 回到前台：刚开过结账页 / 客户中心的话刷新套餐
+    /// The app came back to the foreground: refresh the plan if the checkout page / customer portal was just opened
     private func appBecameActive() {
         guard awaitingBilling else { refreshIfFreeStale(); reprobeSignInIfDown(); return }
         refreshAfterPayment(paid: false)
     }
 
-    /// 付完款（或在客户中心改了订阅）：马上刷新套餐。webhook 可能比跳回 App 晚几秒，没变的话隔一会儿再查两次。
-    /// paid：从“付款成功”页跳回来的（sayhere://account），这时显示“正在确认付款…”；只是切回 App 的不显示
+    /// After paying (or changing the subscription in the customer portal): refresh the plan right away.
+    /// The webhook may arrive a few seconds after the redirect back, so if nothing changed, check twice more a bit later.
+    /// paid: redirected back from the "payment succeeded" page (sayhere://account),
+    /// so show "Confirming your payment…"; not shown when just switching back to the app
     func refreshAfterPayment(paid: Bool) {
         awaitingBilling = false
         guard signedIn else { return }
@@ -988,12 +1058,13 @@ final class Account: ObservableObject {
         }
     }
 
-    // MARK: 推荐
+    // MARK: Referrals
 
-    /// 能不能手动填推荐码：后台给的 referral.can_claim（没有推荐人、建账户不到 7 天）。
-    /// 老后台没有这个字段时用试用结束时间倒推建账户时间（试用 14 天）。填过（成功或后台说太晚了）就不再显示
-    /// 能不能填朋友的邀请码：按后台的 can_claim（没有推荐人、注册不到 7 天、没付过费）。
-    /// 付过费的不能再填；老后台没有这个字段时，自己按套餐和试用日期估
+    /// Whether a referral code can be entered manually: the backend's referral.can_claim (no referrer, account under 7 days old).
+    /// When older backends lack this field, the account's creation time is worked back from the trial end (a 14-day trial).
+    /// Once entered (successfully, or the backend said it's too late), it's not shown again
+    /// Whether a friend's invite code can be entered: per the backend's can_claim (no referrer, signed up under 7 days ago, never paid).
+    /// Not after paying; when older backends lack this field, estimate from the plan and trial dates
     var canClaimReferral: Bool {
         guard !UserDefaults.standard.bool(forKey: Self.claimedKey + "." + (user?.id ?? "")) else { return false }
         if let c = plan?.referral?.canClaim { return c }
@@ -1003,10 +1074,11 @@ final class Account: ObservableObject {
         return Date() < created.addingTimeInterval(7 * 86_400)
     }
 
-    /// 填朋友的推荐码。成功返回 nil（绑上推荐人：用满 2,000 字或开始付费后双方各得抵扣），失败返回给用户看的原因
+    /// Enters a friend's referral code. nil on success (referrer attached:
+    /// both get credit once 2,000 words are reached or payment starts), otherwise the reason to show the user
     func claimReferral(_ raw: String) async -> String? {
         let code = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            .components(separatedBy: "/").last ?? ""   // 整条链接 say.here/r/xxxx 也行
+            .components(separatedBy: "/").last ?? ""   // The whole link say.here/r/xxxx works too
         guard code.range(of: "^[A-Za-z0-9]{8}$", options: .regularExpression) != nil else { return L.t("referral.badCode") }
         let done = Self.claimedKey + "." + (user?.id ?? "")
         do {
@@ -1022,16 +1094,16 @@ final class Account: ObservableObject {
                 UserDefaults.standard.set(true, forKey: done)
                 objectWillChange.send()
                 return L.t("referral.tooLate")
-            case (409, "code_full"):   // 这个码已经有 1,000 个朋友：换一个码还能填，不记“填过了”
+            case (409, "code_full"):   // This code already has 1,000 friends: another code can still be entered, so don't mark it as entered
                 return L.t("referral.codeFull")
             case (409, "already_paid"):
-                // 付过费了：说清楚，向后台核对一次（can_claim 会变 false，这一行就不显示了）
+                // Already paid: say so, and check with the backend once (can_claim turns false and this row is no longer shown)
                 UserDefaults.standard.set(true, forKey: done)
                 await fetchMe()
                 objectWillChange.send()
                 return L.t("referral.subscribed")
             case (409, _):
-                // 别的 409（已经付费了等）：向后台核对一次，按核对后的套餐说原因；以后不再显示这一行
+                // Other 409s (already paying, etc.): check with the backend once and give the reason by the refreshed plan; don't show this row again
                 UserDefaults.standard.set(true, forKey: done)
                 await fetchMe()
                 objectWillChange.send()
@@ -1044,14 +1116,15 @@ final class Account: ObservableObject {
         }
     }
 
-    // MARK: 学生 / 教师认证
+    // MARK: Student / educator verification
 
-    /// 验证码发出去了：发到哪个地址、几秒后能重发、几秒内有效
+    /// The code was sent: to which address, after how many seconds it can be resent, for how many seconds it's valid
     struct EduSent: Equatable { var email: String; var resendIn: Int; var expiresIn: Int }
-    /// 没成功：给用户看的一句话；retryIn：要等几秒才能再发；restart：验证码作废了（过期 / 错太多次），要重新发
+    /// Failed: one sentence to show the user; retryIn: seconds to wait before sending again;
+    /// restart: the code is void (expired / too many wrong tries), send a new one
     struct EduFailure: Error, Equatable { var message: String; var retryIn: Int? = nil; var restart = false }
 
-    /// 学校邮箱发验证码（role：student / educator）
+    /// Sends a code to the school email (role: student / educator)
     func eduSendCode(email raw: String, role: String) async -> Result<EduSent, EduFailure> {
         let email = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard email.range(of: #"^[^@\s]+@[^@\s]+\.[^@\s]+$"#, options: .regularExpression) != nil else {
@@ -1071,8 +1144,8 @@ final class Account: ObservableObject {
                 return .failure(EduFailure(message: L.t("edu.err.tooSoon", s), retryIn: s))
             case (429, _): return .failure(EduFailure(message: L.t("edu.err.tooMany")))
             case (401, _): return .failure(EduFailure(message: L.t("plan.err.signIn")))
-            case (404, _), (503, _): return .failure(EduFailure(message: L.t("edu.err.unavailable")))   // 收费没开 / 还没配发信
-            case (500...599, _): return .failure(EduFailure(message: L.t("edu.err.sendRetry")))         // 502 upstream：邮件没发出去，可以再试
+            case (404, _), (503, _): return .failure(EduFailure(message: L.t("edu.err.unavailable")))   // Billing not on / email sending not set up yet
+            case (500...599, _): return .failure(EduFailure(message: L.t("edu.err.sendRetry")))         // 502 upstream: the email wasn't sent, can try again
             default: return .failure(EduFailure(message: L.t("edu.err.sendFailed")))
             }
         } catch {
@@ -1080,7 +1153,7 @@ final class Account: ObservableObject {
         }
     }
 
-    /// 填验证码。成功返回 nil（套餐里有了 discount，结账自动打折）
+    /// Enters the code. nil on success (the plan now has discount, and checkout discounts automatically)
     func eduVerify(code raw: String) async -> EduFailure? {
         let code = raw.filter { !$0.isWhitespace }
         guard code.count == 6, code.allSatisfy({ $0.isASCII && $0.isNumber }) else { return EduFailure(message: L.t("edu.err.badCode")) }
@@ -1100,7 +1173,7 @@ final class Account: ObservableObject {
             case (409, "email_taken"): return EduFailure(message: L.t("edu.err.taken"), restart: true)
             case (429, _): return EduFailure(message: L.t("edu.err.tooMany"))
             case (401, _): return EduFailure(message: L.t("plan.err.signIn"))
-            case (404, _), (500...599, _): return EduFailure(message: L.t("edu.err.unavailable"))   // 后台出错（比如数据库没准备好）：不是网络问题
+            case (404, _), (500...599, _): return EduFailure(message: L.t("edu.err.unavailable"))   // Backend error (e.g. database not ready): not a network problem
             default: return EduFailure(message: L.t("edu.err.verifyFailed"))
             }
         } catch {
@@ -1108,10 +1181,10 @@ final class Account: ObservableObject {
         }
     }
 
-    // MARK: 调试
+    // MARK: Debugging
 
-    /// 只给调试命令用（--main-preview 截图）：不联网，直接放进一个账户和套餐
-    /// 截图预览（--onboarding-preview --service-down）：当作登录服务连不上
+    /// For debug commands only (--main-preview screenshots): no network, just puts in an account and plan
+    /// Screenshot preview (--onboarding-preview --service-down): treat the sign-in service as unreachable
     func debugServiceDown(_ down: Bool) { signInServiceDown = down }
 
     func debugLoad(user u: User?, plan p: Plan?, cloudDenied denied: Bool = false, updateRequired update: Bool = false) {
@@ -1122,7 +1195,7 @@ final class Account: ObservableObject {
         updateRequired = update
     }
 
-    // MARK: 工具
+    // MARK: Utilities
 
     static func user(from any: Any?) -> User? {
         guard let dict = any as? [String: Any], JSONSerialization.isValidJSONObject(dict),
@@ -1130,7 +1203,7 @@ final class Account: ObservableObject {
         return try? JSONDecoder().decode(User.self, from: data)
     }
 
-    /// 后台的时间是 JS 的 toISOString（带毫秒）
+    /// Backend times are JS toISOString (with milliseconds)
     nonisolated static func date(_ s: String) -> Date? {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -1161,15 +1234,16 @@ final class Account: ObservableObject {
     }
 }
 
-// MARK: - 套餐模拟（管理员账户 / 测试版，见 Features.planSimulator、PlanSimulator.swift）
+// MARK: - Plan simulation (admin accounts / test builds, see Features.planSimulator, PlanSimulator.swift)
 
 extension Account {
-    /// 模拟的情形
+    /// The simulated cases
     enum Simulation: String, CaseIterable {
         case trialFull, trial80, trialLastWord, trialTwoDays, endedTime, endedWords, free, proMonth, proYear, paymentFailed, referralCredit, updateRequired
     }
 
-    /// 在本机假装 /me 返回了这种套餐（后台不变）。每选一次，各种“只提示一次”的记号都清掉，好让这次的提示照样出来
+    /// Pretends locally that /me returned this kind of plan (the backend is unchanged).
+    /// Each pick clears all the "show only once" marks, so this time's notices show up again
     func simulate(_ s: Simulation) {
         guard Features.planSimulator, signedIn else { return }
         if simulation == nil { realPlan = plan; realUpdateRequired = updateRequired }
@@ -1180,13 +1254,14 @@ extension Account {
         updateRequired = s == .updateRequired
         SimRouting.cloudViaSite = PlanSimulator.cloudViaSite
         var sim = Self.simulatedPlan(s, real: realPlan)
-        // 单次录音上限跟着后台的（A/B 分到哪组就是哪组）；免费版要试更短的，在模拟页另外改
+        // The per-recording limit follows the backend's (whichever A/B group it's in);
+        // to try a shorter Free limit, change it separately on the simulator page
         sim.freeRecordingSeconds = realPlan?.freeRecordingSeconds
         sim.proRecordingSeconds = realPlan?.proRecordingSeconds
         applyPlan(sim)
     }
 
-    /// 回到真实状态：换回后台的套餐，再向后台核对一次
+    /// Back to the real state: swap back to the backend's plan and check with the backend once more
     func endSimulation() {
         guard simulation != nil else { return }
         simulation = nil
@@ -1199,7 +1274,7 @@ extension Account {
         Task { await fetchMe() }
     }
 
-    /// 模拟中录完一段：在本机加上这段的字数，用满了就和后台一样变成 Free（因为字数结束）
+    /// A recording finished while simulating: add its words locally; once the limit is reached, become Free just as the backend would (ended by words)
     func simulateUsage(words: Int) {
         guard var p = plan, p.isTrial, let limit = p.trialWordsLimit else { return }
         p.trialWordsUsed = min(limit, (p.trialWordsUsed ?? 0) + words)
@@ -1217,8 +1292,9 @@ extension Account {
     static func simulatedPlan(_ s: Simulation, real: Plan?, now: Date = Date()) -> Plan {
         let day = 86_400.0
         let base = real?.referral ?? Plan.Referral(code: "TESTCODE", link: "https://say.here/r/TESTCODE")
-        // 能不能填朋友的码按模拟的日子算（14 天试用，注册不到 7 天 = 试用还剩 7 天以上），不照搬真账户的：
-        // 真账户付过费后后台说不能填，模拟“试用刚开始”时还是要看到新账户的样子
+        // Whether a friend's code can be entered follows the simulated dates (14-day trial;
+        // signed up under 7 days ago = over 7 days of trial left), not the real account's:
+        // after the real account has paid, the backend says no, but simulating "trial just started" should still look like a new account
         func referral(trialDaysLeft: Double?) -> Plan.Referral {
             var r = base
             r.canClaim = trialDaysLeft.map { $0 > 7 } ?? false
@@ -1250,7 +1326,7 @@ extension Account {
         case .proMonth: return pro(days: 30, renews: true, interval: "month")
         case .proYear: return pro(days: 365, renews: true, interval: "year")
         case .paymentFailed: return pro(days: 5, renews: true, interval: "month", failed: true)
-        case .referralCredit:   // 邀请成功 2 人：试用中，账户里有 $30 抵扣（开始订阅时第一张账单扣）
+        case .referralCredit:   // 2 successful invites: on trial, with $30 credit in the account (taken off the first bill when subscribing)
             var p = trial(daysLeft: 9.5, used: 2400)
             p.referral?.friends = 2; p.referral?.creditCents = 3000; p.referral?.creditLeftCents = 3000
             return p
@@ -1259,8 +1335,9 @@ extension Account {
     }
 }
 
-/// 模拟时云端转写、整理改走正式站 say.here（预览部署上没有转写服务的 Key；正式站没开收费，不看套餐）。
-/// Backend 不在主线程，读这里
+/// While simulating, cloud transcription and cleanup go to the production site say.here (preview deployments
+/// don't have the transcription service's keys; production hasn't turned billing on, so plans don't matter).
+/// Backend isn't on the main thread and reads this
 enum SimRouting {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var on = false
@@ -1270,7 +1347,8 @@ enum SimRouting {
     }
 }
 
-/// 云端（转写、整理）现在能不能用。Account 在主线程更新，转写、整理的代码不在主线程，读这里
+/// Whether the cloud (transcription, cleanup) can be used now. Account updates it on the main thread;
+/// transcription and cleanup code off the main thread reads this
 enum CloudGate {
     enum Block { case none, signIn, plan, update }
     private static let lock = NSLock()
@@ -1283,11 +1361,12 @@ enum CloudGate {
     static var allowed: Bool { block == .none }
 }
 
-/// 登录令牌，存在钥匙串里（只在本机、不同步到 iCloud）。Backend 每个请求都要读，读一次后缓存在内存里
+/// The sign-in token, stored in the keychain (this Mac only, not synced to iCloud).
+/// Backend reads it for every request, so it's cached in memory after the first read
 enum AuthToken {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var cache: String??
-    /// 直接跑编译出来的可执行文件（调试命令，没有 bundle id）时用另一个条目，不碰装好的 App 的登录
+    /// When running the built executable directly (debug commands, no bundle id), use a separate entry and don't touch the installed app's sign-in
     private static var service: String { (Bundle.main.bundleIdentifier ?? "here.say.mac.debug") + ".session" }
 
     private static var query: [String: Any] {
@@ -1296,8 +1375,9 @@ enum AuthToken {
 
     enum ReadResult { case token(String), none, failed(OSStatus) }
 
-    /// 读钥匙串。找不到 = 没登录（记下来）；别的错误（钥匙串锁着、重新签名后访问规则对不上）= 这次读不到，
-    /// 不记下来，下次再读（不然这次运行里会一直当成没登录）
+    /// Reads the keychain. Not found = signed out (remembered); other errors (keychain locked,
+    /// access rules mismatched after re-signing) = unreadable this time,
+    /// not remembered, read again next time (otherwise this run would keep treating the user as signed out)
     static func load() -> ReadResult {
         lock.withLock {
             if let c = cache { return c.map(ReadResult.token) ?? .none }
@@ -1326,7 +1406,8 @@ enum AuthToken {
         return nil
     }
 
-    /// 存令牌；返回钥匙串的结果。存不进去也先记在内存里（这次运行照常用），调用方提示用户
+    /// Stores the token; returns the keychain's result. If it can't be stored,
+    /// it's still kept in memory (this run works as usual), and the caller tells the user
     @discardableResult
     static func save(_ token: String) -> OSStatus {
         lock.withLock {

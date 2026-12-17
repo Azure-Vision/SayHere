@@ -1,11 +1,12 @@
 import Foundation
 
-/// 多语言（i18n）：界面文字，以及写进结果里的文字（操作描述、图号、提示）。
-/// - 语言包：App 里的 `Resources/i18n/<语言代码>.json`（键 → 文字）。英文 `en.json` 是基准，其他语言缺的键用英文。
-/// - 语言：右键菜单 → 语言 → 界面语言里选，默认跟随系统（系统语言没有语言包时用英文）。切换后立即生效。
-/// - 文字里的 `%@`、`%d` 按顺序填参数。
+/// Localization (i18n): UI text, plus text written into results (action descriptions, image numbers, notes).
+/// - Language packs: `Resources/i18n/<language code>.json` in the app (key → text). English `en.json` is the base; keys missing in other languages use English.
+/// - Language: chosen in the context menu → Language → App Language, follows the system by default
+///   (English if the system language has no pack). Takes effect immediately.
+/// - `%@` and `%d` in the text are filled with the arguments in order.
 enum L {
-    /// 有语言包的界面语言（代码, 本地名称）
+    /// UI languages that have a language pack (code, native name)
     static let languages: [(code: String, name: String)] = [
         ("en", "English"), ("zh-Hans", "简体中文"), ("zh-Hant", "繁體中文"), ("ja", "日本語"), ("ko", "한국어"),
         ("es", "Español"), ("fr", "Français"), ("de", "Deutsch"), ("it", "Italiano"), ("pt-BR", "Português (Brasil)"),
@@ -15,13 +16,13 @@ enum L {
         ("ms", "Bahasa Melayu"), ("th", "ไทย"), ("vi", "Tiếng Việt"), ("ro", "Română"), ("hu", "Magyar"), ("ca", "Català"),
     ]
 
-    /// 用户的选择："auto"（跟随系统）或语言代码
+    /// The user's choice: "auto" (follow the system) or a language code
     static var setting: String {
         get { UserDefaults.standard.string(forKey: "uiLanguage") ?? "auto" }
         set { UserDefaults.standard.set(newValue, forKey: "uiLanguage"); reload() }
     }
 
-    /// 实际使用的语言代码
+    /// The language code actually in use
     private(set) static var code = resolve()
     private static var table: [String: String] = load(code)
     private static let english: [String: String] = load("en")
@@ -35,7 +36,8 @@ enum L {
         table = load(code)
     }
 
-    /// 跟随系统时：系统首选语言里第一个有语言包的（先比完整代码如 zh-Hans、pt-BR，再只比语言如 zh、pt），都没有就用英文
+    /// When following the system: the first of the system's preferred languages that has a pack (full codes like zh-Hans, pt-BR first,
+    /// then just the language like zh, pt); English if none
     private static func resolve() -> String {
         syncSystemLanguage()
         let s = setting
@@ -54,9 +56,11 @@ enum L {
         return "en"
     }
 
-    /// 系统自带的界面（检查更新窗口、系统按钮和菜单）不读语言包，只按本 App 的 AppleLanguages 选语言
-    /// （和“系统设置 → 语言与地区 → App”里给单个 App 选语言是同一个设置）。
-    /// 选了具体语言就写成这一种，下次启动起生效；改回跟随系统就删掉（只删自己写的，用户在系统设置里选的不动）。
+    /// System-provided UI (the check-for-updates window, system buttons and menus) doesn't read the language packs;
+    /// it picks the language only from this app's AppleLanguages
+    /// (the same setting as choosing a per-app language in "System Settings → Language & Region → Applications").
+    /// Choosing a specific language writes that one, taking effect from the next launch; switching back to following the system deletes it
+    /// (only what we wrote; one the user picked in System Settings is left alone).
     private static func syncSystemLanguage() {
         let d = UserDefaults.standard, mark = "appleLanguagesFromUI"
         let s = setting
@@ -77,7 +81,8 @@ enum L {
         return [:]
     }
 
-    /// 语言包在哪：App 里；从命令行跑编译产物时先找源码里的 Resources（最新），再退回已安装的 App
+    /// Where the language packs are: in the app; when running a build product from the command line, first the Resources in the source tree (newest),
+    /// then fall back to the installed app
     private static var searchDirs: [URL] {
         var dirs: [URL] = []
         if let r = Bundle.main.resourceURL { dirs.append(r.appendingPathComponent("i18n")) }

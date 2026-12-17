@@ -2,9 +2,10 @@ import AppKit
 import AVFoundation
 import SwiftUI
 
-// 主窗口的设置页和词表页。每一项都直接读写原来的设置（UserDefaults 里同样的键），右键菜单里看到的是同一份。
+// The main window's settings pages and dictionary page. Every item reads and writes the original settings
+// directly (the same keys in UserDefaults), the same values the right-click menu shows.
 
-// MARK: - 通用
+// MARK: - General
 
 struct GeneralPage: View {
     @ObservedObject private var prefs = Prefs.shared
@@ -41,7 +42,7 @@ struct GeneralPage: View {
                     .pickerStyle(.segmented).labelsHidden().fixedSize()
                 }
             }
-            // 帮助改进、删除已分享的录制、匿名统计挪到了“数据与隐私”那一页（PrivacyPage）
+            // Help improve Say Here, deleting shared recordings and anonymous usage stats moved to the "Data and Privacy" page (PrivacyPage)
         }
         .sheet(isPresented: $showLanguages) { SpokenLanguagesSheet { showLanguages = false } }
     }
@@ -54,7 +55,7 @@ struct GeneralPage: View {
     }
 }
 
-/// 说话用的语言：可以多选，都不选 = 自动识别
+/// The languages you speak: several allowed; none selected = auto-detect
 private struct SpokenLanguagesSheet: View {
     var close: () -> Void
     @ObservedObject private var prefs = Prefs.shared
@@ -118,7 +119,7 @@ private struct SpokenLanguagesSheet: View {
     }
 }
 
-// MARK: - 录制
+// MARK: - Recording
 
 struct RecordingPage: View {
     @ObservedObject var nav: MainNav
@@ -140,7 +141,8 @@ struct RecordingPage: View {
                     }
                 }
                 keyError(.talk)
-                // 权限、冲突都由 HealthMonitor 在后台查好，这里只读结果（以前每 2 秒在主线程查，界面会一顿一顿）
+                // Permissions and conflicts are all checked in the background by HealthMonitor; this only reads
+                // the results (it used to check every 2 s on the main thread, and the UI stuttered)
                 VStack(spacing: 0) {
                     if FnKey.enabled, !monitor.report.ax {
                         note(L.t("main.rec.fnNeedsAX"), button: L.t("main.health.fix")) { Permissions.requestAX() }
@@ -148,9 +150,10 @@ struct RecordingPage: View {
                     if FnKey.enabled, Shortcuts.talk.usesFn, let action = FnKey.systemFnAction {
                         note(L.t("menu.fnSystemAction", action), button: L.t("main.health.fnDoNothing")) { FnKey.setSystemFnDoNothing() }
                     }
-                    // fn 和别的 App 冲突：已有的这条提示上加“退出 X”（不另加一行）。
-                    // 已知也用 fn 的 App 之外、抢 fn 抢不过的那个（FnKey.taker），也在这里说
-                    // 按钮只在提示说的就是这个 App 时出现（撞的是系统快捷键时不出现）；点了之后它退出，HealthMonitor 马上重查，提示跟着消失
+                    // fn conflicts with another app: add "Quit X" to the existing hint, no extra line
+                    // Besides the apps known to use fn too, the one we can't win fn from (FnKey.taker) is also mentioned here
+                    // The button appears only when the hint is about that very app (not when the clash is with a macOS
+                    // shortcut); after a click the app quits, HealthMonitor rechecks right away, and the hint goes away
                     if FnKey.enabled, !Shortcuts.capturing {
                         let r = monitor.report
                         if let c = r.talkConflict {
@@ -167,7 +170,8 @@ struct RecordingPage: View {
                 SettingRow(title: L.t("main.rec.hotkey"), detail: L.t("main.rec.hotkeyDetail")) { ShortcutField(kind: .toggle) }
                 keyError(.toggle)
                 conflict(.toggle)
-                // 鼠标中键 / 侧键按住说话（MouseTalkKey，默认关）。选中的键原来的功能（浏览器后退）会被拦下
+                // Hold the middle / side mouse button to talk (MouseTalkKey, off by default). The
+                // chosen button's original function (browser Back) gets intercepted
                 SettingRow(title: L.t("main.rec.mouse"), detail: L.t("main.rec.mouseDetail")) {
                     Picker("", selection: prefs.binding({ MouseTalkKey.button }, { b in
                         MouseTalkKey.button = b
@@ -183,25 +187,28 @@ struct RecordingPage: View {
                 if MouseTalkKey.button != .off, !monitor.report.ax {
                     note(L.t("main.rec.mouseNeedsAX"), button: L.t("main.health.fix")) { Permissions.requestAX() }
                 }
-                // 粘贴上一次的结果（Shortcuts.pasteLast，默认 ⌃⌥V；和菜单里那一项是同一个）
+                // Paste the last result (Shortcuts.pasteLast, default ⌃⌥V; the same one as the menu item)
                 SettingRow(title: L.t("menu.pasteLast"), detail: L.t("main.rec.pasteLastDetail")) { ShortcutField(kind: .pasteLast) }
                 keyError(.pasteLast)
-                // 被别的 App 占着（注册不上）：这个快捷键不会生效，提示换一个
+                // Taken by another app (can't be registered): this shortcut won't work; suggest picking another
                 if !Shortcuts.capturing, monitor.report.pasteLastTaken, capture.error?.kind != .pasteLast {
                     note(L.t("main.key.pasteLastTaken", Shortcuts.pasteLast.display))
                 }
                 conflict(.pasteLast)
-                // 打字提醒（TypingNudge，默认开）：在别的 App 的输入框里连续打字时，小胶囊上轻轻提示一句“试试按住 fn 说”
+                // Typing nudge (TypingNudge, on by default): while typing continuously in another app's
+                // text box, a gentle hint on the pill: "Try holding fn and talking instead"
                 SettingRow(title: L.t("main.rec.nudge"), detail: L.t("main.rec.nudgeDetail")) {
                     InkToggle(isOn: prefs.binding({ TypingNudge.enabled }, { TypingNudge.enabled = $0 }))
                 }
                 SettingRow(title: L.t("main.rec.pill"), detail: L.t("main.rec.pillDetail"), divider: false) { EmptyView() }
             }
             SettingsGroup(title: L.t("main.rec.during"), footer: L.t("main.rec.screenNote")) {
-                // 麦克风（ScreenRecorder.microphoneID，nil = 跟随系统默认；和菜单里“麦克风”是同一个）
+                // Microphone (ScreenRecorder.microphoneID, nil = follow the system default; the same one as "Microphone" in the menu)
                 SettingRow(title: L.t("menu.microphone"), detail: L.t("main.rec.micDetail")) { MicrophonePicker() }
-                // 录音时把其他 App 的声音调低 / 静音，录完恢复（AudioDucker，默认自动：外放时静音，戴耳机时调低）。
-                // 自动档具体怎么做写在说明里：写进选项名太长，多数语言在下拉框里放不下
+                // Lower / mute other apps' audio while recording, restore it afterwards
+                // (AudioDucker, Auto by default: mute on speakers, lower with headphones).
+                // What Auto does exactly is in the description: it would make the option name too
+                // long, and in most languages it wouldn't fit in the pop-up menu
                 SettingRow(title: L.t("main.rec.duck"), detail: L.t("main.rec.duckDetail"), divider: false) {
                     Picker("", selection: prefs.binding({ AudioDucker.mode }, { AudioDucker.mode = $0 })) {
                         Text(L.t("main.rec.duckAuto")).tag(AudioDucker.Mode.auto)
@@ -210,15 +217,15 @@ struct RecordingPage: View {
                         Text(L.t("main.rec.duckLower")).tag(AudioDucker.Mode.lower)
                         Text(L.t("main.rec.duckMute")).tag(AudioDucker.Mode.mute)
                     }
-                    .labelsHidden().frame(maxWidth: 200).fixedSize()   // 按最长的选项定宽，不截断（和麦克风那个一样）
+                    .labelsHidden().frame(maxWidth: 200).fixedSize()   // Width set by the longest option, no truncation (same as the microphone one)
                 }
             }
             SettingsGroup(title: L.t("main.rec.after")) {
-                // 和右键菜单“录完直接粘贴到输入框”是同一个设置（Clipboard.autoPasteIntoInput，默认开）
+                // The same setting as "Paste straight into the text box when done" in the right-click menu (Clipboard.autoPasteIntoInput, on by default)
                 SettingRow(title: L.t("menu.autoPaste"), detail: L.t("main.rec.autoPasteDetail")) {
                     InkToggle(isOn: prefs.binding({ Clipboard.autoPasteIntoInput }, { Clipboard.autoPasteIntoInput = $0 }))
                 }
-                // 和右键菜单“粘贴时附带完整录屏”是同一个设置（Clipboard.attachVideo，默认关）
+                // The same setting as "Attach full screen recording when pasting" in the right-click menu (Clipboard.attachVideo, off by default)
                 SettingRow(title: L.t("menu.attachVideo"), detail: L.t("main.rec.attachVideoDetail")) {
                     InkToggle(isOn: prefs.binding({ Clipboard.attachVideo }, { Clipboard.attachVideo = $0 }))
                 }
@@ -229,15 +236,16 @@ struct RecordingPage: View {
         }
     }
 
-    /// 可能撞上的系统快捷键 / 别的 App 的快捷键（HealthMonitor 在后台查好）：只提示、不拦着。
-    /// 录好新键时会发 Shortcuts.changed，监视器马上重查，所以录完马上能看到
+    /// Possible clashes with macOS shortcuts / other apps' shortcuts (checked in the
+    /// background by HealthMonitor): a hint only, nothing is blocked.
+    /// Recording a new key posts Shortcuts.changed and the monitor rechecks right away, so the result shows as soon as the key is recorded
     @ViewBuilder private func conflict(_ kind: ShortcutCapture.Kind) -> some View {
         if !Shortcuts.capturing, let c = kind == .toggle ? monitor.report.toggleConflict : monitor.report.pasteLastConflict {
             note(c)
         }
     }
 
-    /// 录快捷键时的提示（按的键不能用、被占用、和另一个重复）
+    /// Hints while recording a shortcut (the pressed key can't be used, is taken, or duplicates another one)
     @ViewBuilder private func keyError(_ kind: ShortcutCapture.Kind) -> some View {
         if let e = capture.error, e.kind == kind {
             note(e.text)
@@ -258,22 +266,26 @@ struct RecordingPage: View {
     }
 }
 
-// MARK: - 转写与整理
+// MARK: - Transcription and cleanup
 
 struct TranscriptionPage: View {
     @ObservedObject var nav: MainNav
     @ObservedObject private var prefs = Prefs.shared
-    @ObservedObject private var account = Account.shared   // 登录、套餐、要不要更新变了：锁和选中跟着变（CloudGate 由 Account 更新）
+    @ObservedObject private var account = Account.shared   // Sign-in, plan or update-needed changed: locks and selection follow (Account updates CloudGate)
 
     var body: some View {
-        // 云端、整理一直标“Pro”，本机、原样一直标“免费版”。云端现在用不了（没登录、Free、版本太旧，见 CloudGate）时，
-        // Pro 的标签加一把锁，选中的是实际在用的本机 / 原样。用户选的不改：登录、升级、更新后自动回到云端。
-        //   （其实用不了，后台也不给，但界面让人误会）
+        // Cloud and Cleaned up are always labeled "Pro", On this Mac and As spoken always "Free". When the
+        // cloud can't be used right now (not signed in, Free, version too old, see CloudGate),
+        // the Pro label gets a lock and the selection shows what's actually in use, On this Mac / As spoken. The
+        // user's choice isn't changed: after signing in, upgrading or updating, it goes back to the cloud.
+        // Signed out, the cloud and auto cleanup never actually ran (the backend doesn't allow it either), but the UI made it look as if they did
         let block = CloudGate.block
         let locked = block != .none
-        let polishLocked = locked && TranscriptPolisher.APIKey.read() == nil   // 开发时直接调 OpenRouter 的不受套餐限制
-        // 实际在用的（和录完时真的怎么转写一致）：没登录时根本不让录（一个都不选，上面有提示；要更新又没登录时 block 是 .update，
-        // 所以单独看登录）；Free 时改用本机（会自动下载模型）；要更新时云端用不了，本机模型已经下好才能用（不会自动下载）
+        let polishLocked = locked && TranscriptPolisher.APIKey.read() == nil   // Calling OpenRouter directly during development isn't limited by the plan
+        // What's actually in use (matching how recordings are really transcribed): when not signed in, recording isn't allowed at
+        // all (nothing selected, with a notice above; when an update is needed and not signed in, block is .update,
+        // so sign-in is checked separately); on Free, On this Mac (the model downloads automatically); when an update is needed, the
+        // cloud can't be used, and On this Mac only works if the model is already downloaded (no automatic download)
         let needsSignIn = account.needsSignIn && !account.signInServiceDown
         let cloudOn = !needsSignIn && !locked && CloudTranscriber.mode == "cloud"
         let localOn = !needsSignIn
@@ -281,10 +293,12 @@ struct TranscriptionPage: View {
         let cleanOn = !polishLocked && TranscriptPolisher.enabled && (cloudOn || localOn)
         let asIsOn = (cloudOn || localOn) && !cleanOn
         PageScroll(title: L.t("main.page.transcription"), subtitle: L.t("main.tr.sub")) {
-            CloudNotices(nav: nav)   // Free / 没登录 / 要更新：一句说明和去解锁的按钮（风格页也有）
+            CloudNotices(nav: nav)   // Free / not signed in / update needed: a sentence and a button to unlock (the Style page has it too)
             GroupLabel(text: L.t("menu.transcription")).padding(.bottom, 8)
-            // 免费的那张已经是实际在用的（带锁时）、或者没登录根本录不了：点了不改用户存的选择（改了的话登录、升级后就回不到云端了）。
-            // 要更新、云端模式、本机模型还没下：点“本机”照常换过去（不更新也能接着用）
+            // The free card is already what's in use (when locked), or not signed in and recording isn't possible at all: a click doesn't
+            // change the user's stored choice (otherwise it couldn't go back to the cloud after signing in or upgrading).
+            // Update needed, cloud mode, local model not downloaded yet: clicking "On this
+            // Mac" switches over as usual (so it keeps working without updating)
             HStack(spacing: 12) {
                 OptionCard(title: L.t("main.tr.cloud"), detail: L.t("main.tr.cloudDetail"), badge: L.t("plan.pro"), locked: locked,
                            selected: cloudOn) { setMode("cloud"); if locked { unlock() } }
@@ -296,7 +310,7 @@ struct TranscriptionPage: View {
             .padding(.bottom, 26)
 
             GroupLabel(text: L.t("menu.polish")).padding(.bottom, 8)
-            // 和上面“转写”一样，默认的那个放左边
+            // Like "Transcription" above, the default one goes on the left
             HStack(spacing: 12) {
                 OptionCard(title: L.t("main.tr.cleanup"), detail: L.t("main.tr.cleanupDetail"), example: L.t("main.tr.exampleClean"),
                            badge: L.t("plan.pro"), locked: polishLocked,
@@ -309,7 +323,7 @@ struct TranscriptionPage: View {
             Text(L.t("main.tr.rawKept")).font(.system(size: 12)).foregroundStyle(MP.muted).padding(.leading, 4).padding(.bottom, 26)
                 .fixedSize(horizontal: false, vertical: true)
 
-            // 语气挪到侧边栏单独的“风格”页（StylePage）
+            // Tone moved to its own "Style" page in the sidebar (StylePage)
             SettingsGroup(footer: L.t("main.tr.privacy")) {
                 SettingRow(title: L.t("menu.noFinalPeriod"), detail: L.t("main.tr.periodDetail")) {
                     InkToggle(isOn: prefs.binding({ SessionWriter.dropFinalPeriod }, { SessionWriter.dropFinalPeriod = $0 }))
@@ -324,7 +338,8 @@ struct TranscriptionPage: View {
     private func setMode(_ m: String) { CloudTranscriber.mode = m; prefs.changed() }
     private func setPolish(_ on: Bool) { TranscriptPolisher.enabled = on; prefs.changed() }
 
-    /// 点了带锁的卡片：选择照样记下（解锁后就用它），再带去解锁的地方：登录 / 升级 / 检查更新
+    /// A locked card was clicked: still record the choice (used once unlocked), then
+    /// go to where it unlocks: sign in / upgrade / check for updates
     private func unlock() {
         switch CloudGate.block {
         case .none: break
@@ -334,11 +349,13 @@ struct TranscriptionPage: View {
         }
     }
 
-    /// 没登录 / 要更新：一句说明和去解锁的按钮（和 Free 的那条提示一个样子）
+    /// Not signed in / update needed: a sentence and a button to unlock (looks the same as the Free notice)
 }
 
-/// 云端（转写、整理）现在用不了时页面顶上的说明：Free（本机转写、不整理，带“升级到 Pro”，PlanUI.swift 的 FreeNotice）、
-/// 没登录（带“登录”）、要更新（带“更新 Say Here”）。转写与整理页、风格页共用（语气要靠整理，风格页也得看得到为什么、去哪解锁）
+/// The note at the top of the page when the cloud (transcription, cleanup) can't be used right now: Free
+/// (on-device transcription, no cleanup, with "Upgrade to Pro", FreeNotice in PlanUI.swift),
+/// not signed in (with "Sign In"), update needed (with "Update Say Here"). Shared by the Transcription page and the
+/// Style page (tone depends on cleanup, so the Style page also needs to show why, and where to unlock it)
 private struct CloudNotices: View {
     @ObservedObject var nav: MainNav
     @ObservedObject private var account = Account.shared
@@ -366,30 +383,32 @@ private struct CloudNotices: View {
     }
 }
 
-/// 侧边栏的“风格”页：
-/// 各类 App 用什么语气，就是以前 设置 → 转写与整理 里的那一段，搬过来，逻辑不变（自动整理关着时只有句末句号按语气，下面有一句说明）
+/// The sidebar "Style" page:
+/// the tone for each kind of app, i.e. the section that used to be in Settings → Transcription, moved here with
+/// the same logic (with Auto Cleanup off, only the final period follows the tone, with a note below)
 struct StylePage: View {
     @ObservedObject var nav: MainNav
     var body: some View {
         PageScroll(title: L.t("main.page.style"), subtitle: L.t("tone.sub")) {
-            CloudNotices(nav: nav)   // 和转写与整理页一样：Free 有“升级到 Pro”，没登录有“登录”，要更新有“更新”
+            CloudNotices(nav: nav)   // Same as the Transcription page: Free gets "Upgrade to Pro", not signed in gets "Sign In", update needed gets "Update"
             ToneSection { nav.page = .transcription }.padding(.bottom, 30)
         }
     }
 }
 
-/// 语气（Tone.swift）：上面一排是 App 的分类（每个标签下写着现在选的语气），下面是这一类用在哪些 App、可选的语气卡片
+/// Tone (Tone.swift): the top row is the app categories (each tab shows the tone currently
+/// chosen), below are the apps this category covers and the tone cards to choose from
 private struct ToneSection: View {
-    var openCleanup: () -> Void   // “自动整理关着”那句后面的链接：去 设置 → 转写与整理（开关在那里）
+    var openCleanup: () -> Void   // The link after the "Auto Cleanup is off" sentence: goes to Settings → Transcription (where the switch is)
     @ObservedObject private var prefs = Prefs.shared
-    // 截图预览（--main-preview）可以用环境变量 SAYHERE_PREVIEW_TONE=email 打开某一类
+    // Screenshot previews (--main-preview) can open a given category with the environment variable SAYHERE_PREVIEW_TONE=email
     @State private var category = ProcessInfo.processInfo.environment["SAYHERE_PREVIEW_TONE"].flatMap(ToneCategory.init(rawValue:)) ?? .personal
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             ToneTabs(selection: $category)
             usedIn
-            // 四种语气排成两行两列（一行四张太窄，英文的“默认”标签都放不下）；三种的一行排完
+            // Four tones in two rows of two (four in a row is too narrow; the English "Default" label doesn't even fit); three fit in one row
             let tones = category.tones, columns = tones.count == 4 ? 2 : tones.count
             Grid(horizontalSpacing: 12, verticalSpacing: 12) {
                 ForEach(Array(stride(from: 0, to: tones.count, by: columns)), id: \.self) { i in
@@ -403,13 +422,14 @@ private struct ToneSection: View {
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
-            .id(category)   // 换分类时卡片整个换掉，不在两类之间做动画
+            .id(category)   // Switching categories replaces the cards entirely, no animation between categories
             ToneNoteField(category: category).id(category).padding(.top, 4)
-            // 整理关着，或者这个账户用不了整理（Free 只在本机转写、没登录、版本太旧，见 TranscriptPolisher.apply）：只有句末句号、小写按语气
+            // Cleanup is off, or this account can't use cleanup (Free transcribes on this Mac only, not signed in, version
+            // too old, see TranscriptPolisher.apply): only the final period and lowercase follow the tone
             if !TranscriptPolisher.enabled || !(CloudGate.allowed || TranscriptPolisher.APIKey.read() != nil) {
-                VStack(alignment: .leading, spacing: 4) {   // 链接放在下一行：有的语言这句很长
+                VStack(alignment: .leading, spacing: 4) {   // The link goes on the next line: in some languages this sentence is long
                     Text(L.t("tone.polishOff")).font(.system(size: 12)).foregroundStyle(MP.muted).fixedSize(horizontal: false, vertical: true)
-                    Button(L.t("menu.polish") + " ›", action: openCleanup).buttonStyle(.plain)   // 和那个设置自己的名字一样
+                    Button(L.t("menu.polish") + " ›", action: openCleanup).buttonStyle(.plain)   // Same as that setting's own name
                         .font(.system(size: 12, weight: .semibold)).foregroundStyle(MP.ink)
                 }
                 .padding(.leading, 4)
@@ -417,7 +437,8 @@ private struct ToneSection: View {
         }
     }
 
-    /// 这一类用在哪些 App：只列这台 Mac 上装了的（图标和本机显示的名字，美国常用的在前）；一个都没装，就列浏览器里的网页版
+    /// Which apps this category covers: only those installed on this Mac (icon and local display name,
+    /// popular US apps first); if none are installed, list the web versions in the browser
     private var usedIn: some View {
         HStack(spacing: 8) {
             if category == .other {
@@ -438,7 +459,7 @@ private struct ToneSection: View {
         .font(.system(size: 12.5)).foregroundStyle(MP.muted).padding(.leading, 4)
     }
 
-    /// 只是举例（后面跟着“等”），不用“和”连最后一个
+    /// Just examples (followed by "etc."), so the last one isn't joined with "and"
     private static func list(_ names: [String]) -> String {
         names.joined(separator: ["zh", "ja"].contains(where: L.code.hasPrefix) ? "、" : L.code.hasPrefix("ar") ? "، " : ", ")
     }
@@ -448,8 +469,8 @@ private struct ToneSection: View {
     }
 }
 
-/// 这一类“我的要求”：一行，最多 ToneCategory.noteLimit 个字，边打边存（ToneCategory.noteDraft）。
-/// 点进去或快写满时右边显示字数
+/// This category's "Your own rule": one line, at most ToneCategory.noteLimit characters, saved as you type (ToneCategory.noteDraft).
+/// The character count shows on the right when focused or nearly full
 private struct ToneNoteField: View {
     let category: ToneCategory
     @State private var text: String
@@ -472,7 +493,7 @@ private struct ToneNoteField: View {
             })
             .onChange(of: text) { _, v in
                 let limited = ToneCategory.limitNote(v)
-                if limited != v { text = limited; return }   // 粘贴进来的长文字、换行：截到上限、换成空格，再存
+                if limited != v { text = limited; return }   // Long pasted text, line breaks: cut to the limit, replaced with spaces, then saved
                 category.noteDraft = v
             }
             Text(L.t("tone.note.hint")).font(.system(size: 12)).foregroundStyle(MP.muted).padding(.leading, 4)
@@ -481,7 +502,7 @@ private struct ToneNoteField: View {
     }
 }
 
-/// 分类标签：一排等宽的分段按钮，选中的那个是白底卡片
+/// Category tabs: a row of equal-width segment buttons, the selected one a white card
 private struct ToneTabs: View {
     @Binding var selection: ToneCategory
     @ObservedObject private var prefs = Prefs.shared
@@ -508,7 +529,7 @@ private struct ToneTabs: View {
     }
 }
 
-// MARK: - 鼠标指示
+// MARK: - Pointing
 
 struct PointerPage: View {
     @ObservedObject private var prefs = Prefs.shared
@@ -516,13 +537,14 @@ struct PointerPage: View {
 
     var body: some View {
         PageScroll(title: L.t("main.page.pointer"), subtitle: L.t("main.ptr.sub")) {
-            // 怎么记指向（PointerMode）：自动（晃一晃）/ 按住键时才记 / 关。录到一半改了，下次录制生效
+            // How pointing is recorded (PointerMode): Automatic (wiggle) / While holding a
+            // key / Off. Changes made mid-recording apply to the next recording
             SettingsGroup {
                 SettingRow(title: L.t("ptrmode.title"), detail: L.t("ptrmode." + PointerMode.current.rawValue + "Detail"),
                            divider: PointerMode.current == .hold) {
                     Picker("", selection: prefs.binding({ PointerMode.current }, { m in
                         PointerMode.current = m
-                        if m == .hold, !AX.isTrusted { Permissions.requestAX() }   // 看按键要辅助功能权限
+                        if m == .hold, !AX.isTrusted { Permissions.requestAX() }   // Watching keys needs Accessibility permission
                     })) {
                         ForEach(PointerMode.allCases) { Text($0.title).tag($0) }
                     }
@@ -539,8 +561,9 @@ struct PointerPage: View {
                     }
                     if key.conflicts(with: Shortcuts.talk) { note(L.t("ptrmode.keyConflict", key.display, Shortcuts.talk.display)) }
                     if !monitor.report.ax { note(L.t("ptrmode.needsAX"), button: L.t("main.health.fix")) { Permissions.requestAX() } }
-                    // 按住的键会改变点击的意思（⌃ 点击 = 右键，⌥ 点链接 = 下载，⌘ 点链接 = 新标签页……）：每个键都说一句，
-                    // 这个模式下指着说就好，要点击时先松开键
+                    // The held key changes what a click means (⌃-click = right-click, ⌥-click on a link =
+                    // download, ⌘-click on a link = new tab…): one sentence for each key;
+                    // in this mode just point and talk, and let go of the key before clicking
                     hint(key.clickHint)
                 }
             }
@@ -558,13 +581,13 @@ struct PointerPage: View {
                         Text(L.t("sensitivity.high")).font(.system(size: 12)).foregroundStyle(MP.muted)
                     }
                     Text(L.t("main.ptr.sensitivityDetail")).font(.system(size: 12.5)).foregroundStyle(MP.muted).fixedSize(horizontal: false, vertical: true)
-                    // 试验区：用录制时同一套检测，按上面滑块的值，当场试灵敏度
+                    // Try area: the same detection as during recording, with the slider value above, to try the sensitivity on the spot
                     PointerTryArea().padding(.top, 8)
                 }
                 .padding(20)
                 .modifier(Hidden(PointerMode.current != .auto))
                 if PointerMode.current == .hold {
-                    // 按住键时才记：试验区里按住那个键指一指、画一画（勾、叉、箭头认出来会写出来）
+                    // While holding a key: in the try area, hold that key and point or draw (a recognized check, cross or arrow gets written out)
                     PointerTryArea(hint: L.t("ptrmode.tryHint", PointerHoldKey.current.display)).padding(20)
                 }
                 Rectangle().fill(MP.line).frame(height: 1).padding(.leading, 20)
@@ -603,7 +626,7 @@ struct PointerPage: View {
         }
     }
 
-    /// 一句说明（不是问题，不带红点）
+    /// A one-line explanation (not an issue, no red dot)
     private func hint(_ text: String) -> some View {
         KeyText(text: text, size: 12.5).font(.system(size: 12.5)).foregroundStyle(MP.muted).fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -611,7 +634,7 @@ struct PointerPage: View {
     }
 }
 
-/// 隐藏但不移除（试验区的状态、滑杆保持着；切回“自动”时原样出来）
+/// Hidden but not removed (the try area's state and the slider are kept; they come back as they were when switching back to "Automatic")
 private struct Hidden: ViewModifier {
     let hidden: Bool
     init(_ hidden: Bool) { self.hidden = hidden }
@@ -620,10 +643,10 @@ private struct Hidden: ViewModifier {
     }
 }
 
-// MARK: - 权限
+// MARK: - Permissions
 
 struct PermissionsPage: View {
-    @ObservedObject private var monitor = HealthMonitor.shared   // 后台查好的权限状态（切回 App 时马上重查）
+    @ObservedObject private var monitor = HealthMonitor.shared   // Permission status checked in the background (rechecked as soon as you switch back to the app)
 
     var body: some View {
         PageScroll(title: L.t("main.page.permissions"), subtitle: L.t("main.perm.sub")) {
@@ -652,7 +675,7 @@ struct PermissionsPage: View {
     }
 }
 
-// MARK: - 关于
+// MARK: - About
 
 struct AboutPage: View {
     var body: some View {
@@ -668,7 +691,7 @@ struct AboutPage: View {
             .padding(.bottom, 26)
             SettingsGroup {
                 SettingRow(title: L.t("menu.checkForUpdates").replacingOccurrences(of: "…", with: ""), detail: L.t("main.about.updatesDetail")) {
-                    UpdateCheckButton()   // 和菜单同一个状态（UpdateBanner.swift）
+                    UpdateCheckButton()   // Same state as the menu (UpdateBanner.swift)
                 }
                 SettingRow(title: L.t("main.about.feedback"), detail: L.t("main.about.feedbackDetail")) {
                     Button(L.t("menu.feedback")) { FeedbackWindow.shared.show() }.buttonStyle(SoftButtonStyle())
@@ -693,7 +716,7 @@ struct AboutPage: View {
     private func open(_ s: String) { if let u = URL(string: s) { NSWorkspace.shared.open(u) } }
 }
 
-// MARK: - 词表
+// MARK: - Dictionary
 
 struct DictionaryPage: View {
     @ObservedObject private var prefs = Prefs.shared
@@ -701,17 +724,17 @@ struct DictionaryPage: View {
     @State private var query = ""
     @State private var bulk = false
     @State private var bulkText = ""
-    @State private var bulkBefore: [String] = []   // 打开批量编辑时的词表
+    @State private var bulkBefore: [String] = []   // The dictionary as it was when bulk editing was opened
     @FocusState private var addFocused: Bool
     @State private var importing = false
-    @State private var imported: Int?   // 刚导入了几个（页面上提示几秒）
+    @State private var imported: Int?   // How many were just imported (shown on the page for a few seconds)
 
     var body: some View {
         let terms = Vocabulary.terms
         let auto = Set(Vocabulary.autoTerms)
         PageScroll(title: L.t("vocab.title"), subtitle: L.t("main.dict.sub")) {
             HStack(spacing: 8) {
-                // 从其他听写软件、文件或粘贴的文字导入（VocabularyImportSheet.swift）
+                // Import from other dictation apps, a file or pasted text (VocabularyImportSheet.swift)
                 if !bulk { Button(L.t("main.dict.import")) { importing = true }.buttonStyle(SoftButtonStyle()) }
                 Button(bulk ? L.t("vocab.done") : L.t("main.dict.bulk")) { toggleBulk() }
                     .buttonStyle(bulk ? AnyButtonStyle(InkButtonStyle(small: true)) : AnyButtonStyle(SoftButtonStyle()))
@@ -726,7 +749,7 @@ struct DictionaryPage: View {
                 .transition(.opacity)
             }
             Banner(id: "dictionary", title: L.t("main.dict.bannerTitle"), text: L.t("main.dict.bannerText")) {
-                ChipRow(items: ["Say Here", "PostgreSQL", "Kubernetes", "Figma"])   // 示例词：不放竞品和我们用的服务商的名字
+                ChipRow(items: ["Say Here", "PostgreSQL", "Kubernetes", "Figma"])   // Example words: no names of competitors or of the providers we use
             }
             if CloudTranscriber.mode != "cloud" {
                 HStack(spacing: 8) {
@@ -735,7 +758,8 @@ struct DictionaryPage: View {
                 }
                 .padding(.bottom, 14)
             }
-            // 词表暂时读不到（钥匙串锁着、没允许读取，见 VocabularyStore）：别让人以为词表空了；现在加的词先存着，读到后并进去
+            // The dictionary can't be read right now (keychain locked, reading not allowed, see VocabularyStore):
+            // don't make it look empty; words added now are kept and merged in once it can be read
             if Vocabulary.unavailable {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Circle().fill(MP.red).frame(width: 6, height: 6)
@@ -748,14 +772,14 @@ struct DictionaryPage: View {
             }
             if bulk {
                 VStack(alignment: .leading, spacing: 8) {
-                    // 能改、能粘贴，但不能拷贝 / 剪切 / 拖出去：不然 ⌘A ⌘C 就能把整份词表拿走（NoCopyTextEditor.swift）
+                    // Editable and pasteable, but no copy / cut / drag out: otherwise ⌘A ⌘C would take the whole dictionary (NoCopyTextEditor.swift)
                     NoCopyTextEditor(text: $bulkText, size: 13, accessibilityLabel: L.t("vocab.title"))
                         .frame(minHeight: 320)
                     Text(L.t("main.dict.bulkHint")).font(.system(size: 12)).foregroundStyle(MP.muted)
                 }
                 .padding(.bottom, 14)
             } else {
-                // 添加框单独一块（有自己的悬停 / 焦点状态），下面是词的列表
+                // The add field is its own block (with its own hover / focus states), the word list is below it
                 DictionaryAddField(text: $newTerm, focus: $addFocused, add: add)
                     .padding(.bottom, 12)
                 if !terms.isEmpty {
@@ -781,7 +805,7 @@ struct DictionaryPage: View {
                 }
                 .padding(.horizontal, 4).padding(.bottom, 16)
                 SettingsGroup {
-                    // 说明一句话讲清楚做什么、能撤销
+                    // The description says in one sentence what it does and that it can be undone
                     SettingRow(title: L.t("learn.setting"), detail: L.t("learn.settingDetail"), divider: false) {
                         InkToggle(isOn: prefs.binding({ Vocabulary.autoLearn }, { on in
                             Vocabulary.autoLearn = on
@@ -804,18 +828,18 @@ struct DictionaryPage: View {
             }
         }
         .onAppear {
-            // 截图核对批量编辑框：SAYHERE_PREVIEW_DICT_BULK=1 SayHere --main-preview dictionary <输出.png>
+            // Screenshot check for the bulk edit box: SAYHERE_PREVIEW_DICT_BULK=1 SayHere --main-preview dictionary <output.png>
             if ProcessInfo.processInfo.environment["SAYHERE_PREVIEW_DICT_BULK"] == "1", !bulk { toggleBulk() }
         }
     }
 
     private func filtered(_ terms: [String]) -> [String] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        let list = Array(terms.reversed())   // 新加的在上面
+        let list = Array(terms.reversed())   // Newest on top
         return q.isEmpty ? list : list.filter { $0.lowercased().contains(q) }
     }
 
-    /// 回车添加；一次粘贴好几行也行
+    /// Return adds it; pasting several lines at once works too
     private func add() {
         let parsed = Vocabulary.parse(newTerm)
         guard !parsed.isEmpty else { return }
@@ -828,13 +852,14 @@ struct DictionaryPage: View {
     private func remove(_ t: String) {
         let before = Vocabulary.terms
         Vocabulary.terms.removeAll { $0 == t }
-        Vocabulary.edited(before: before)   // 删的是学到的词：记下来，以后再改对时先问，不自动加回来
+        Vocabulary.edited(before: before)   // Deleting a learned word: remember it, so next time it's corrected we ask first instead of adding it back automatically
         prefs.changed()
     }
 
     private func toggleBulk() {
         if bulk {
-            // 和打开批量编辑时的词表比（不是和现在的比）：编辑期间学到的词不在这段文字里，不能当成被删掉了，接在后面
+            // Compare with the dictionary as it was when bulk editing opened (not as it is now): words
+            // learned during editing aren't in this text and must not count as deleted; append them
             let learnedMeanwhile = Vocabulary.terms.filter { !bulkBefore.contains($0) }
             Vocabulary.terms = Vocabulary.parse((bulkText.components(separatedBy: .newlines) + learnedMeanwhile).joined(separator: "\n"))
             Vocabulary.edited(before: bulkBefore)
@@ -847,7 +872,8 @@ struct DictionaryPage: View {
     }
 }
 
-/// 词表的添加框：左边的“＋”平时淡灰、点进去变墨色，有内容时变成可以点的实心按钮；右边出现“添加 ↩”
+/// The dictionary's add field: the "＋" on the left is light gray normally and ink when focused,
+/// turning into a solid clickable button when there's text; "Add ↩" appears on the right
 struct DictionaryAddField: View {
     @Binding var text: String
     var focus: FocusState<Bool>.Binding
@@ -865,7 +891,7 @@ struct DictionaryAddField: View {
                 .frame(width: 22, height: 22).contentShape(Circle())
             }
             .buttonStyle(.plain).pointerStyleIfAvailable(.arrow)
-            .allowsHitTesting(has)   // 没内容时点它 = 点进输入框
+            .allowsHitTesting(has)   // With no text, clicking it = clicking into the field
             .help(L.t("main.dict.add")).accessibilityLabel(L.t("main.dict.add"))
         }, trailing: { _ in
             if has {
@@ -885,14 +911,14 @@ struct DictionaryAddField: View {
 
 private struct TermRow: View {
     var term: String
-    var auto = false   // 从修改里学到的词（改对后自动加的，或者在胶囊上点了“加入”的）：后面带个小标记
+    var auto = false   // A word learned from corrections (added automatically after a fix, or by clicking "Add" on the pill): gets a small badge after it
     var last: Bool
     var remove: () -> Void
     @State private var hover = false
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(term).font(.system(size: 13.5))   // 不能选中拷贝（防止别的软件 / 人整份拿走词表）
+                Text(term).font(.system(size: 13.5))   // Not selectable for copying (so other software / people can't take the whole dictionary)
                 if auto {
                     Text(L.t("learn.autoTag")).font(.system(size: 10.5, weight: .medium)).foregroundStyle(MP.muted)
                         .padding(.horizontal, 6).frame(height: 18)
@@ -917,18 +943,19 @@ private struct TermRow: View {
     }
 }
 
-/// 两种按钮样式之间切换用
+/// For switching between two button styles
 struct AnyButtonStyle: ButtonStyle {
     private let make: (Configuration) -> AnyView
     init<S: ButtonStyle>(_ s: S) { make = { AnyView(s.makeBody(configuration: $0)) } }
     func makeBody(configuration: Configuration) -> some View { make(configuration) }
 }
 
-/// 麦克风选择：系统默认（当前设备名）+ 各输入设备，读写 ScreenRecorder.microphoneID（和菜单同一个）；
-/// 选的设备拔掉了时录音自动用系统默认（见 ScreenRecorder）
+/// Microphone picker: system default (current device name) + each input device, reads
+/// and writes ScreenRecorder.microphoneID (the same one as the menu);
+/// if the chosen device is unplugged, recording uses the system default automatically (see ScreenRecorder)
 private struct MicrophonePicker: View {
     @ObservedObject private var prefs = Prefs.shared
-    @ObservedObject private var mics = MicDevices.shared   // 设备列表后台取好缓存（取一次约 28ms），插拔时更新
+    @ObservedObject private var mics = MicDevices.shared   // The device list is fetched and cached in the background (about 28ms per fetch), updated on plug / unplug
 
     var body: some View {
         let saved = ScreenRecorder.microphoneID ?? ""
@@ -936,7 +963,7 @@ private struct MicrophonePicker: View {
             Text(L.t("menu.micDefault", mics.defaultName)).tag("")
             if !mics.devices.isEmpty { Divider() }
             ForEach(mics.devices, id: \.id) { Text($0.name).tag($0.id) }
-            // 选过的设备现在没连着：显示出来，免得下拉框一片空白
+            // A previously chosen device isn't connected now: still show it, so the pop-up menu isn't blank
             if !saved.isEmpty, !mics.devices.contains(where: { $0.id == saved }) {
                 Text(L.t("main.rec.micMissing")).tag(saved)
             }
@@ -947,15 +974,21 @@ private struct MicrophonePicker: View {
     }
 }
 
-/// “帮助改进”那一行（设置 → 通用；设置 → 账户 里登录后也用它）：标题、和引导里同一句说明（句末“了解详情 ›”弹出全文）、开关。
-/// 以前这里是一大段“会上传什么”，全文挪进了“了解详情”。
-/// 免费版在这台 Mac 上转写、录制本来就不传（Contribute.recordingStarted 的 local）：照实补一句，开关开着也不传。
-/// 打开、关掉都直接生效（一个开关，哪里都不单独问）：自己打开按同意记（文案版本、时间、source：settings / account）。
-/// 没登录：开关是灰的（同意按账号记，没登录时选的会算到下一个登录的人头上）
+/// The "Help improve Say Here" row (Settings → General; also used in Settings → Account after signing in): title,
+/// the same sentence as in the guide (ending in "Learn more ›", which pops up the full text), switch.
+/// This used to be
+/// a long "what gets uploaded" section; the full text moved into "Learn more".
+/// The Free plan transcribes on this Mac and its recordings aren't uploaded anyway (local in
+/// Contribute.recordingStarted): one more sentence says so truthfully; nothing is uploaded even with the switch on.
+/// Turning it on or off takes effect immediately (one switch, never asked separately anywhere): turning
+/// it on yourself is recorded as consent (copy version, time, source: settings / account).
+/// Not signed in: the switch is grayed out (consent is recorded per account; a
+/// choice made while signed out would count for whoever signs in next)
 struct ContributeSettingRow: View {
     var source: String
     var divider = true
-    /// 开着（默认开、没选过）、所在窗口露出来时记下告知过，记成这个来源（数据与隐私那一页：settings）；nil 不记
+    /// When on (on by default, never chosen) and its window is visible, record the notice as shown,
+    /// with this source (the Data and Privacy page: settings); nil = don't record
     var noticeSource: String? = nil
     @ObservedObject private var prefs = Prefs.shared
     @ObservedObject private var account = Account.shared
@@ -985,7 +1018,8 @@ struct ContributeSettingRow: View {
             .padding(.horizontal, 20).padding(.vertical, 16)
             if divider { Rectangle().fill(MP.line).frame(height: 1).padding(.leading, 20) }
         }
-        // 开着、所在的窗口露出来：记下告知（在后面、被挡住时等露出来再记）；换了账号按新账号再记
+        // On and its window visible: record the notice (if behind or covered, wait until it's
+        // visible); after switching accounts, record again for the new account
         .background(WindowReader(box: window) { recordIfSeen() })
         .task(id: "\(Contribute.switchOn) \(account.user?.id ?? "")") { recordIfSeen() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { _ in recordIfSeen() }
@@ -997,16 +1031,20 @@ struct ContributeSettingRow: View {
     }
 }
 
-// MARK: - 数据与隐私
+// MARK: - Data and Privacy
 
-/// 设置 → 数据与隐私：隐私相关的设置（从“通用”挪出来）和以前的“存储”合成一页，放在以前“存储”的位置。
-/// 上面“存储”：录制保存在哪、占多少、自动清理、给 Agent 的读法说明、删除全部录制、清空统计；最下面“隐私”（用户）：
-/// 帮助改进 Say Here（开关、那一句、了解详情 →）、删除已分享的录制（按钮；没登录、正在删、删的结果才有小字）、
-/// 分享匿名使用统计（开关、一句），再一个“隐私政策 →”。
-/// 这一页上那一行开着、滚到看得见的地方才算告知过（source settings；Contribute.onScreen 看这一行自己在不在可见范围里）
+/// Settings → Data and Privacy: the privacy settings (moved out of "General") and
+/// the former "Storage" merged into one page, in the former "Storage" spot.
+/// "Storage" on top: where recordings are saved, how much space they use, automatic cleanup, the reading guide
+/// for agents, delete all recordings, clear stats; "Privacy" at the very bottom:
+/// Help improve Say Here (switch, that sentence, Learn more →), delete shared recordings (a button;
+/// small print only when signed out, while deleting, or with the deletion result),
+/// share anonymous usage stats (switch, one sentence), then a "Privacy Policy →".
+/// The notice only counts when that row on this page is on and scrolled into view (source
+/// settings; Contribute.onScreen checks whether this row itself is in the visible area)
 struct PrivacyPage: View {
     @ObservedObject private var prefs = Prefs.shared
-    @ObservedObject private var deletion = ContributeDeletion.shared   // 删除的进度在模型里：离开这一页再回来照样知道正在删
+    @ObservedObject private var deletion = ContributeDeletion.shared   // Deletion progress lives in the model: leave this page and come back, and it still knows a deletion is running
     @ObservedObject private var history = History.shared
     @State private var confirmDeleteShared = false
     @State private var size: Int64?
@@ -1015,18 +1053,20 @@ struct PrivacyPage: View {
 
     var body: some View {
         PageScroll(title: L.t("main.page.privacy"), subtitle: L.t("main.privacy.subtitle")) {
-            storage   // 存储在上，隐私在最下面（用户）
+            storage   // Storage on top, privacy at the very bottom
             SettingsGroup(title: L.t("main.general.privacy")) {
                 if Features.contribute {
                     ContributeSettingRow(source: "settings", noticeSource: "settings")
                     SettingRow(title: L.t("main.general.contributeDelete"), detail: deletion.detail) {
-                        // 没登录：后台只删得到这台 Mac 现在这个编号的，不能说“全删了”，这一行是灰的
+                        // Not signed in: the backend can only delete what belongs to this Mac's current
+                        // ID, so we can't say "everything deleted"; this row is grayed out
                         let off = deletion.running || !Contribute.signedIn
                         Button(L.t("main.general.contributeDeleteButton")) { confirmDeleteShared = true }.buttonStyle(SoftButtonStyle(destructive: true))
-                            .disabled(off).opacity(off ? 0.45 : 1)   // 这个按钮样式自己不变灰
+                            .disabled(off).opacity(off ? 0.45 : 1)   // This button style doesn't gray itself out
                     }
                 }
-                // 匿名统计（Telemetry.enabled）：欧盟、欧洲经济区、英国、瑞士默认关，其他地方默认开（Telemetry.defaultOn）。用时、出错和闪退报告，不含录音、截图和文字
+                // Anonymous usage stats (Telemetry.enabled): off by default in the EU, EEA, UK and Switzerland, on elsewhere
+                // (Telemetry.defaultOn). Usage time, error and crash reports, no audio, screenshots or text
                 SettingRow(title: L.t("main.general.usage"), detail: L.t("main.general.usageDetail"), divider: false) {
                     InkToggle(isOn: prefs.binding({ Telemetry.enabled }, { Telemetry.enabled = $0 }))
                 }
@@ -1040,7 +1080,7 @@ struct PrivacyPage: View {
             Button(L.t("card.delete"), role: .destructive) { deletion.start() }
             Button(L.t("main.cancel"), role: .cancel) {}
         } message: {
-            // 删除不会关掉分享：开着的时候说一句，要停止得关上面的开关
+            // Deleting doesn't turn sharing off: when it's on, say so; to stop, turn off the switch above
             Text(L.t(Contribute.switchOn ? "main.general.contributeDeleteConfirmBodyOn" : "main.general.contributeDeleteConfirmBody"))
         }
         .task(id: history.items.count) {
@@ -1056,7 +1096,8 @@ struct PrivacyPage: View {
         }
     }
 
-    /// 以前“存储”那一页的内容（录制只在这台 Mac 上：“帮助改进”打开的那一版起说“保存在这台 Mac 上”）
+    /// What used to be the "Storage" page (recordings stay only on this Mac; in builds
+    /// with "Help improve Say Here" turned on, it says "saved on this Mac")
     @ViewBuilder private var storage: some View {
         SettingsGroup(title: L.t("main.page.storage"), footer: L.t(Features.contribute ? "main.store.subSaved" : "main.store.sub")) {
             SettingRow(title: L.t("main.store.location"), detail: Storage.sessionsRootDisplay) {

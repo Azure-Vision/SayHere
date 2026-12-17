@@ -2,27 +2,33 @@ import AppKit
 import Carbon
 import Darwin
 
-/// “按住说话”快捷键（默认 fn；主窗口 → 录制里可以换成右 ⌥ 这样的单个修饰键、⌃⌥ 这样几个修饰键一起，
-/// 或者 ⌥Space 这样的组合键，见 Shortcuts.talk）：
-/// - 按住说话，松开就结束；
-/// - 按一下开始，一直录，再按一下结束。
-/// 修饰键和别的键一起按（fn+方向键、右⌥+字母…）不算。看按键需要“辅助功能”权限；只看这个键的按下松开和“有没有别的键”，不记录按了什么键。
+/// The "hold to talk" shortcut (default fn; in the main window → Recording it
+/// can be changed to a single modifier like Right ⌥, several modifiers together like ⌃⌥,
+/// or a combination like ⌥Space, see Shortcuts.talk):
+/// - hold to talk, release to finish;
+/// - press once to start, it keeps recording, press again to finish.
+/// A modifier pressed together with other keys (fn+arrow keys, Right ⌥+letter…) doesn't count. Watching keys needs Accessibility
+/// permission; only this key's down / up and "was another key pressed" are looked at, which keys were pressed isn't recorded.
 final class FnKey {
     static var enabled: Bool {
         get { UserDefaults.standard.object(forKey: "fnHotkey") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "fnHotkey") }
     }
 
-    /// 也用 fn 键录音的 App（正在运行的）：同时按住会两边一起录。别的 App 的设置我们改不了，只能提示用户
-    /// 名单只有一份：Shortcut.knownAppShortcuts 里默认快捷键是 fn 的（以前这里另有一份，多一个默认并不用 fn 的 superwhisper）
+    /// Apps that also record with the fn key (running ones): holding fn records in both. We can't change other apps' settings, only tell the user
+    /// There's a single list: the entries in Shortcut.knownAppShortcuts whose default shortcut is fn
+    /// (there used to be a separate list here, with an extra superwhisper, whose default isn't fn)
     static var conflictingApp: String? {
         let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
         return Shortcut.knownAppShortcuts.first { $0.shortcut == Shortcut.fn && !$0.bundleIDs.isDisjoint(with: running) }?.name
     }
 
-    /// 系统设置里“按下 🌐 键时”的动作：不是“不执行任何操作”的话，按 fn 同时会切输入法 / 打开表情 / 开听写。
-    /// 从没改过时系统里没有这一项，用的是系统默认：有两种以上输入法时切输入法，否则显示表情（以前没改过就当成没问题，漏提醒了）。
-    /// 我们拦截 fn 也挡不住：用户在 macOS 26 上实测，拦着照样切输入法，所以有辅助功能权限时也要提醒
+    /// The "Press 🌐 key to" action in System Settings: unless it's "Do Nothing",
+    /// pressing fn also switches the input source / shows emoji / starts dictation.
+    /// If it was never changed, the setting doesn't exist and the system default applies: switch input source with two or
+    /// more input sources, otherwise show emoji (never-changed used to count as fine, and the warning was missed).
+    /// Our fn tap doesn't stop it either: a user tested on macOS 26 and the input source
+    /// still switched despite the tap, so warn even with Accessibility permission
     static var systemFnAction: String? {
         let d = UserDefaults(suiteName: "com.apple.HIToolbox")
         let v = d?.object(forKey: "AppleFnUsageType") as? Int ?? (keyboardInputSourceCount > 1 ? 1 : 2)
@@ -34,8 +40,10 @@ final class FnKey {
         }
     }
 
-    /// 用户点了“帮我改”：把“按下 🌐 键时”改成“不执行任何操作”（和在系统设置 › 键盘里选是同一项，存在用户自己的偏好里，不用管理员权限）。
-    /// 我们替用户点一下。只在用户点按钮时改，不自动改
+    /// The user clicked "Change it for me": sets "Press 🌐 key to" to "Do Nothing" (the same setting as choosing
+    /// it in System Settings › Keyboard, stored in the user's own preferences, no admin rights needed).
+    /// We click it for the
+    /// user. Changed only when the user clicks the button, never automatically
     static func setSystemFnDoNothing() {
         let domain = "com.apple.HIToolbox" as CFString
         CFPreferencesSetValue("AppleFnUsageType" as CFString, 0 as CFNumber, domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
@@ -44,7 +52,7 @@ final class FnKey {
                                                                       userInfo: nil, deliverImmediately: true)
     }
 
-    /// 能选的键盘输入法有几种（系统默认的 🌐 键动作按这个定）
+    /// How many keyboard input sources can be selected (the system's default 🌐 key action depends on it)
     private static var keyboardInputSourceCount: Int {
         let props = [kTISPropertyInputSourceCategory as String: kTISCategoryKeyboardInputSource as String,
                      kTISPropertyInputSourceIsSelectCapable as String: true] as CFDictionary
@@ -53,32 +61,34 @@ final class FnKey {
 
     var onStart: () -> Void = {}
     var onStop: () -> Void = {}
-    /// 每次单独按 fn（不是组合键）：按下时 (true, 0)，松开时 (false, 按了多久)。设置向导的 fn 练习用
+    /// Each time fn is pressed on its own (not in a combination): (true, 0) on press, (false,
+    /// how long it was held) on release. Used by the fn practice in the setup guide
     var onPress: ((_ down: Bool, _ held: Double) -> Void)?
-    /// 为 true 时只报告按键、不开始 / 结束录制（设置向导里练习 fn 时）
+    /// When true, only report key presses and don't start / stop recording (while practicing fn in the setup guide)
     var practiceOnly: () -> Bool = { false }
-    /// 是否已经在录制（包括正在启动）
+    /// Whether recording is already on (including starting up)
     var isRecording: () -> Bool = { false }
 
-    /// 按住超过这么久再松开 = 按住说话（松开结束）；更短 = 按一下（继续录，再按一下结束）
+    /// Held longer than this before release = hold to talk (release ends it); shorter = a tap (keeps recording, tap again to finish)
     let holdThreshold = 0.5
-    /// 按下后等这么久没有别的键才开始录：fn+方向键这类组合键会在这段时间里先按下那个键
+    /// After the press, wait this long for another key before recording starts: in
+    /// combinations like fn+arrow keys the other key goes down within this time
     let startDelay = 0.15
 
     private var monitors: [Any] = []
     private var tap: CFMachPort?
     private var tapSource: CFRunLoopSource?
     private var retryTimer: Timer?
-    /// 隔一会儿看一眼有没有别的 App 的 fn 拦截排到我们前面（见 reassertIfOvertaken）
+    /// Checks now and then whether another app's fn tap got ahead of ours (see reassertIfOvertaken)
     private var priorityTimer: Timer?
-    /// 最近一分钟里为了回到最前面重装了几次（对方也在抢时不陪它一直来回）
+    /// How many times in the last minute the tap was rebuilt to get back in front (we don't keep going back and forth with an app that's also competing)
     private var reasserts: [Double] = []
     private var wakeObserver: Any?
-    /// 我们的拦截收到了 fn 按下、还没松开（被排在前面的 App 吞掉的话我们收不到，见 checkMissedFn）
+    /// Our tap got the fn press and fn hasn't been released yet (if an app ahead of us swallows it, we don't get it, see checkMissedFn)
     private var fnSeenDown = false
-    /// 抢不过 fn 之后，看用户按 fn 时我们是不是没收到（见 checkMissedFn）
+    /// After losing the fight for fn, checks whether we missed the user's fn presses (see checkMissedFn)
     private var missTimer: Timer?
-    /// 连着几次看到“fn 按着、我们没收到”（一次可能只是我们的拦截还没来得及处理，要连着两次才算）
+    /// How many checks in a row saw "fn down, we didn't get it" (once may just mean our tap hasn't processed it yet; it takes two in a row)
     private var missStreak = 0
     private var fnUp = FnUpRule()
     private var downAt: Double?
@@ -87,15 +97,20 @@ final class FnKey {
     private var startedByThisPress = false
     private var startWork: DispatchWorkItem?
 
-    /// fn 归 Say Here 用：用“事件拦截”在系统处理之前接住 fn 的按下和松开、不再往下传，
-    /// 系统就不会把单按 fn 当成“按下 🌐 键”去切输入法 / 显示表情 / 开听写，排在后面的其他 App 也收不到。
-    /// fn 和方向键、F1 这类组合由键盘驱动直接换成 Home、调亮度等，不经过这里，不受影响。
-    /// 拦截要“辅助功能”权限；还没授权时先只监听（照样能录，但系统也会照常切输入法），授权后自动换成拦截。
+    /// fn belongs to Say Here: an "event tap" catches fn's down and up before the system handles them and doesn't pass them on,
+    /// so the system doesn't treat a lone fn as "pressing the 🌐 key" to switch input source / show
+    /// emoji / start dictation, and other apps further down the line don't get it either.
+    /// fn combined with arrow keys, F1 and the like is turned into Home, brightness etc.
+    /// directly by the keyboard driver; that doesn't go through here and isn't affected.
+    /// The tap needs Accessibility permission; until it's granted we only listen (recording still works, but the
+    /// system also switches input source as usual), and switch to tapping automatically once granted.
     ///
-    /// 同一层（HID）的拦截一个接一个排队，新建的插在最前面；前面的拦下了（返回 nil），后面的就根本收不到。
-    /// 所以 Willow Voice 这类也拦 fn 的 App 比我们晚开（或者它重建了拦截），fn 就全被它拿走。
-    /// 它自己也是这么抢的：看系统的拦截列表，排在最前面的不是自己就拆掉重建（Willow 里叫 reassertFnTapIfOvertaken）。
-    /// 我们也一样：用 fn 录的时候每秒看一眼，被别的 App 排到前面就重建，回到最前面（reassertIfOvertaken）
+    /// Taps at the same level (HID) are queued one after another, newest first; if one
+    /// in front swallows an event (returns nil), the ones behind never get it.
+    /// So when an app that also taps fn, such as Willow Voice, starts after us (or rebuilds its tap), it takes all of fn.
+    /// It competes this way itself: it checks the system's tap list and, if the first one isn't its own,
+    /// tears its tap down and rebuilds it (in Willow it's called reassertFnTapIfOvertaken).
+    /// We do the same: while recording with fn, check every second, and if another app got ahead, rebuild to get back in front (reassertIfOvertaken)
     var intercepting: Bool { tap != nil }
 
     func install() {
@@ -142,7 +157,7 @@ final class FnKey {
         tapSource = nil
     }
 
-    // MARK: 排在最前面
+    // MARK: Staying in front
 
     private func startPriorityWatch() {
         guard priorityTimer == nil else { return }
@@ -150,23 +165,26 @@ final class FnKey {
         t.tolerance = 0.5
         RunLoop.main.add(t, forMode: .common)
         priorityTimer = t
-        // 计次用的 systemUptime 睡眠时停着：睡前和醒后的重建不该加在一起
+        // The systemUptime used for counting stops during sleep: rebuilds before and after sleep shouldn't be added together
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil,
                                                                          queue: .main) { [weak self] _ in self?.reasserts.removeAll() }
     }
 
-    /// 别的 App 的 fn 拦截排到了我们前面：拆掉自己的、马上重建（新建的插在最前面），fn 就又先到我们这里。
-    /// 只在用 fn 录、fn 没按着的时候做（按着时重建，松开会被我们拦下、对方以为 fn 一直按着）；
-    /// 另一份 Say Here（正式版 / 测试版 / 开发版）不算，它们之间按自己的约定让，不互相抢。
-    /// 对方也在不停抢最前面的话，一分钟最多重建 10 次，不陪它一直来回：这时记下是谁（taker）
+    /// Another app's fn tap got ahead of ours: tear ours down and rebuild it right away (a new tap goes in front), so fn reaches us first again.
+    /// Only while recording with fn and fn isn't held (rebuilding while it's held, we'd
+    /// swallow the release and the other app would think fn is still down);
+    /// other copies of Say Here (release / test / dev build) don't count: they yield to each other by their own arrangement and don't compete.
+    /// If the other app also keeps grabbing the front, rebuild at most 10 times a minute
+    /// instead of going back and forth with it forever: then note who it is (taker)
     private func reassertIfOvertaken() {
-        // 不用 fn 录了（换了键、关了）、没有拦截（辅助功能权限被关了）：不再说谁在抢 fn
+        // No longer recording with fn (key changed, turned off) or no tap (Accessibility permission was turned off): stop naming anyone as taking fn
         guard tap != nil, Self.enabled, Shortcuts.talk.usesFn else { Self.setTaker(nil); return }
         guard !Shortcuts.capturing else { return }
         let other = Self.overtakingTap(in: Self.eventTaps(), me: getpid(), isSayHere: Self.isSayHere)
         let now = ProcessInfo.processInfo.systemUptime
-        // 记下的那个退出了、或者已经 90 秒没排到我们前面：不再说它。到了上限后我们还会隔一阵重建一次、短暂回到最前面，
-        // 不能一回到最前面就清掉（不然设置里那条提示一会儿出现一会儿消失）
+        // The noted app quit, or hasn't been ahead of us for 90 s: stop naming it. After
+        // hitting the limit we still rebuild now and then and are briefly in front again,
+        // so it mustn't be cleared as soon as we're in front (or the notice in Settings would keep appearing and disappearing)
         if let t = Self.taker {
             if other.flatMap({ Self.quitTarget(pid: $0.tappingProcess) })?.processIdentifier == t.processIdentifier { Self.takerSeenAt = now }
             if t.isTerminated || now - Self.takerSeenAt > 90 { Self.setTaker(nil) }
@@ -174,7 +192,8 @@ final class FnKey {
         guard downAt == nil, !fnUp.swallowedDown, !CGEventSource.flagsState(.hidSystemState).contains(.maskSecondaryFn), let other else { return }
         reasserts.removeAll { now - $0 > 60 }
         guard reasserts.count < 10 else {
-            // 抢不过：记下是哪个 App（设置里的冲突提示认它）。真的影响到用户（按了 fn 我们没收到）时才在胶囊上说，见 checkMissedFn
+            // Can't win: note which app it is (the conflict notice in Settings uses it). Only say so on the pill
+            // when it really affects the user (fn pressed and we didn't get it), see checkMissedFn
             if Self.taker == nil, let app = Self.quitTarget(pid: other.tappingProcess) {
                 Self.setTaker(app)
                 Self.takerSeenAt = now
@@ -186,15 +205,16 @@ final class FnKey {
         let name = NSRunningApplication(processIdentifier: other.tappingProcess)?.localizedName ?? "pid \(other.tappingProcess)"
         Diag.log("SayHere fn: \(name)'s key tap was ahead of ours, moving ours back to the front")
         removeTap()
-        if !installTap() { install() }   // 重建不了（比如辅助功能权限刚被关掉）：先只监听，授权后再换回拦截
+        if !installTap() { install() }   // can't rebuild (e.g. Accessibility permission was just turned off): only listen for now, back to tapping once permission is granted
     }
 
-    // MARK: 抢不过 fn 的时候
+    // MARK: When we can't win fn
 
-    /// 抢 fn 抢不过的那个 App（一分钟里重建了 10 次还被它排到前面；已经找到了最外层那个能退出的 App）。
-    /// 它不在我们前面了、退出了就清掉；变了就让 HealthMonitor 重查，设置页跟着变。只在主线程读写
+    /// The app we can't win fn from (still ahead of us after 10 rebuilds in a minute; already resolved to the outermost app that can be quit).
+    /// Cleared once it's no longer ahead of us or has quit; when it changes, HealthMonitor
+    /// rechecks and the Settings page follows. Read and written on the main thread only
     nonisolated(unsafe) private(set) static var taker: NSRunningApplication?
-    nonisolated(unsafe) private static var takerSeenAt: Double = 0   // 最后一次看到它排在我们前面（systemUptime）
+    nonisolated(unsafe) private static var takerSeenAt: Double = 0   // when it was last seen ahead of us (systemUptime)
     nonisolated(unsafe) private static var takerPrompted = false
     nonisolated(unsafe) private static var quitObserver: Any?
 
@@ -205,8 +225,9 @@ final class FnKey {
         DispatchQueue.main.async { MainActor.assumeIsolated { HealthMonitor.shared.refresh() } }
     }
 
-    /// 抢不过 fn 之后每 0.25 秒看一眼：fn 在硬件上按着、我们的拦截却没收到这一下（被排在前面的 App 吞了）——
-    /// 这才说明它真的在用 fn、用户也受影响了，而且用户这时就在电脑前。这时在小胶囊上说一句（这次启动只说一次）
+    /// After losing fn, checks every 0.25 s: fn is down on the hardware but our tap didn't get that press (an app ahead of us swallowed it) —
+    /// only that shows the app really uses fn and the user is affected, and that the user is
+    /// at the computer right then. Then say so on the small pill (once per launch)
     private func startMissWatch() {
         guard missTimer == nil else { return }
         let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.checkMissedFn() }
@@ -217,12 +238,13 @@ final class FnKey {
     private func checkMissedFn() {
         guard let app = Self.taker, !Self.takerPrompted else { missTimer?.invalidate(); missTimer = nil; missStreak = 0; return }
         let hidFnDown = CGEventSource.flagsState(.hidSystemState).contains(.maskSecondaryFn)
-        if !hidFnDown { fnSeenDown = false }   // fn 已经松开：我们漏掉了松开也不会一直以为“收到了”
-        // 我们的拦截被系统暂时关掉、开着“安全输入”（密码框，按键本来就不给我们）时不算
+        if !hidFnDown { fnSeenDown = false }   // fn released: even if we missed the release, we won't keep thinking we "got it"
+        // Doesn't count while the system has temporarily disabled our tap, or while "secure input" is on (a password field; keys don't reach us anyway)
         guard let tap, CGEvent.tapIsEnabled(tap: tap), !IsSecureEventInputEnabled(),
               Self.enabled, Shortcuts.talk.usesFn, !Shortcuts.capturing, !TestBuild.yieldKeys,
               Self.missedFn(hidFnDown: hidFnDown, tapSawFn: fnSeenDown) else { missStreak = 0; return }
-        // 硬件上的 fn 比我们的拦截先变：只看到一次可能只是我们还没处理到，连着两次（隔 0.25 秒）才算被吞了
+        // The hardware fn changes before our tap sees it: one sighting may just mean we
+        // haven't processed it yet; two in a row (0.25 s apart) mean it was swallowed
         missStreak += 1
         guard missStreak >= 2 else { return }
         missStreak = 0
@@ -230,11 +252,12 @@ final class FnKey {
         MainActor.assumeIsolated { Self.promptQuit(app) }
     }
 
-    /// fn 在硬件上按着、我们却没收到：被前面的拦截吞了
+    /// fn is down on the hardware but we didn't get it: swallowed by a tap ahead of ours
     nonisolated static func missedFn(hidFnDown: Bool, tapSawFn: Bool) -> Bool { hidFnDown && !tapSawFn }
 
-    /// “X 也在用 fn 键” + “退出 X”：点了才请它退出。terminate() 只是发了请求（对方可能取消、弹“确定退出吗”），
-    /// 所以等它真的退出了（5 秒内）才说“已退出 X”；没退出就什么都不说
+    /// "X is also using the fn key" + "Quit X": asks it to quit only when clicked. terminate()
+    /// only sends a request (the app may cancel or ask "Are you sure you want to quit?"),
+    /// so "Closed X" is shown only once it has really quit (within 5 s); if it hasn't, nothing is said
     @MainActor private static func promptQuit(_ app: NSRunningApplication) {
         let name = app.localizedName ?? app.bundleIdentifier ?? "?"
         Diag.log("SayHere fn: an fn press went to \(name) instead of us, telling the user")
@@ -252,7 +275,8 @@ final class FnKey {
             guard (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier == pid else { return }
             MainActor.assumeIsolated {
                 if let o = quitObserver { ws.removeObserver(o); quitObserver = nil }
-                // 一句不带按钮的提示：正在录制、处理时先排着（finish 会直接盖掉录制中的胶囊），回到平时的样子再显示
+                // A notice without a button: while recording or processing it waits (finish would
+                // simply replace the recording pill) and shows once the pill is back to normal
                 PillController.shared.notice(L.t("fn.quitDone", name), action: "", icon: "keyboard", seconds: 2.5)
             }
         }
@@ -261,16 +285,20 @@ final class FnKey {
         }
     }
 
-    /// 正在运行的、默认也用“按住说话”这个键的已知 App（按名字找回它，和冲突提示里说的是同一个）；只给能退出的
+    /// The running known app whose default is also the "hold to talk" key (found again by
+    /// name, the same one the conflict notice names); only one that can be quit
     @MainActor static func runningKnownApp(named name: String) -> NSRunningApplication? {
         guard let ids = Shortcut.knownAppShortcuts.first(where: { $0.name == name && $0.shortcut == Shortcuts.talk })?.bundleIDs else { return nil }
         return NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier.map(ids.contains) == true && quittable($0) }
     }
 
-    /// 一个进程对应的、可以让用户退出的 App：顺着它的路径找最外层的 .app（Wispr Flow 里面那个辅助小 App 也算 Wispr Flow），
-    /// 再找正在运行的那个 App。系统的进程、不在 .app 里的后台程序、没有界面的进程（找不到外面的 App）都返回 nil
-    /// 不是 LaunchServices 登记过的 App 的辅助进程（比如“X Helper (Renderer)”，NSRunningApplication 找不到）：用 proc_pidpath 拿路径。
-    /// 自己、别的 Say Here（正式版 / 测试版 / 开发版）一律不给
+    /// The app a process belongs to that the user can quit: follow its path to the
+    /// outermost .app (the small helper app inside Wispr Flow maps to Wispr Flow),
+    /// then find that app among the running ones. System processes, background programs not
+    /// inside a .app, and processes without UI (no outer app found) return nil
+    /// Helper processes that aren't apps registered with LaunchServices (e.g. "X Helper
+    /// (Renderer)", which NSRunningApplication can't find): get the path with proc_pidpath.
+    /// Never ourselves or another Say Here (release / test / dev build)
     static func quitTarget(pid: pid_t) -> NSRunningApplication? {
         guard pid != getpid(), !isSayHere(pid) else { return nil }
         let proc = NSRunningApplication(processIdentifier: pid)
@@ -283,14 +311,14 @@ final class FnKey {
         return main
     }
 
-    /// 进程的可执行文件路径（不是 App 的进程也拿得到）
+    /// A process's executable path (also works for processes that aren't apps)
     static func executablePath(pid: pid_t) -> String? {
         var buf = [CChar](repeating: 0, count: 4096)   // PROC_PIDPATHINFO_MAXSIZE
         guard proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 else { return nil }
         return URL(fileURLWithPath: String(cString: buf)).standardizedFileURL.path
     }
 
-    /// 路径里最外层的 .app：“/Applications/Wispr Flow.app/Contents/Frameworks/X Helper.app/Contents/MacOS/X” → “/Applications/Wispr Flow.app”
+    /// The outermost .app in a path: "/Applications/Wispr Flow.app/Contents/Frameworks/X Helper.app/Contents/MacOS/X" → "/Applications/Wispr Flow.app"
     nonisolated static func outermostApp(_ path: String) -> String? {
         var out = ""
         for c in path.split(separator: "/") {
@@ -300,17 +328,19 @@ final class FnKey {
         return nil
     }
 
-    /// 能让用户退出的 App 在哪：/Applications、~/Applications、用户自己放的地方都行（从下载的 dmg、隔离路径打开的也行）；
-    /// 不行的：系统的、装在 /Library 或 ~/Library 下的（输入法、外设驱动的小助手、特权助手、安全 / 管理软件的代理、
-    /// “X Update Service”这类），藏在点开头的文件夹里的（~/.codex/… 这类工具自带的代理）；必须是一个 .app
+    /// Where an app the user may quit can live: /Applications, ~/Applications, anywhere the
+    /// user put it (also opened from a downloaded dmg or a translocated path);
+    /// not allowed: system ones, ones under /Library or ~/Library (input methods, peripheral
+    /// driver helpers, privileged helpers, agents of security / management software,
+    /// things like "X Update Service"), ones hidden in dot folders (agents bundled with tools, like ~/.codex/…); it must be a .app
     nonisolated static func quittablePath(_ path: String, home: String = NSHomeDirectory()) -> Bool {
         guard path.hasSuffix(".app") else { return false }
         if ["/System/", "/usr/", "/Library/", "/bin/", "/sbin/", home + "/Library/"].contains(where: { path.hasPrefix($0) }) { return false }
         return !path.split(separator: "/").contains { $0.hasPrefix(".") }
     }
 
-    /// 能让用户退出的 App：位置合适，而且是普通的、有窗口的 App；顶栏 App（.accessory）只认已知也用 fn 的
-    /// （听写 App 多半只在顶栏，Willow Voice、Wispr Flow 这些照样给）
+    /// An app the user may quit: in a suitable place, and a regular app with windows; menu bar apps (.accessory) only if they're known to also use fn
+    /// (dictation apps mostly live only in the menu bar; Willow Voice, Wispr Flow and the like still qualify)
     static func quittable(_ app: NSRunningApplication) -> Bool {
         guard let path = app.bundleURL?.standardizedFileURL.path, quittablePath(path) else { return false }
         if app.activationPolicy == .regular { return true }
@@ -318,7 +348,7 @@ final class FnKey {
         return Shortcut.knownAppShortcuts.contains { $0.shortcut == Shortcut.fn && $0.bundleIDs.contains(id) }
     }
 
-    /// 系统里现在所有的事件拦截，排在前面的先收到事件
+    /// All event taps in the system right now; the ones in front get events first
     static func eventTaps() -> [CGEventTapInformation] {
         var count: UInt32 = 0
         guard CGGetEventTapList(0, nil, &count) == .success, count > 0 else { return [] }
@@ -327,13 +357,14 @@ final class FnKey {
         return Array(list.prefix(Int(count)))
     }
 
-    /// 排在我们前面、在 HID 这一层拦（能把 fn 吞掉的）flagsChanged 的别的 App 的拦截；我们已经在最前面时返回 nil。
-    /// 只看在 HID 层、能改事件（不是只听）、开着、看全部 App 的；另一份 Say Here 跳过
+    /// Another app's tap ahead of ours that taps flagsChanged at the HID level (so it can swallow fn); nil when we're already in front.
+    /// Only taps at the HID level that can modify events (not listen-only), are enabled and watch all apps; other copies of Say Here are skipped
     static func overtakingTap(in taps: [CGEventTapInformation], me: pid_t, isSayHere: (pid_t) -> Bool) -> CGEventTapInformation? {
         for t in taps {
             guard t.tapPoint == .cghidEventTap, t.options == .defaultTap, t.processBeingTapped == 0,
                   t.eventsOfInterest & CGEventMask(1 << CGEventType.flagsChanged.rawValue) != 0 else { continue }
-            // 先认自己：我们的拦截被系统暂时关掉（处理慢了）时也到此为止，不把排在后面的别人算成“排到我们前面”
+            // Recognize ourselves first: even while the system has temporarily disabled our tap (we
+            // were slow), stop here, so others behind us don't count as "ahead of us"
             if t.tappingProcess == me { return nil }
             guard t.enabled else { continue }
             if isSayHere(t.tappingProcess) { continue }
@@ -342,72 +373,73 @@ final class FnKey {
         return nil
     }
 
-    /// 这个进程是不是 Say Here（正式版 here.say.mac、测试版 here.say.mac.test，或者 swift build 出来没有 Bundle ID 的开发版）
+    /// Whether this process is Say Here (release here.say.mac, test here.say.mac.test, or a dev build from swift build without a bundle ID)
     static func isSayHere(_ pid: pid_t) -> Bool {
         guard let app = NSRunningApplication(processIdentifier: pid) else { return false }
         if let id = app.bundleIdentifier { return id.hasPrefix("here.say.mac") }
         return app.executableURL?.lastPathComponent == "SayHere"
     }
 
-    /// fn 的松开拦不拦：只在这次按下也是我们拦下的时候才拦。
-    /// 按下给了别的 App 的话（比如按着 fn 时才轮到我们排最前面），松开也得给它，不然它以为 fn 一直按着
+    /// Whether to swallow fn's release: only if we swallowed this press too.
+    /// If the press went to another app (e.g. we only got in front while fn was held), the release has to go to it too, or it thinks fn is still down
     struct FnUpRule {
         private(set) var swallowedDown = false
-        /// down：fn 是按下还是松开；ours：这是我们快捷键自己的按键。返回 true = 拦下
+        /// down: whether fn went down or up; ours: this is our own shortcut's key. Returns true = swallow
         mutating func swallow(down: Bool, ours: Bool) -> Bool {
             if down { swallowedDown = ours; return ours }
             defer { swallowedDown = false }
             return ours && swallowedDown
         }
-        /// 这次 fn 我们没看（关着、正在录新快捷键）：按下放过去了，松开也放过去
+        /// We didn't look at this fn (turned off, recording a new shortcut): the press was let through, so let the release through too
         mutating func passed() { swallowedDown = false }
     }
 
     private func handleTap(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
-        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {   // 系统觉得我们处理慢了会暂停拦截：重新打开
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {   // the system pauses the tap when it thinks we're too slow: turn it back on
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
             return Unmanaged.passUnretained(event)
         }
         let fnEvent = type == .flagsChanged && event.getIntegerValueField(.keyboardEventKeycode) == 63
         if fnEvent { fnSeenDown = event.flags.contains(.maskSecondaryFn) }
-        // 刚自动粘贴过、正在看用户改了哪些词：回车传给对方 App 之前，派一次读取去读输入框里的最后一版（发出去就清空了）。
-        // returnKeyDown 只派活、马上返回：这里卡住的话整个系统的键盘输入都跟着卡
+        // Just auto-pasted and watching which words the user changes: before Return reaches the app,
+        // dispatch one read of the input box's final version (it's cleared once sent).
+        // returnKeyDown only dispatches the work and returns at once: blocking here would stall keyboard input for the whole system
         if type == .keyDown, event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
             let code = event.getIntegerValueField(.keyboardEventKeycode)
-            PasteCheck.noteKeyDown(code, flags: event.flags)   // 贴完核对：按了回车（可能发出去了）就不提示“没贴进去”
+            PasteCheck.noteKeyDown(code, flags: event.flags)   // paste check: Return was pressed (the message may have been sent), so no "Didn't paste?" hint
             if CorrectionLearner.shared.isTracking, code == 36 || code == 76 { CorrectionLearner.shared.returnKeyDown() }
         }
-        // 测试版：正式版开着时 fn 让给它（原样往下传），不两边一起录（TestBuild）
+        // Test build: while the release build is running, fn is left to it (passed through as-is) so both don't record (TestBuild)
         guard Self.enabled, !Shortcuts.capturing, !TestBuild.yieldKeys, let e = NSEvent(cgEvent: event) else {
             if fnEvent { fnUp.passed() }
             return Unmanaged.passUnretained(event)
         }
-        // 这个快捷键自己的按键（fn 的按下松开、⌥Space 这类组合键）：到此为止，不再往下传；
-        // 右 ⌥ 这类普通修饰键照常往下传（别的 App 还要用它打特殊字符、配合别的键）
+        // This shortcut's own keys (fn's down and up, combinations like ⌥Space): stop here and don't pass them on;
+        // plain modifiers like Right ⌥ pass through as usual (other apps still need them for special characters and together with other keys)
         var ours = handle(e)
         if fnEvent { ours = fnUp.swallow(down: event.flags.contains(.maskSecondaryFn), ours: ours) }
         return ours ? nil : Unmanaged.passUnretained(event)
     }
 
-    /// 处理一个按键事件；返回 true = 这是录制快捷键自己的按键（拦截时不往下传）
+    /// Handles one key event; returns true = it's the record shortcut's own key (not passed on when tapping)
     private func handle(_ e: NSEvent) -> Bool {
         guard Self.enabled, !Shortcuts.capturing, !TestBuild.yieldKeys else { return false }
         let key = Shortcuts.talk
         if let code = key.keyCode { return handleCombo(e, key: key, code: code) }
         switch e.type {
-        case .keyDown: markCombo(); return false   // 修饰键按着时又按了别的键：组合键
+        case .keyDown: markCombo(); return false   // another key pressed while the modifier is held: a combination
         case .flagsChanged: break
         default: return false
         }
         let flags = e.modifierFlags.intersection(Shortcut.mask)
         if let side = key.side, let info = Shortcut.sideKeys[side] {
-            // 单个修饰键（分左右）
+            // A single modifier (left / right distinguished)
             guard e.keyCode == side else {
                 if downAt != nil, Shortcut.sideKeys[e.keyCode] != nil, Shortcut.isDown(e.keyCode, in: e.modifierFlags) { markCombo() }
                 return false
             }
             if Shortcut.isDown(side, in: e.modifierFlags) {
-                // 别的修饰键（包括另一边的同一个键）已经按着：是在用组合键，不算
+                // Other modifiers (including the same key on the other side) already down: a combination is in use, doesn't count
                 let others = !flags.subtracting(info.flag).isEmpty || e.modifierFlags.rawValue & info.otherBit != 0
                 if !others { press(delay: startDelay) }
             } else {
@@ -415,7 +447,7 @@ final class FnKey {
             }
             return side == 63
         }
-        // 几个修饰键一起（⌃⌥）：正好是这几个时按下，松开其中任何一个就算松开
+        // Several modifiers together (⌃⌥): pressed when exactly these are down; releasing any one of them counts as release
         let want = key.flags
         if downAt == nil {
             if flags == want { press(delay: startDelay) }
@@ -427,7 +459,7 @@ final class FnKey {
         return e.keyCode == 63 && want.contains(.function)
     }
 
-    /// 修饰键 + 普通键（⌥Space）：按下开始、松开结束；按着时的自动重复不算
+    /// Modifier + regular key (⌥Space): press starts, release ends; auto-repeat while held doesn't count
     private func handleCombo(_ e: NSEvent, key: Shortcut, code: UInt16) -> Bool {
         guard e.keyCode == code else { return false }
         switch e.type {
@@ -467,19 +499,19 @@ final class FnKey {
         startWork?.cancel()
         startWork = nil
         let held = ProcessInfo.processInfo.systemUptime - t0
-        if combo { return }                            // 组合键：不是在用它录制
+        if combo { return }                            // a combination: not being used to record
         onPress?(false, held)
         if practiceOnly(), !wasRecording, !startedByThisPress { return }
-        if wasRecording { onStop(); return }           // 录制中再按（按一下或按住）：结束
+        if wasRecording { onStop(); return }           // pressed again while recording (tap or hold): finish
         if startedByThisPress {
-            if held >= holdThreshold { onStop() }      // 按住说话：松开就结束
-            // 按一下：已经开始了，一直录，等下一次按
+            if held >= holdThreshold { onStop() }      // hold to talk: release ends it
+            // A tap: already started, keep recording until the next press
         } else {
-            onStart()                                  // 按得很快（还没到开始的时间）：现在开始，一直录
+            onStart()                                  // a very quick press (before the start delay): start now and keep recording
         }
     }
 
-    /// 快捷键按着的时候又按了别的键：是组合键（录制已经由这次按下开始的话不受影响）
+    /// Another key pressed while the shortcut is held: a combination (no effect if recording already started from this press)
     private func markCombo() {
         guard downAt != nil, !startedByThisPress else { return }
         combo = true
@@ -487,9 +519,10 @@ final class FnKey {
     }
 }
 
-/// 命令行自测：SayHere --fn-priority-check
-/// 先用编出来的拦截列表测“谁排在我们前面”和“fn 松开拦不拦”的规则，再列出系统里现在在 HID 层拦 flagsChanged 的拦截
-/// （排在最前面的那个先拿到 fn）。只读，不改任何设置、不建拦截
+/// Command-line self-test: SayHere --fn-priority-check
+/// First tests the rules for "who's ahead of us" and "swallow fn's release or not" on made-up tap
+/// lists, then lists the taps in the system right now that tap flagsChanged at the HID level
+/// (the one in front gets fn first). Read-only: changes no settings, creates no taps
 enum FnKeyDebug {
     static func run(_ args: [String]) {
         guard args.count >= 2, args[1] == "--fn-priority-check" else { return }
@@ -515,7 +548,7 @@ enum FnKeyDebug {
             ("前面的只拦鼠标", [tap(willow, mouse), tap(me, keys)], nil),
             ("前面的只拦某一个 App", [tap(willow, flags, only: 42), tap(me, keys)], nil),
             ("我们自己的鼠标拦截在前", [tap(me, mouse), tap(willow, flags), tap(me, keys)], willow),
-            // 我们的拦截被系统暂时关掉（处理慢了）时：排在后面的别人不算“排到我们前面”
+            // While the system has temporarily disabled our tap (we were slow): others behind us don't count as "ahead of us"
             ("我们在前但暂时被关掉、Willow 在后", [tap(me, keys, enabled: false), tap(willow, flags)], nil),
         ]
         var failed = 0
@@ -525,7 +558,7 @@ enum FnKeyDebug {
             if !ok { failed += 1 }
             print(ok ? "ok  " : "FAIL", name, "→", got.map(String.init) ?? "nil")
         }
-        // fn 松开：按下是我们拦的才拦
+        // fn release: swallowed only if we swallowed the press
         var r = FnKey.FnUpRule()
         let upRules: [(String, Bool)] = [
             ("按下拦", r.swallow(down: true, ours: true)), ("松开拦", r.swallow(down: false, ours: true)),
@@ -535,11 +568,13 @@ enum FnKeyDebug {
         _ = r2.swallow(down: true, ours: true); r2.passed()
         var r3 = FnKey.FnUpRule()
         _ = r3.swallow(down: true, ours: false)
-        // 抢不过 fn 时给不给“退出”：系统自己的进程不给（Finder 在 /System 下），装在 /Applications 的给；
-        // 已知也用 fn 的 App 认现在的 Bundle ID（Typeless 现在是 now.typeless.desktop，还有 Willow Voice）
+        // Whether "Quit" is offered when we can't win fn: not for the system's own
+        // processes (Finder is under /System), yes for apps installed in /Applications;
+        // known apps that also use fn are matched by their current bundle ID (Typeless is now now.typeless.desktop; Willow Voice too)
         let fnApps = Set(Shortcut.knownAppShortcuts.filter { $0.shortcut == Shortcut.fn }.flatMap { $0.bundleIDs })
         let finder = NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == "com.apple.finder" }
-        // 找最外层的 .app（拦截是 App 里面的辅助小 App 建的，退出的要是外面那个）、哪些位置的 App 能让用户退出、fn 被吞了没有
+        // Finding the outermost .app (the tap is created by a small helper app inside the app, and the one to
+        // quit is the outer one), which app locations the user may quit, whether fn was swallowed
         let paths: [(String, Bool)] = [
             ("辅助小 App → 外面那个", FnKey.outermostApp("/Applications/Wispr Flow.app/Contents/Frameworks/Wispr Flow Helper.app/Contents/MacOS/Helper")
                 == "/Applications/Wispr Flow.app"),

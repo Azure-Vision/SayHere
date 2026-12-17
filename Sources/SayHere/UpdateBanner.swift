@@ -1,9 +1,9 @@
 import SwiftUI
 
-/// 主窗口侧边栏底部的更新提示（Updater 查到新版后出现）：
-/// - 下载中：“正在准备新版本…”
-/// - 准备好了：“有新版本 x / 重启更新”，点一下装上并重启
-/// - 正在录制时点了：“录完后自动更新”
+/// The update notice at the bottom of the main window's sidebar (appears once Updater finds a new version):
+/// - Downloading: "Preparing new version…"
+/// - Ready: "New version x / Restart to update"; one click installs it and restarts
+/// - Clicked while recording: "Will update after recording"
 struct UpdateBanner: View {
     @ObservedObject private var updater = Updater.shared
     @State private var hover = false
@@ -53,7 +53,8 @@ struct UpdateBanner: View {
     }
 }
 
-/// 关于页的“检查”按钮：和菜单里的“检查更新…”同一个状态——Sparkle 正在查 / 下载时置灰，准备好了变成“重启更新”
+/// The "Check Now" button on the About page: the same state as "Check for Updates…" in the menu; grayed
+/// out while Sparkle is checking / downloading, becomes "Restart to update" when ready
 struct UpdateCheckButton: View {
     @ObservedObject private var updater = Updater.shared
 

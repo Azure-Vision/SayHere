@@ -1,11 +1,11 @@
 #!/bin/bash
-# 把 background.html 渲染成各语言的 DMG 底图：<输出目录>/background-<语言>.png，1320×1080 像素、144 dpi（Finder 按 660×540pt 显示）。
-# 用法：Resources/DMG/render.sh <输出目录> [语言…]   不写语言就渲染 strings.json 里的全部。需要 Google Chrome 和 Inter 字体
-# （fonts/Inter.ttf，OFL 授权：没装就双击安装或拷进 ~/Library/Fonts；CI 由发布流程装）
+# Renders background.html into a DMG background per language: <output dir>/background-<language>.png, 1320×1080 pixels, 144 dpi (Finder shows 660×540pt).
+# Usage: Resources/DMG/render.sh <output dir> [language…]   Without languages it renders all of strings.json. Needs Google Chrome and the Inter font
+# (fonts/Inter.ttf, OFL license: if missing, double-click to install or copy into ~/Library/Fonts; CI installs it in the release workflow)
 set -euo pipefail
 OUT="$(mkdir -p "$1" && cd "$1" && pwd)"; shift
 cd "$(dirname "$0")"
-# 没装 Inter 时 Chrome 会悄悄换成别的字体，底图就和以前的版本不一样了：先查，没装就停
+# Without Inter, Chrome quietly substitutes another font and the background no longer matches earlier versions: check first, stop if it's missing
 printf 'import AppKit\nexit(NSFontManager.shared.availableMembers(ofFontFamily: "Inter") == nil ? 1 : 0)\n' | swift - \
   || { echo "❌ 没装 Inter 字体：打开 Resources/DMG/fonts/Inter.ttf 安装（或拷进 ~/Library/Fonts）后再试"; exit 1; }
 CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"

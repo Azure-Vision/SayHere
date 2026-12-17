@@ -5,43 +5,44 @@ import QuartzCore
 import ScreenCaptureKit
 import CoreImage
 
-/// 用 ScreenCaptureKit 录制一整块屏幕 + 麦克风，直接写入 mp4。
-/// 多显示器时录制光标所在的那块屏幕（即用户点击顶栏图标 / 按快捷键时所在的屏幕）。
-/// - macOS 15 起：ScreenCaptureKit 同时录麦克风，SCRecordingOutput 直接写 mp4。
-/// - macOS 14：这两样都没有。画面照样从 SCStream 拿，麦克风用 AVCaptureSession 单独录，自己用 AVAssetWriter 合成 mp4
-///   （见下面“macOS 14”一节）。两边的采样时间戳都是主机时钟，和 CACurrentMediaTime 是同一个钟，所以音画对得上。
-///   调试：环境变量 SAYHERE_LEGACY_RECORDER=1 在新系统上也走这条路，方便在本机测。
+/// Records a whole screen + the microphone with ScreenCaptureKit, writing straight to mp4.
+/// With multiple displays it records the screen the pointer is on (the screen where the user clicked the menu bar icon / pressed the shortcut).
+/// - macOS 15 and later: ScreenCaptureKit records the mic too, and SCRecordingOutput writes the mp4 directly.
+/// - macOS 14: neither exists. Video still comes from SCStream, the mic is recorded separately with AVCaptureSession,
+///   and we mux the mp4 ourselves with AVAssetWriter
+///   (see the "macOS 14" section below). Both sides' sample timestamps use the host clock, the same clock as CACurrentMediaTime, so audio and video line up.
+///   Debugging: the environment variable SAYHERE_LEGACY_RECORDER=1 takes this path on newer systems too, for local testing.
 final class ScreenRecorder: NSObject, SCStreamDelegate, SCStreamOutput, AVCaptureAudioDataOutputSampleBufferDelegate {
     private var stream: SCStream?
-    private var recordingOutput: AnyObject?   // SCRecordingOutput（macOS 15 才有，存成 AnyObject 免得整个类都要求 15）
+    private var recordingOutput: AnyObject?   // SCRecordingOutput (macOS 15 only; stored as AnyObject so the whole class doesn't require 15)
     private let sampleQueue = DispatchQueue(label: "agentcapture.samples")
-    // 续体会在 ScreenCaptureKit 的回调队列和我们的 Task 里被访问，用锁保护，避免重复 resume
+    // The continuation is accessed from ScreenCaptureKit's callback queue and from our Task; a lock guards it to avoid resuming twice
     private let lock = NSLock()
     private var startCont: CheckedContinuation<Void, Error>?
     private var finishCont: CheckedContinuation<Void, Error>?
     private var stopRequested = false
-    private var outputEnded = false        // 录制输出已经结束/失败（可能早于 stop() 调用）
+    private var outputEnded = false        // recording output already finished/failed (possibly before stop() was called)
     private var outputError: Error?
 
-    /// 录制中途意外停止（屏幕休眠、显示器断开、权限被收回等）时回调，用于自动结束并保存
+    /// Called when recording stops unexpectedly midway (screen sleep, display disconnected, permission revoked, etc.), to end and save automatically
     var onUnexpectedStop: ((Error) -> Void)?
 
-    /// 录制真正开始的时刻（CACurrentMediaTime），所有事件时间以此为 0 点。
+    /// The moment recording really started (CACurrentMediaTime); all event times are relative to it.
     private(set) var t0: CFTimeInterval = 0
-    /// 第一段麦克风采样到的时刻（CACurrentMediaTime）：按下快捷键到真正开始录到声音隔了多久（诊断）
+    /// When the first mic samples arrived (CACurrentMediaTime): how long from pressing the shortcut until sound was actually being recorded (diagnostics)
     var firstAudioAt: CFTimeInterval? { lock.withLock { _firstAudioAt } }
     private var _firstAudioAt: CFTimeInterval?
-    /// 被录制显示器在 CG 全局坐标（左上角原点，单位 point）中的范围。
+    /// The recorded display's bounds in CG global coordinates (top-left origin, in points).
     private(set) var displayBounds: CGRect = .zero
-    /// 视频像素尺寸。
+    /// Video size in pixels.
     private(set) var videoSize: CGSize = .zero
-    /// 被录制显示器的名称（如“内建视网膜显示器”、外接显示器型号）。
+    /// Name of the recorded display (e.g. "Built-in Retina Display", an external display's model).
     private(set) var displayName: String?
 
-    /// 视频长边上限：给 Agent 看足够清晰，同时控制体积。
+    /// Cap on the video's long edge: sharp enough for an agent to read, while keeping the size down.
     var maxLongEdge: CGFloat = 1920
 
-    /// - Parameter point: 用来选屏幕的点（CG 全局坐标）。传 nil 时用当前光标位置。
+    /// - Parameter point: the point used to choose the screen (CG global coordinates). nil uses the current pointer position.
     func start(to url: URL, displayAt point: CGPoint? = nil) async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         let targetID = Self.displayID(at: point ?? CGEvent(source: nil)?.location ?? .zero) ?? CGMainDisplayID()
@@ -55,9 +56,10 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCStreamOutput, AVCaptur
             ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == display.displayID
         }?.localizedName
 
-        // 不录我们自己的提示层（激光笔、点击标记、底部胶囊、结果卡片——都浮在普通窗口之上）。
-        // 主窗口、设置向导这些普通窗口（layer 0）照录：用户可能正指着 Say Here 自己的界面说话。
-        // 按 App 排除，录制中才出现的提示层也会被排除；代价是录制中才打开的 Say Here 普通窗口也录不到
+        // Don't record our own overlays (laser pointer, click markers, the pill at the bottom, the result card: all float above normal windows).
+        // Normal windows like the main window and setup assistant (layer 0) are recorded: the user may be pointing at Say Here's own UI while talking.
+        // Excluded by app, so overlays that only appear during recording are excluded too; the cost is that normal Say Here windows opened during recording
+        // aren't recorded either
         let pid = ProcessInfo.processInfo.processIdentifier
         let ownWindows = content.windows.filter { $0.owningApplication?.processID == pid && $0.windowLayer == 0 && $0.isOnScreen }
         let filter = SCContentFilter(display: display, excludingApplications: await Self.ownApplication(content), exceptingWindows: ownWindows)
@@ -69,7 +71,7 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCStreamOutput, AVCaptur
             let k = maxLongEdge / longEdge
             w *= k; h *= k
         }
-        // H.264 需要偶数尺寸
+        // H.264 needs even dimensions
         let vw = Int(w) & ~1, vh = Int(h) & ~1
         videoSize = CGSize(width: vw, height: vh)
 
@@ -78,18 +80,18 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCStreamOutput, AVCaptur
         config.height = vh
         config.minimumFrameInterval = CMTime(value: 1, timescale: 15)
         config.showsCursor = true
-        config.capturesAudio = false          // 不录系统声音
+        config.capturesAudio = false          // don't record system audio
         config.queueDepth = 6
         guard #available(macOS 15, *), !Self.forceLegacy else {
             try await startLegacy(filter: filter, config: config, url: url, width: vw, height: vh)
             return
         }
-        config.captureMicrophone = true       // 录麦克风
-        // 顶栏菜单 → 麦克风里选的设备（拔掉了就退回系统默认）
+        config.captureMicrophone = true       // record the mic
+        // The device chosen in the menu bar menu → Microphone (falls back to the system default if unplugged)
         if let mic = Self.microphoneID, AVCaptureDevice(uniqueID: mic) != nil { config.microphoneCaptureDeviceID = mic }
 
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
-        // 挂上空的输出，避免 “stream output NOT found” 丢帧日志，也保证麦克风流被拉起
+        // Attach an empty output to avoid the "stream output NOT found" dropped-frame logs, and to make sure the mic stream starts
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: sampleQueue)
         try stream.addStreamOutput(self, type: .microphone, sampleHandlerQueue: sampleQueue)
 
@@ -118,12 +120,12 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCStreamOutput, AVCaptur
         if sampleQueue.sync(execute: { legacyWriter != nil }) {
             defer { self.stream = nil }
             lock.withLock { stopRequested = true }
-            try? await stream.stopCapture()   // 中途意外停了的话这里会报错，不管它，照样把文件写完
+            try? await stream.stopCapture()   // if it stopped unexpectedly midway this throws; ignore it and finish writing the file anyway
             try await finishLegacy()
             return
         }
         defer { self.stream = nil; self.recordingOutput = nil }
-        // 录制输出在停止前就已经结束/失败：不会再有“写完”回调，不能等它
+        // The recording output already finished/failed before stopping: no "finished writing" callback will come, so don't wait for it
         let (ended, endError) = lock.withLock { stopRequested = true; return (outputEnded, outputError) }
         if ended {
             try? await stream.stopCapture()
@@ -137,7 +139,7 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCStreamOutput, AVCaptur
                     self.resumeFinish(throwing: error)
                 }
             }
-            // 兜底：10 秒还没收到“写完”回调就不再等
+            // Safety net: stop waiting if no "finished writing" callback arrives within 10 seconds
             Task {
                 try? await Task.sleep(nanoseconds: 10_000_000_000)
                 self.resumeFinish(throwing: NSError(domain: "SayHere", code: 5,
@@ -146,16 +148,18 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCStreamOutput, AVCaptur
         }
     }
 
-    /// 包含该点的显示器
-    /// 录音用的麦克风（AVCaptureDevice.uniqueID）；nil = 跟随系统默认
+    /// The display containing that point
+    /// The mic used for recording (AVCaptureDevice.uniqueID); nil = follow the system default
     static var microphoneID: String? {
         get { UserDefaults.standard.string(forKey: "microphoneID") }
         set { UserDefaults.standard.set(newValue, forKey: "microphoneID") }
     }
 
-    /// 本 App 在 ScreenCaptureKit 里的身份，用来把自己的窗口排除在录屏之外（按 App 排除，之后新出现的窗口也会被排除）。
-    /// 只有本 App 有窗口时它才在列表里——菜单栏图标在新版 macOS 里不算我们的窗口，
-    /// 所以提示层要在开始录制之前建好（AppDelegate.startRecording）；透明窗口可能不算“在屏幕上”，找不到时再查全部窗口
+    /// This app's identity in ScreenCaptureKit, used to exclude our own windows from the screen recording (excluded by app,
+    /// so windows that appear later are excluded too).
+    /// It's only in the list when this app has a window; the menu bar icon doesn't count as our window on newer macOS,
+    /// so the overlays must be created before recording starts (AppDelegate.startRecording); transparent windows may not count as "on screen",
+    /// so if not found, check all windows
     static func ownApplication(_ content: SCShareableContent) async -> [SCRunningApplication] {
         let pid = ProcessInfo.processInfo.processIdentifier
         if case let apps = content.applications.filter({ $0.processID == pid }), !apps.isEmpty { return apps }
@@ -163,7 +167,7 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCStreamOutput, AVCaptur
         return all?.applications.filter { $0.processID == pid } ?? []
     }
 
-    /// 将要录制的显示器（光标所在的那块）在 CG 全局坐标中的范围；与 start(to:displayAt:) 选屏规则一致
+    /// Bounds in CG global coordinates of the display about to be recorded (the one with the pointer); same screen choice as start(to:displayAt:)
     static func displayBounds(at point: CGPoint?) -> CGRect {
         CGDisplayBounds(displayID(at: point ?? CGEvent(source: nil)?.location ?? .zero) ?? CGMainDisplayID())
     }
@@ -175,7 +179,7 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCStreamOutput, AVCaptur
         return ids[0]
     }
 
-    // MARK: - SCRecordingOutputDelegate（macOS 15，见文件末尾的扩展）
+    // MARK: - SCRecordingOutputDelegate (macOS 15, see the extension at the end of the file)
 
     fileprivate func recordingStarted() {
         t0 = CACurrentMediaTime()
@@ -191,7 +195,7 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCStreamOutput, AVCaptur
     // MARK: - SCStreamDelegate / Output
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        let unexpected = lock.withLock { !stopRequested && startCont == nil && !legacyStarting }   // 已在录制中、且不是我们要求停的
+        let unexpected = lock.withLock { !stopRequested && startCont == nil && !legacyStarting }   // already recording, and not a stop we asked for
         resumeStart(throwing: error)
         resumeFinish(throwing: error)
         if unexpected { onUnexpectedStop?(error) }
@@ -199,7 +203,8 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCStreamOutput, AVCaptur
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         if type == .screen {
-            // 只留最新一帧（画面没变时系统不发新帧，留着的就是当前画面）。录屏文件由 SCRecordingOutput 写，这里只给 LiveShots 截图用
+            // Keep only the latest frame (the system sends no new frames while the picture doesn't change, so the kept one is the current picture).
+            // SCRecordingOutput writes the recording file; this is only for LiveShots screenshots
             guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
                   let raw = attachments.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete,
                   let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
@@ -211,12 +216,12 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCStreamOutput, AVCaptur
         handleMicrophone(sampleBuffer)
     }
 
-    /// 麦克风的一段采样：给实时转写、算音量（macOS 15 来自 ScreenCaptureKit，macOS 14 来自 AVCaptureSession）
+    /// A chunk of mic samples: for live transcription and volume (from ScreenCaptureKit on macOS 15, from AVCaptureSession on macOS 14)
     private func handleMicrophone(_ sampleBuffer: CMSampleBuffer) {
         lock.withLock { if _firstAudioAt == nil { _firstAudioAt = CACurrentMediaTime() } }
         onAudio?(sampleBuffer)
         guard let onLevel, let level = Self.level(sampleBuffer) else { return }
-        // 约每 40 毫秒报一次这段时间里的最大音量
+        // Report the peak volume over each ~40 ms
         let now = CACurrentMediaTime()
         levelPeak = max(levelPeak, level)
         if now - lastLevelEmit >= 0.04 {
@@ -227,7 +232,7 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCStreamOutput, AVCaptur
     }
 
     private var latestFrame: CVPixelBuffer?
-    // macOS 14 的写文件（只在 sampleQueue 上读写）
+    // macOS 14 file writing (only read and written on sampleQueue)
     fileprivate var legacyWriter: AVAssetWriter?
     fileprivate var legacyVideo: AVAssetWriterInput?
     fileprivate var legacyAudio: AVAssetWriterInput?
@@ -236,24 +241,25 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCStreamOutput, AVCaptur
     fileprivate var legacyLastVideo: CMTime?
     fileprivate var legacyClosed = false
     fileprivate var legacyMic: AVCaptureSession?
-    fileprivate var legacyStarting = false   // macOS 14 还在 startCapture：这时停了算启动失败，不算录制中途意外停止（lock 保护）
+    fileprivate var legacyStarting = false   // macOS 14 still in startCapture: stopping now counts as a failed start, not an unexpected stop mid-recording (guarded by lock)
     private let ciContext = CIContext(options: [.cacheIntermediates: false])
 
-    /// 当前画面（录屏的分辨率，不含我们自己的窗口）：录制时截图用。马上拷成 CGImage，不长时间占着录屏的缓冲区
+    /// The current frame (at recording resolution, without our own windows): for screenshots while recording. Copied to a CGImage right away so the
+    /// capture buffer isn't held for long
     func currentFrame() -> CGImage? {
         guard let pb = lock.withLock({ latestFrame }) else { return nil }
         let img = CIImage(cvPixelBuffer: pb)
         return ciContext.createCGImage(img, from: img.extent)
     }
 
-    /// 麦克风的原始采样（在后台线程回调）：云端实时转写用
+    /// Raw mic samples (called back on a background thread): for cloud live transcription
     var onAudio: ((CMSampleBuffer) -> Void)?
-    /// 麦克风音量 0~1，约每 40 毫秒一次，在后台线程回调（底部胶囊的声波用）
+    /// Mic volume 0~1, about every 40 ms, called back on a background thread (for the waveform in the pill at the bottom)
     var onLevel: ((Double) -> Void)?
     private var levelPeak = 0.0
     private var lastLevelEmit = 0.0
 
-    /// 一段音频的响度：均方根换成分贝，-55dB（安静）~ -15dB（大声说话）映射到 0~1
+    /// Loudness of an audio chunk: RMS converted to decibels, -55dB (quiet) ~ -15dB (talking loudly) mapped to 0~1
     static func level(_ sb: CMSampleBuffer) -> Double? {
         guard let fmt = CMSampleBufferGetFormatDescription(sb),
               let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(fmt)?.pointee else { return nil }
@@ -304,10 +310,10 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCStreamOutput, AVCaptur
     }
 }
 
-// MARK: - macOS 14：SCStream 的画面 + AVCaptureSession 的麦克风，AVAssetWriter 写 mp4
+// MARK: - macOS 14: SCStream video + AVCaptureSession mic, AVAssetWriter writes the mp4
 
 extension ScreenRecorder {
-    /// 调试用：在 macOS 15 以上也走 macOS 14 这条路
+    /// For debugging: take the macOS 14 path on macOS 15 and later too
     static var forceLegacy: Bool { ProcessInfo.processInfo.environment["SAYHERE_LEGACY_RECORDER"] == "1" }
 
     fileprivate func startLegacy(filter: SCContentFilter, config: SCStreamConfiguration, url: URL, width: Int, height: Int) async throws {
@@ -327,7 +333,7 @@ extension ScreenRecorder {
         writer.add(audio)
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: video, sourcePixelBufferAttributes: nil)
 
-        // 麦克风：顶栏菜单 → 麦克风里选的设备（拔掉了就退回系统默认）
+        // Mic: the device chosen in the menu bar menu → Microphone (falls back to the system default if unplugged)
         guard let device = Self.microphoneID.flatMap({ AVCaptureDevice(uniqueID: $0) }) ?? AVCaptureDevice.default(for: .audio) else {
             throw NSError(domain: "SayHere", code: 7, userInfo: [NSLocalizedDescriptionKey: L.t("error.noMicrophone")])
         }
@@ -336,7 +342,7 @@ extension ScreenRecorder {
         guard mic.canAddInput(input) else { throw NSError(domain: "SayHere", code: 7, userInfo: [NSLocalizedDescriptionKey: L.t("error.noMicrophone")]) }
         mic.addInput(input)
         let output = AVCaptureAudioDataOutput()
-        // 统一成 48kHz 单声道 32 位浮点：写文件、实时转写的转换器都认
+        // Normalize to 48kHz mono 32-bit float: understood by both the file writer and the live transcription converter
         output.audioSettings = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48_000, AVNumberOfChannelsKey: 1,
                                 AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: false]
         output.setSampleBufferDelegate(self, queue: sampleQueue)
@@ -346,7 +352,7 @@ extension ScreenRecorder {
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: sampleQueue)
 
         guard writer.startWriting() else { throw Self.legacyError(writer) }
-        // 文件的 0 点 = 录制的 0 点（主机时钟），之后来的画面和声音都按自己的时间戳放
+        // The file's time zero = recording's time zero (host clock); video and audio arriving later are placed by their own timestamps
         let start = CACurrentMediaTime()
         writer.startSession(atSourceTime: CMTime(seconds: start, preferredTimescale: 1_000_000_000))
         sampleQueue.sync {
@@ -357,7 +363,7 @@ extension ScreenRecorder {
         self.stream = stream
         t0 = start
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-            DispatchQueue.global(qos: .userInitiated).async { mic.startRunning(); c.resume() }   // startRunning 会卡住调用线程
+            DispatchQueue.global(qos: .userInitiated).async { mic.startRunning(); c.resume() }   // startRunning blocks the calling thread
         }
         lock.withLock { legacyStarting = true }
         defer { lock.withLock { legacyStarting = false } }
@@ -373,15 +379,15 @@ extension ScreenRecorder {
         }
     }
 
-    /// 一帧画面（在 sampleQueue 上）
+    /// One video frame (on sampleQueue)
     fileprivate func appendLegacyFrame(_ pb: CVPixelBuffer, at pts: CMTime) {
         guard !legacyClosed, let video = legacyVideo, let adaptor = legacyAdaptor, let start = legacyStart,
               pts >= start, legacyLastVideo.map({ pts > $0 }) ?? true else { return }
-        guard video.isReadyForMoreMediaData else { return }   // 编码跟不上：丢这一帧
+        guard video.isReadyForMoreMediaData else { return }   // encoder can't keep up: drop this frame
         if adaptor.append(pb, withPresentationTime: pts) { legacyLastVideo = pts }
     }
 
-    /// AVCaptureSession 送来的麦克风采样（在 sampleQueue 上）：写进文件，再交给实时转写、音量
+    /// Mic samples from AVCaptureSession (on sampleQueue): written to the file, then passed on to live transcription and volume
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         if !legacyClosed, let audio = legacyAudio, let start = legacyStart,
            CMSampleBufferGetPresentationTimeStamp(sampleBuffer) >= start, audio.isReadyForMoreMediaData {
@@ -390,7 +396,8 @@ extension ScreenRecorder {
         handleMicrophone(sampleBuffer)
     }
 
-    /// 停止：最后一帧画面补到结束时刻（画面一直没变时系统不发新帧，不补的话视频比声音短），收尾写文件
+    /// Stop: extend the last frame to the end time (the system sends no new frames while the picture doesn't change;
+    /// without this the video would be shorter than the audio), then finish writing the file
     fileprivate func finishLegacy() async throws {
         legacyMic?.stopRunning()
         legacyMic = nil

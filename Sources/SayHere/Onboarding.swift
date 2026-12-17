@@ -5,15 +5,15 @@ import CoreAudio
 import ScreenCaptureKit
 import SwiftUI
 
-/// 首次启动的设置向导：
-/// 开始（欢迎、登录）→ 权限（麦克风、录屏、辅助功能）→ 设置（fn 键练习、语言）→ 上手 → 去别的 App 里试一次。
-/// - 登录是第 2 步、不能跳过（见 Account）。已经走完向导、但没登录的（老用户升级上来、退出了登录、令牌失效），
-///   只弹出登录这一步（signInOnly），登录好了点“继续”就关掉。
-/// - 每个权限先讲清楚为什么要、会看到什么，再带用户去开，开好了自动打勾；
-///   录屏在系统设置里打开后 macOS 常要求重开 App：给“重新打开”按钮，重开后接着这一步。
-/// - 辅助功能：在系统设置旁边浮出一个小窗，把 Say Here 的图标拖进列表就行。
-/// - fn 练习时只看按键，不真的录；最后一步在别的 App 里录第一段，录完向导显示“成功了”。
-/// 第一次启动自动打开；之后可以从右键菜单“设置向导…”再打开。
+/// First-launch setup wizard:
+/// Get started (welcome, sign-in) → Permissions (microphone, screen recording, Accessibility) → Set up (fn key practice, languages) → hands-on → try it once in another app.
+/// - Sign-in is step 2 and can't be skipped (see Account). Users who finished the wizard but aren't signed in (upgraded from an older version, signed out, token
+///   expired) get only the sign-in step (signInOnly), which closes once they're signed in and click "Continue".
+/// - Each permission first explains why it's needed and what the user will see, then takes the user to turn it on; it ticks itself once granted.
+///   After screen recording is turned on in System Settings, macOS often asks to reopen the app: we offer a "Reopen Say Here" button and resume this step after the relaunch.
+/// - Accessibility: a small window floats next to System Settings; just drag the Say Here icon into the list.
+/// - fn practice only watches the key and doesn't really record; the last step records a first take in another app, after which the wizard shows "It worked!".
+/// Opens automatically on first launch; later it can be reopened from "Setup Guide…" in the right-click menu.
 @MainActor
 final class Onboarding {
     static let shared = Onboarding()
@@ -30,27 +30,28 @@ final class Onboarding {
         }
     }
 
-    /// 设置向导开着、还没到“说话打字”那一步：按 fn 不真的开始录制（权限、语言还没弄好）。
-    /// 从“说话打字”起照常录：那一步就是真的说一句、打进练习框；用户重新打开向导停在后面几步时，fn 也不能没反应。
-    /// 只为登录打开的窗口不算（登录好了，在点“继续”之前 fn 也要能录）
+    /// The setup wizard is open and hasn't reached the "Dictate" step yet: pressing fn doesn't really start recording (permissions and languages aren't set up yet).
+    /// From "Dictate" on, record as usual: that step is about really saying a line and typing it into the practice box; when the user reopens the wizard on a later
+    /// step, fn has to work there too.
+    /// A window opened only for sign-in doesn't count (once signed in, fn has to record even before "Continue" is clicked)
     var practiceOnly: Bool {
         window?.isVisible == true && !model.signInOnly && model.step.rawValue < OnboardingModel.Step.dictate.rawValue
     }
 
-    /// 向导开着的时候退出了（录屏权限要“退出并重新打开”，macOS 重开时不带我们的参数）：下次启动接着显示，停在原来那一步。
-    /// 用户之前走完过、又从 设置 → 权限 重新打开向导的，也一样
+    /// Quit while the wizard was open (screen recording needs "Quit & Reopen", and macOS relaunches without our arguments): show it again on next launch, on the same step.
+    /// Same for users who finished it before and reopened the wizard from Settings → Permissions
     private static var wasOpen: Bool {
         get { UserDefaults.standard.bool(forKey: "onboardingOpen") }
         set { UserDefaults.standard.set(newValue, forKey: "onboardingOpen") }
     }
 
     var isShowing: Bool { window?.isVisible == true }
-    /// 向导窗口所在的屏幕
+    /// The screen the wizard window is on
     var windowScreen: NSScreen? { window?.isVisible == true ? window?.screen : nil }
 
     func showIfNeeded() {
         if Account.shared.needsSignIn { showSignIn(); return }
-        // 上次开着对比页退出的、对比页现在又不出现了（试用结束、付了款）：向导已经走完，不再打开
+        // Quit last time with the plan comparison open, and the comparison no longer shows (trial over, paid): the wizard is already finished, don't open it
         if Self.done, Self.wasOpen, OnboardingModel.stepDefaults.integer(forKey: "onboardingStep") >= OnboardingModel.Step.plan.rawValue,
            !OnboardingModel.planStepApplies {
             Self.wasOpen = false
@@ -59,21 +60,21 @@ final class Onboarding {
         if !Self.done || Self.wasOpen { show() }
     }
 
-    /// 必须登录：把向导叫出来、停在登录这一步。向导走完过的只显示这一步；向导走到一半的，登录好了回到原来那步
+    /// Sign-in required: bring up the wizard on the sign-in step. If the wizard was finished before, show only this step; if it was halfway, return to that step once signed in
     func showSignIn() {
         guard Account.shared.needsSignIn else { return }
         model.goToSignIn(opening: !isShowing, onboardingDone: Self.done)
         show()
     }
 
-    /// 从浏览器登录完回来：把向导放到最前面（显示“已登录”）
+    /// Back from signing in in the browser: bring the wizard to the front (showing "You're signed in")
     func bringToFront() {
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
     }
 
     func show() {
-        UserDefaults.standard.set(true, forKey: "askedAccessibility")   // 向导里会讲辅助功能，开始录制时不再单独弹框问
+        UserDefaults.standard.set(true, forKey: "askedAccessibility")   // The wizard explains Accessibility, so starting a recording no longer asks separately
         NSApp.activate(ignoringOtherApps: true)
         if let w = window { w.makeKeyAndOrderFront(nil); return }
         doneWhenOpened = Self.done
@@ -81,7 +82,7 @@ final class Onboarding {
                          styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
         w.titlebarAppearsTransparent = true
         w.titleVisibility = .hidden
-        // 不能按住空白处拖窗口：试一次那一步用户按住按钮往上拖（想把它挪正），整个窗口跟着走了。要挪窗口拖顶上那一条
+        // No dragging the window by its background: on the try-it step a user held a button and dragged it up (to straighten it) and the whole window moved. Drag the top bar to move the window
         w.isMovableByWindowBackground = false
         w.isReleasedWhenClosed = false
         w.contentView = NSHostingView(rootView: OnboardingView(model: model))
@@ -95,12 +96,12 @@ final class Onboarding {
         Self.wasOpen = true
     }
 
-    /// 走完向导：关掉向导，打开主窗口的首页。
-    /// 第一次走完时首页顶上有一张“准备好了”（HomeWelcome：按键画成键帽，也说清楚关掉窗口 App 还在顶栏）。
-    /// - openHome false：刚打开了结账页（不把 App 拉到浏览器前面；付完款回来会打开账户页）、
-    ///   只为登录打开的向导（早就走完了，登录好了就关，不跳走：用户可能正在设置里）
-    /// - 主窗口本来就开着（从 设置 → 权限 重新走一遍）：不换页
-    /// - “准备好了”只给这次打开向导之前还没走完过的（新用户）；老用户重新走一遍不出现
+    /// Finish the wizard: close it and open Home in the main window.
+    /// The first time through, Home has a "You're all set" card at the top (HomeWelcome: the key drawn as a keycap; it also says the app stays in the menu bar when the window is closed).
+    /// - openHome false: the checkout page was just opened (don't pull the app in front of the browser; coming back after paying opens the Account page),
+    ///   or the wizard was opened only for sign-in (finished long ago; close once signed in and don't jump away: the user may be in Settings)
+    /// - Main window already open (going through it again from Settings → Permissions): don't switch pages
+    /// - "You're all set" only for those who hadn't finished the wizard before this opening (new users); existing users going through it again don't get it
     func finish(openHome: Bool = true, welcome: Bool = true) {
         Self.done = true
         window?.close()
@@ -108,57 +109,57 @@ final class Onboarding {
         if welcome, !doneWhenOpened, !d.bool(forKey: HomeWelcome.shownKey) {
             d.set(true, forKey: HomeWelcome.shownKey)
             d.set(true, forKey: HomeWelcome.visibleKey)
-            d.set(Date().timeIntervalSince1970, forKey: HomeWelcome.sinceKey)   // 说成 3 段或者过 3 天自己收起（HomeWelcome.expired）
+            d.set(Date().timeIntervalSince1970, forKey: HomeWelcome.sinceKey)   // Goes away by itself after 3 recordings or 3 days (HomeWelcome.expired)
         }
         guard openHome else { return }
         MainWindow.shared.show(MainWindow.shared.isVisible ? nil : .home)
     }
 
-    /// 打开向导那一刻是不是已经走完过（决定走完时给不给“准备好了”）
+    /// Whether the wizard had already been finished when it was opened (decides whether finishing shows "You're all set")
     private var doneWhenOpened = true
 
     private func didClose() {
-        Self.wasOpen = false   // 用户自己关掉、或者走完了（退出 App 时窗口不会走到这里，标记留着）
+        Self.wasOpen = false   // Closed by the user, or finished (quitting the app doesn't get here, so the flag stays)
         model.end()
         if model.signInOnly { model.signInOnly = false; model.resume = nil }
-        Account.shared.onboardingClosed()   // 刚在向导里登录、是 Free 的：现在弹升级页
+        Account.shared.onboardingClosed()   // Just signed in through the wizard and on Free: show the upgrade page now
         hideAccessibilityHelper()
         if let o = closeObserver { NotificationCenter.default.removeObserver(o); closeObserver = nil }
         window = nil
     }
 
-    // MARK: 试一次
+    // MARK: Try it once
 
-    /// 在“试一次”这一步开始录制：先把向导窗口收起来，别挡着屏幕
+    /// Recording starts on the "Try it once" step: tuck the wizard window away first so it doesn't cover the screen
 
-    /// “说话打字”这一步、向导窗口在最前：录完的字直接写进向导里的练习框。
-    /// 向导本身就是 Say Here，AX 不把自己的窗口当成别的 App 的输入框（AX.focusedTextInput），自动粘贴永远不会贴进来；
-    /// 所以这时 AppDelegate 算作已粘贴、不按 ⌘V、不弹结果卡片，由这里把字填进去
+    /// On the "Dictate" step with the wizard window in front: the dictated text goes straight into the wizard's practice box.
+    /// The wizard is Say Here itself, and AX doesn't treat our own window as another app's text field (AX.focusedTextInput), so auto-paste would never land here;
+    /// so at that point AppDelegate counts it as pasted, doesn't press ⌘V or show the result card, and this fills in the text
     var takesDictation: Bool {
         guard let w = window, w.isVisible, w.isKeyWindow, NSApp.isActive else { return false }
         return model.step == .dictate
     }
 
-    /// 开始 / 停止录制（AppDelegate 在真正开始录、开始停的时候叫）：说话打字那一步的“正在听”和计时跟着它走。
-    /// 不跟着按键数：没录到内容、处理出错时不会走到 recordingFinished，靠按键数会留下旧状态
+    /// Recording started / stopped (AppDelegate calls these when it really starts recording and starts stopping): the "Listening…" state and timer of the Dictate step follow them.
+    /// Not driven by key presses: when nothing was recorded or processing failed, recordingFinished never runs, and counting presses would leave stale state
     func recordingStarted() { model.recordingStarted() }
     func recordingStopped() { model.recordingStopped() }
 
-    /// 第一段录完：向导回来，显示“成功了”
+    /// First take done: bring the wizard back and show "It worked!"
     func recordingFinished(pasted: Bool, dir: URL) {
         if model.step == .dictate, window != nil { model.dictationFinished(dir: dir, intoBox: pasted && takesDictation); return }
         guard model.step == .tryIt, let w = window else { return }
-        // 把这次录出来的东西直接摆出来：说的话、操作，以及第一张截图（见 TryResultVisual）
+        // Show what this recording produced right away: what was said, the actions, and the first screenshot (see TryResultVisual)
         if let text = try? String(contentsOf: dir.appendingPathComponent("session.md"), encoding: .utf8) {
             model.tryDraft = ResultDraft(session: text, dir: dir)
         }
         model.tryResult = pasted ? .pasted : .copied
         Self.done = true
-        // 等结果卡片、已粘贴提示先出现，再把向导放到前面（不抢输入焦点：只是排到最前）
+        // Let the result card and the pasted notice appear first, then bring the wizard forward (without taking input focus: only ordered to the front)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { w.orderFrontRegardless() }
     }
 
-    // MARK: 辅助功能：把图标拖进列表
+    // MARK: Accessibility: drag the icon into the list
 
     func showAccessibilityHelper() {
         hideAccessibilityHelper()
@@ -175,16 +176,16 @@ final class Onboarding {
         dropPanel = p
         placeHelper()
         p.orderFrontRegardless()
-        // 系统设置窗口晚一点才出来：过一会儿再对齐一次
+        // The System Settings window shows up a bit later: align again after a moment
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in self?.placeHelper() }
-        // 卡片自己收起：辅助功能开好了、系统设置关掉了、或者已经过了 5 分钟。
-        // 首页“去开启…”也会弹它，那时向导没开，没人替它收（用户遇到过卡片一直留在屏幕上）
+        // The card closes itself: once Accessibility is on, System Settings is closed, or 5 minutes have passed.
+        // Home's "Turn On…" shows it too, with no wizard open to close it (a user had the card stay on screen for good)
         let shownAt = Date()
         helperTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
             MainActor.assumeIsolated {
                 let settingsOpen = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences").isEmpty
                 let waited = Date().timeIntervalSince(shownAt)
-                if AXIsProcessTrusted() || (!settingsOpen && waited > 10) || waited > 300 {   // 系统设置冷启动可能要好几秒
+                if AXIsProcessTrusted() || (!settingsOpen && waited > 10) || waited > 300 {   // A cold start of System Settings can take several seconds
                     Onboarding.shared.hideAccessibilityHelper()
                 }
             }
@@ -198,20 +199,20 @@ final class Onboarding {
         dropPanel = nil
     }
 
-    /// 放在“系统设置”窗口下方居中（找不到就放在屏幕底部中间）
+    /// Placed centered below the "System Settings" window (bottom center of the screen if it can't be found)
     private func placeHelper() {
         guard let p = dropPanel, let screen = NSScreen.main else { return }
         let size = p.frame.size
         var origin = NSPoint(x: screen.visibleFrame.midX - size.width / 2, y: screen.visibleFrame.minY + 80)
         if let f = Self.settingsWindowFrame() {
-            // 下限按系统设置所在的那块屏幕算（它可能开在另一块屏幕上）
+            // The lower bound comes from the screen System Settings is on (it may be open on another display)
             let s = Self.screen(containing: f) ?? screen
             origin = NSPoint(x: f.midX - size.width / 2, y: max(s.visibleFrame.minY + 8, f.minY - size.height - 12))
         }
         p.setFrameOrigin(origin)
     }
 
-    /// “系统设置”在屏幕上的窗口（AppKit 坐标，左下原点）；没开着时返回 nil
+    /// The on-screen frame of the "System Settings" window (AppKit coordinates, bottom-left origin); nil when it isn't open
     static func settingsWindowFrame() -> NSRect? {
         guard let settings = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences").first,
               let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
@@ -220,29 +221,29 @@ final class Onboarding {
               let b = info[kCGWindowBounds as String] as? [String: CGFloat],
               let x = b["X"], let y = b["Y"], let w = b["Width"], let h = b["Height"],
               let primaryH = NSScreen.screens.first?.frame.height else { return nil }
-        // CG 坐标（左上原点）→ AppKit 坐标（左下原点）
+        // CG coordinates (top-left origin) → AppKit coordinates (bottom-left origin)
         return NSRect(x: x, y: primaryH - (y + h), width: w, height: h)
     }
 
-    /// 窗口中心所在的屏幕
+    /// The screen containing the window's center
     static func screen(containing r: NSRect) -> NSScreen? {
         NSScreen.screens.first { NSMouseInRect(NSPoint(x: r.midX, y: r.midY), $0.frame, false) }
     }
 }
 
-// MARK: - 状态
+// MARK: - State
 
 @MainActor
 final class OnboardingModel: ObservableObject {
     enum Step: Int, CaseIterable {
-        // 录屏放在权限的最后：macOS 给了录屏权限后要“退出并重新打开”，放最后只重开这一次，重开后直接进入设置部分
-        // 先教“说话就能打字”（纯听写，按住说、松开就打进输入框），再教“边说边指”。
-        // 说话打字放在语言后面：转写按你说的语言来。登录在欢迎后面（必须登录，见 Account）
-        // “帮助改进”以前单独一步（语言后面），0.7.0 起是登录这一步底下的一行开关（ImproveRow），存的编号见 savedStep 的 V6
+        // Screen recording is the last permission: after granting it macOS asks to "Quit & Reopen"; being last means a single relaunch, straight into the setup part
+        // Teach "talking types" first (pure dictation: hold to talk, let go and it's typed into the text field), then "Talk & point".
+        // Dictate comes after languages: transcription follows the languages you speak. Sign-in comes after welcome (required, see Account)
+        // "Help improve" used to be a step of its own (after languages); since 0.7.0 it's a toggle row under the sign-in step (ImproveRow); for the saved numbers see V6 in savedStep
         case welcome, signIn, microphone, accessibility, screen, languages, dictate, learn, tryIt
-        // 最后一屏：免费版和 Pro 的对比（只在 Pro 试用中出现，见 OnboardingPlan.swift）。放在最后，前面的编号都不变
+        // Last screen: Free vs Pro comparison (only shown during the Pro trial, see OnboardingPlan.swift). Placed last so the earlier numbers don't change
         case plan
-        /// 进度条上的五段：开始、权限、设置、说话打字、边说边指
+        /// The five segments of the progress bar: Get started, Permissions, Set up, Dictate, Talk & point
         var section: Int {
             switch self {
             case .welcome, .signIn: return 0
@@ -258,9 +259,9 @@ final class OnboardingModel: ObservableObject {
     @Published var step: Step = OnboardingModel.savedStep() {
         didSet { Self.stepDefaults.set(step.rawValue, forKey: "onboardingStep"); stepChanged() }
     }
-    /// 记“走到哪一步了”（onboardingStep*）的那份设置：平时是本机设置，自检换成自己的一份（不碰真实设置，几个自检同时跑也不互相改）
+    /// The defaults that store "which step we're on" (onboardingStep*): normally the app's own defaults; self-tests swap in their own (real settings untouched, and self-tests running in parallel don't change each other's)
     nonisolated(unsafe) static var stepDefaults: UserDefaults = .standard
-    /// 走到哪一步了。0.4.3 起把录屏和辅助功能两步对调了：旧版存的 2（录屏）/ 3（辅助功能）换成新的编号
+    /// Which step we're on. 0.4.3 swapped the screen recording and Accessibility steps: old saved 2 (screen recording) / 3 (Accessibility) map to the new numbers
     private static func savedStep() -> Step {
         let d = stepDefaults
         var raw = d.integer(forKey: "onboardingStep")
@@ -269,41 +270,41 @@ final class OnboardingModel: ObservableObject {
             if raw == 2 { raw = 3 } else if raw == 3 { raw = 2 }
             d.set(raw, forKey: "onboardingStep")
         }
-        // 0.4.4 起在“语言”后面插了“帮助改进”（6）：旧版存的 6（怎么用）/ 7（试一次）往后挪一位
+        // 0.4.4 inserted "Help improve" (6) after "Languages": old saved 6 (how to use) / 7 (try it once) move one place later
         if !d.bool(forKey: "onboardingStepV3") {
             d.set(true, forKey: "onboardingStepV3")
             if raw >= 6 { raw += 1 }
             d.set(raw, forKey: "onboardingStep")
         }
-        // 0.5.0 起在“欢迎”后面插了“登录”（1）：旧版存的 1 及以后都往后挪一位。要在 V5 之前跑（V5 按 Step.languages 的编号换算）
+        // 0.5.0 inserted "Sign in" (1) after "Welcome": old saved 1 and above move one place later. Must run before V5 (V5 converts using the number of Step.languages)
         if !d.bool(forKey: "onboardingStepV4") {
             d.set(true, forKey: "onboardingStepV4")
             if raw >= 1 { raw += 1 }
             d.set(raw, forKey: "onboardingStep")
         }
-        // “用 fn 录制”（只练按键）换成了语言之后的“说话打字”（V5）
+        // "Record with fn" (key practice only) was replaced by "Dictate" after languages (V5)
         if !d.bool(forKey: "onboardingStepV5") {
             d.set(true, forKey: "onboardingStepV5")
             raw = migrateV5(raw)
             d.set(raw, forKey: "onboardingStep")
         }
-        // 0.7.0 起去掉了“帮助改进”那一步（V6）
+        // 0.7.0 removed the "Help improve" step (V6)
         if !d.bool(forKey: "onboardingStepV6") {
             d.set(true, forKey: "onboardingStepV6")
             raw = migrateV6(raw)
             d.set(raw, forKey: "onboardingStep")
         }
-        // 停在对比页、而它现在不出现了（试用结束、付了款）：回到“试一次”，不从欢迎页重走（见 showIfNeeded：这时向导其实已经走完）
+        // Stopped on the plan comparison, which no longer shows (trial over, paid): go back to "Try it once" rather than redo it from Welcome (see showIfNeeded: the wizard is actually finished then)
         return shown(from: raw, by: 1) ?? (raw >= Step.plan.rawValue ? .tryIt : .welcome)
     }
 
-    /// V6 换算：“帮助改进”那一步（语言的下一个编号）去掉了。停在它上面的从“说话打字”接着走（新编号正好是它原来的编号），
-    /// 后面的各往前挪一位
+    /// V6 conversion: the "Help improve" step (the number right after languages) is gone. Anyone stopped on it continues from "Dictate" (its new number is exactly the old one),
+    /// and the later ones each move one place earlier
     static func migrateV6(_ raw: Int) -> Int { raw > Step.languages.rawValue + 1 ? raw - 1 : raw }
 
-    /// V5 换算旧版存的步骤：新顺序里“语言”的编号 L，就是旧顺序里“用 fn 录制”的编号。
-    /// 旧的 L+1（语言）、L+2（帮助改进）各往前挪一位；停在旧的 L（fn）的，从“语言”接着走；其余不变。
-    /// 前面插了别的步骤（登录）也照样成立：只看“语言”的编号
+    /// V5 conversion of old saved steps: the number L of "Languages" in the new order is the number of "Record with fn" in the old order.
+    /// Old L+1 (languages) and L+2 (help improve) each move one place earlier; anyone stopped on old L (fn) continues from "Languages"; everything else stays.
+    /// Still holds when other steps (sign-in) were inserted before it: only the number of "Languages" matters
     static func migrateV5(_ raw: Int) -> Int {
         let l = Step.languages.rawValue
         return raw == l + 1 || raw == l + 2 ? raw - 1 : raw
@@ -318,99 +319,105 @@ final class OnboardingModel: ObservableObject {
     @Published var level: Double = 0
     @Published var micName = ""
     @Published var micIsBluetooth = false
-    /// 说话打字：按住说话打出来过 / 按一下开始、再按一下停止打出来过
+    /// Dictate: has typed something by holding to talk / by pressing once to start and again to stop
     @Published var holdDone = false
     @Published var tapDone = false
     @Published var fnHint: String?
-    /// 说话打字：练习框里的字（松开录制键后粘贴进来；没粘贴进来就替它填上）
+    /// Dictate: the text in the practice box (pasted in after the record key is released; filled in here when it wasn't pasted)
     @Published var dictText = ""
-    /// 说话打字：发出去的几句（点发送或按回车），显示成聊天里自己的气泡
+    /// Dictate: the lines sent (Send clicked or Return pressed), shown as your own chat bubbles
     @Published var dictSent: [String] = []
-    /// 刚才那句的语速（每分钟多少字 / 词）；太短、太慢不显示
+    /// Speaking rate of the last line (characters / words per minute); not shown when too short or too slow
     @Published var dictRate: Int?
-    /// 说话打字：正在录（输入框描红、显示“正在听”）
+    /// Dictate: recording now (text field outlined in red, "Listening…" shown)
     @Published var listening = false
-    private var dictBase = ""           // 这次开始录时框里已经有的字
-    private var talkStart: Date?        // 这次开始录、停止录的时刻（算语速）
+    private var dictBase = ""           // Text already in the box when this recording started
+    private var talkStart: Date?        // When this recording started and stopped (for the rate)
     private var talkEnd: Date?
-    private var lastPressWasTap = false // 结束这次录制的那一下是点按（按一下开始、再按一下停止）
+    private var lastPressWasTap = false // The press that ended this recording was a tap (press once to start, again to stop)
     @Published var tryResult: TryResult = .none
-    /// 试一次录出来的结果（拆好的说的话和操作），成功页上直接展示
+    /// The result of the try-it recording (split into what was said and the actions), shown right on the success page
     @Published var tryDraft: ResultDraft?
-    /// “边说边指”那一步：一次只练一样，按顺序 晃一晃 → 点一下 → 划选文字（以前三样同时摆着，右边最显眼的是
-    /// “试着划选这句话里的几个字”，左边却一直写“不用按住鼠标，晃一晃就行”，用户分不清该晃还是该划选）。
-    /// 认出当前这一样就打勾，停一下（learnBeat）换下一样；三样都做过了是 done（“继续”和以前一样随时能点）。
-    /// 怎么认出来没变（PointerTryArea、可划选的文字）：只是不是当前这一样的不算
-    enum LearnTask: Int, CaseIterable { case point, click, select, done }
+    /// The "Talk & point" step: practice one thing at a time, in order wiggle → select text (previously several were shown at once;
+    /// the most prominent on the right was "try selecting a few words of this line" while the left kept saying "no need to hold the mouse, just wiggle", and users
+    /// couldn't tell whether to wiggle or select).
+    /// There used to be "click once" in between: recordings no longer record clicks, so that one is gone too.
+    /// Recognizing the current one ticks it, pauses briefly (learnBeat) and moves to the next; once both are done it's done ("Continue" can be clicked anytime, as before).
+    /// How they're recognized hasn't changed (PointerTryArea, the selectable text): it's just that anything other than the current one doesn't count
+    enum LearnTask: Int, CaseIterable { case point, select, done }
     @Published var learnTask: LearnTask = .point
-    /// 当前这一样刚认出来、勾已经打上，还没换到下一样
+    /// The current one was just recognized and ticked, but hasn't moved on to the next yet
     @Published var learnJustDone = false
     static let learnBeat = 0.9
-    /// 按住鼠标晃了（PointerTryModel.onPressedDrag）——不算晃过，练习区里提示“不用按住鼠标，松开后晃一晃光标就行”（要很显眼）；
-    /// 松开真的晃了一下（认出在指）、或者当前这一样做对了（换到下一样）就收起
+    /// Wiggled while holding the mouse button (PointerTryModel.onPressedDrag): doesn't count as a wiggle; the practice area shows "No need to hold the mouse button.
+    /// Just let go and wiggle the pointer." (make it very visible); hidden once a real wiggle happens after letting go (pointing recognized), or the
+    /// current one is done right (moving to the next)
     @Published var learnPressedHint = false
+    /// Text selected by double- or triple-click (not recorded, and no check mark here): the practice area hints "Only dragging to select gets
+    /// recorded. Double-clicking doesn't." (so a double-click selection without a check mark doesn't look broken).
+    /// Hidden once text is drag-selected, the pointer wiggles, or the current exercise is done; only one of this and "No need to hold the
+    /// mouse button" shows at a time
+    @Published var learnDragHint = false
 
-    /// 按住鼠标拖了一段：要不要提示“不用按住鼠标”。晃一晃：拖够了就提示（按住拖着画，本来想晃）；点一下：按住来回晃（wiggle）才提示；
-    /// 划选文字、三样都做完以后（练习区照样能玩，用户在这里按住晃了也没提示）：按住拖着划选是对的，
-    /// 只有来回晃、而且这次按住没划选出文字（selected false）才提示（用户）
+    /// How the selection in the practice line came about (SelectableText reports it when the selection changes). As in recording, it goes by
+    /// "did this press drag", not by the click count: released more than 6pt from where it was pressed (InputTracker.dragThreshold) is a drag
+    /// selection (dragging on after a double-click without letting go, or pressing and dragging right after a click: click count 2, still counts);
+    /// no drag with a click count of 2 or more is a double / triple-click word selection (not recorded); anything else (the moment of pressing,
+    /// a single click, ⇧-click, keyboard selection, changes made by code) isn't recorded and doesn't count
+    enum SelectGesture: Equatable { case drag, clickSelect, other }
+    static func selectGesture(_ type: NSEvent.EventType?, clickCount: Int, moved: CGFloat) -> SelectGesture {
+        guard type == .leftMouseUp else { return .other }
+        if moved > 6 { return .drag }
+        return clickCount >= 2 ? .clickSelect : .other
+    }
+
+    /// Text selected by double- or triple-click: during the select-text exercise (and after both are done) hint to press and drag;
+    /// ignored during the wiggle exercise (the practice area has no text then)
+    func learnClickSelected() {
+        guard !learnJustDone, learnTask == .select || learnTask == .done else { return }
+        learnPressedHint = false
+        learnDragHint = true
+    }
+
+    /// Dragged a stretch with the mouse button held: whether to hint "Don't hold the mouse button". Wiggle: hint once the drag is long enough (dragging while held, meaning to wiggle);
+    /// select text, and after both are done (the practice area still works then; users who held and wiggled here got no hint): dragging while held to select is right,
+    /// so hint only for back-and-forth wiggling where this press selected no text (selected false)
     func learnPressedDrag(wiggle: Bool, selected: Bool) {
         guard !learnJustDone else { return }
         switch learnTask {
         case .point: learnPressedHint = true
-        case .click: if wiggle { learnPressedHint = true }
         case .select, .done: if wiggle && !selected { learnPressedHint = true }
         }
+        if learnPressedHint { learnDragHint = false }
     }
 
-    /// 练习区最近认出的那一样（不管是不是当前要练的）：左边“粘贴出来是这样”的演示跟着它变。
-    /// 点一下：点在“提交”按钮上（button）时演示写成点击那个按钮；划选：带上真的选中的那段字；
-    /// 双击 / 三击选中（clickSelect）：真的录制里记成连击数 2 / 3 的点击、带选中的原文（“双击选中 …”），不是划选
-    enum LearnSeen: Equatable { case point, click(button: Bool), select(String), clickSelect(count: Int, text: String) }
+    /// The one the practice area recognized most recently (whether or not it's the current one): the "What gets pasted" demo on the left follows it.
+    /// Select: carries the text that was actually selected
+    enum LearnSeen: Equatable { case point, select(String) }
     @Published var learnSeen: LearnSeen = .point
-    /// 最近一次点在“提交”按钮上的时刻：练习区的点击检测（任何地方的点击）和按钮自己的动作都会报这一下，先后不定
-    private var learnButtonClickAt = -Double.infinity
-    /// 最近一次选出文字的时刻和那段字：双击、三击时文字框在按下的那一刻就选中了，松开后练习区才报“点了一下”
-    private var learnSelectAt = -Double.infinity
-    private var learnSelectText = ""
-    /// 选出文字以后这么久之内报来的点击是同一下（双击、三击）：不当成另一下点击
-    static let learnClickSelectWindow = 0.8
 
-    /// 划选出了文字（两个字以上）：提示收起；当前是划选文字那一样就打勾（做完以后再划选只收起提示）。
-    /// clickCount：选出这段字的那一下按下是双击、三击（2、3）；拖着划选是 1
-    func learnTextSelected(_ text: String = "", clickCount: Int = 1) {
+    /// Text selected (two or more characters): hide the hint; tick it if the current one is select text (after both are done, selecting again only hides the hint).
+    /// Only drag-selecting counts (double- and triple-click word selection are clicks: not recorded, and not counted in the practice area either; see LearnPointVisual.selectableLine)
+    func learnTextSelected(_ text: String = "") {
         learnPressedHint = false
+        learnDragHint = false
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !t.isEmpty {
-            learnSelectAt = CACurrentMediaTime(); learnSelectText = t
-            learnSeen = clickCount >= 2 ? .clickSelect(count: min(clickCount, 3), text: t) : .select(t)
-        }
+        if !t.isEmpty { learnSeen = .select(t) }
         learnDid(.select)
     }
 
-    /// 认出（没按着鼠标）晃了一下：提示收起；当前是晃一晃那一样就打勾
+    /// A wiggle recognized (mouse button not held): hide the hint; tick it if the current one is wiggle
     func learnPointRecognized() {
         learnPressedHint = false
+        learnDragHint = false
         learnSeen = .point
         learnDid(.point)
-    }
-
-    /// 认出点了一下。button：是“提交”按钮自己报的。同一下点击练习区也会报一次（button false，可能在前也可能在后）：
-    /// 半秒内按钮报过就不改成“点在空白处”。count：连击数。刚选出文字（双击、三击选词）以后报来的这一下是同一下：
-    /// 连击数 2 以上就是“双击 / 三击选中 …”，不改成“点击”
-    func learnClicked(button: Bool, count: Int = 1) {
-        let now = CACurrentMediaTime()
-        if button { learnButtonClickAt = now }
-        if !button, now - learnSelectAt < Self.learnClickSelectWindow {
-            if count >= 2 { learnSeen = .clickSelect(count: min(count, 3), text: learnSelectText) }
-        } else if button || now - learnButtonClickAt > 0.5 {
-            learnSeen = .click(button: button)
-        }
-        learnDid(.click)
     }
 
     func learnDid(_ t: LearnTask) {
         guard t == learnTask, t != .done, !learnJustDone else { return }
         learnPressedHint = false
+        learnDragHint = false
         learnJustDone = true
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.learnBeat) { [weak self] in
             MainActor.assumeIsolated {
@@ -420,13 +427,13 @@ final class OnboardingModel: ObservableObject {
             }
         }
     }
-    /// 只为登录打开的（向导早就走完了）：登录好了点“继续”就关掉，不显示进度条和“返回”
+    /// Opened only for sign-in (the wizard was finished long ago): closes once signed in and "Continue" is clicked; no progress bar and no "Back"
     @Published var signInOnly = false
-    /// 向导走到一半被叫回登录这一步：登录好了回到这一步（存起来：没登录就退出了，下次还记得）
+    /// Wizard called back to sign-in halfway through: return to this step once signed in (saved: if they quit without signing in, it's remembered next time)
     var resume: Step? {
         get {
             let d = UserDefaults.standard
-            // “说话打字”（V5）、去掉“帮助改进”那一步（V6）之前存的编号：各换算一次（和 onboardingStep 同一张对照表）
+            // Numbers saved before "Dictate" (V5) and before the "Help improve" step was removed (V6): convert each once (the same mapping as onboardingStep)
             if !d.bool(forKey: "onboardingResumeV5") {
                 d.set(true, forKey: "onboardingResumeV5")
                 if let r = d.object(forKey: "onboardingResume") as? Int { d.set(Self.migrateV5(r), forKey: "onboardingResume") }
@@ -438,16 +445,16 @@ final class OnboardingModel: ObservableObject {
             return (d.object(forKey: "onboardingResume") as? Int).flatMap(Step.init(rawValue:))
         }
         set {
-            UserDefaults.standard.set(true, forKey: "onboardingResumeV5")   // 现在写的已经是新编号，不用再换算
+            UserDefaults.standard.set(true, forKey: "onboardingResumeV5")   // What's written now is already the new numbering; no more conversion
             UserDefaults.standard.set(true, forKey: "onboardingResumeV6")
             UserDefaults.standard.set(newValue?.rawValue, forKey: "onboardingResume")
         }
     }
-    /// 点了授权按钮、系统的弹窗（或系统设置）却迟迟没有结果，而且接了多块屏幕：提示“可能在另一块屏幕上”。
-    /// 系统授权框弹在哪块屏幕由 macOS 决定，App 改不了；测试用户就因为它弹在另一块屏幕上，第一时间没注意到
+    /// A permission button was clicked, but the system prompt (or System Settings) shows no result for a while, and several displays are connected: hint "it may be on another screen".
+    /// Which screen the system permission prompt appears on is up to macOS; the app can't change it. A tester missed it at first because it showed up on another screen
     @Published var promptElsewhere = false
     private var promptWatch: Timer?
-    /// 这次点了授权按钮之后，系统设置出现过没有（出现过、后来又没了 = 用户找到并关掉了，不再提示）
+    /// Whether System Settings has appeared since the permission button was clicked (appeared and then gone = the user found and closed it; stop hinting)
     private var promptSettingsSeen = false
     enum PromptKind { case mic, screen, ax }
 
@@ -465,12 +472,12 @@ final class OnboardingModel: ObservableObject {
 
     func end() {
         timer?.invalidate(); timer = nil
-        promptWatch?.invalidate(); promptWatch = nil; promptElsewhere = false   // 向导关了：不再盯着系统弹窗
+        promptWatch?.invalidate(); promptWatch = nil; promptElsewhere = false   // Wizard closed: stop watching for the system prompt
         stopMeter()
     }
 
-    /// 停到登录这一步。opening：向导本来没开着；onboardingDone：向导早就走完了（只为登录打开，登录好了就关）。
-    /// 已经过了登录这一步的，记下原来那步，登录好了回去；还在“欢迎”的新用户照常从欢迎开始
+    /// Go to the sign-in step. opening: the wizard wasn't open; onboardingDone: the wizard was finished long ago (opened only for sign-in, closes once signed in).
+    /// For those already past sign-in, remember their step and return to it once signed in; new users still on "Welcome" start from Welcome as usual
     func goToSignIn(opening: Bool, onboardingDone: Bool) {
         if opening { signInOnly = onboardingDone }
         guard signInOnly || step.rawValue > Step.signIn.rawValue else { return }
@@ -491,13 +498,13 @@ final class OnboardingModel: ObservableObject {
         if let s = Self.shown(from: step.rawValue + 1, by: 1) { step = s }
     }
     func back() { if let s = Self.shown(from: step.rawValue - 1, by: -1) { step = s } }
-    /// 试一次之后（录完了或者跳过）：Pro 试用中的再看一屏免费版和 Pro 的对比，其他的直接走完
+    /// After try it once (recorded or skipped): users on the Pro trial see one more screen comparing Free and Pro; everyone else is finished
     func afterTry() {
-        // 进对比页就算走完了：用户在对比页直接 ✕ 关掉，下次启动也不再打开向导
+        // Reaching the comparison counts as finished: if the user closes it right there with ✕, the wizard won't open on next launch either
         if let s = Self.shown(from: Step.tryIt.rawValue + 1, by: 1) { Onboarding.done = true; step = s } else { Onboarding.shared.finish() }
     }
 
-    /// 从 raw 开始往一个方向找下一个要显示的步骤（还没上线的功能那一步跳过，见 Features）
+    /// Starting at raw, find the next step to show in one direction (steps for features not launched yet are skipped, see Features)
     private static func shown(from raw: Int, by delta: Int) -> Step? {
         var r = raw
         while let s = Step(rawValue: r) {
@@ -522,16 +529,16 @@ final class OnboardingModel: ObservableObject {
         }
         if step == .microphone, mic { startMeter() }
         if step == .accessibility, ax { Onboarding.shared.hideAccessibilityHelper() }
-        // 录屏权限有了：马上取一次可录制内容，让 macOS 现在就弹那个“绕过窗口选择器”的确认（说明文字就在旁边），而不是第一次录制时才弹
+        // Screen recording granted: fetch shareable content once right away so macOS shows its "bypass the window picker" confirmation now (with the explanation right beside it), not on the first recording
         if step == .screen, screen, !probedCapture {
             probedCapture = true
             Task { _ = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) }
         }
     }
 
-    /// 点了授权按钮之后：接了不止一块屏幕、2.5 秒还没有结果时，每 0.5 秒判断一次要不要提示“可能在另一块屏幕上”
-    /// （系统设置后来开在了同一块屏幕上，提示会收回去）。一直到有结果、换了步骤或者关掉向导才停：
-    /// 不设时限，过了一分钟还没找到弹窗的人正需要这句提示
+    /// After a permission button is clicked: with more than one display and no result after 2.5 s, check every 0.5 s whether to hint "it may be on another screen"
+    /// (if System Settings later opens on the same screen, the hint is withdrawn). Runs until there's a result, the step changes, or the wizard closes:
+    /// no time limit, since someone who still hasn't found the prompt after a minute needs this hint most
     private func watchSystemPrompt(_ kind: PromptKind, answered: @escaping () -> Bool) {
         promptWatch?.invalidate()
         promptElsewhere = false
@@ -546,11 +553,11 @@ final class OnboardingModel: ObservableObject {
                     timer.invalidate()
                     return
                 }
-                // 系统设置出现过没有，单屏时也要记（中途接上第二块屏时才不会误报）；列窗口每 0.5 秒一次，代价很小
+                // Track whether System Settings has appeared even with one display (so connecting a second display midway doesn't cause a false hint); listing windows every 0.5 s is cheap
                 let settings = Onboarding.settingsWindowFrame()
                 if settings != nil { self.promptSettingsSeen = true }
                 guard waited >= 2.5, NSScreen.screens.count > 1 else {
-                    if self.promptElsewhere { self.promptElsewhere = false }   // 没变就不赋值，免得界面每 0.5 秒重画一次
+                    if self.promptElsewhere { self.promptElsewhere = false }   // Don't assign when unchanged, so the view isn't redrawn every 0.5 s
                     return
                 }
                 let show = Self.promptMaybeElsewhere(kind, waited: waited, settings: settings, settingsSeen: self.promptSettingsSeen)
@@ -561,20 +568,20 @@ final class OnboardingModel: ObservableObject {
         promptWatch = timer
     }
 
-    /// 还没有结果的这一步，系统的窗口可能在另一块屏幕上吗
+    /// Could the system window for this still-unanswered step be on another screen?
     private static func promptMaybeElsewhere(_ kind: PromptKind, waited: Double, settings: CGRect?, settingsSeen: Bool) -> Bool {
-        // 麦克风：只有系统授权框（用户一回答就算有结果），还没回答就提示
+        // Microphone: only the system prompt (answering it counts as a result); hint while unanswered
         if kind == .mic { return true }
-        // 录屏、辅助功能都要去系统设置里打开开关（要好一会儿，不能当成“没看到”）：
-        // 系统设置开着时，只在它开在了向导之外的另一块屏幕上时提示
+        // Screen recording and Accessibility both need a switch turned on in System Settings (takes a while; can't be treated as "not seen"):
+        // with System Settings open, hint only when it's open on a screen other than the wizard's
         if let f = settings {
             guard let there = Onboarding.screen(containing: f), let here = Onboarding.shared.windowScreen else { return false }
             return there != here
         }
-        // 系统设置出现过、现在关掉了：用户已经看到了（在授权框点了拒绝，或者开完开关选了“稍后”）。
-        // 录屏权限要重开 App 才查得到，不能等“有结果”，否则这句提示会一直挂着
+        // System Settings appeared and is closed now: the user has seen it (denied in the prompt, or turned on the switch and chose "Later").
+        // Screen recording permission only shows up after reopening the app, so we can't wait for a "result", or this hint would stay up forever
         if settingsSeen { return false }
-        // 系统设置还没出来：录屏是系统授权框还在等回答；辅助功能会自动打开系统设置（冷启动可能要好几秒），6 秒还没出来才提示
+        // System Settings hasn't appeared yet: for screen recording the system prompt is still waiting for an answer; Accessibility opens System Settings by itself (a cold start can take several seconds), so hint only after 6 s
         return kind == .screen || waited >= 6
     }
 
@@ -587,7 +594,7 @@ final class OnboardingModel: ObservableObject {
         if step == .languages { defaultSpokenLanguages() }
     }
 
-    // MARK: 麦克风
+    // MARK: Microphone
 
     func requestMic() {
         if micDenied {
@@ -608,8 +615,8 @@ final class OnboardingModel: ObservableObject {
         let input = e.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.channelCount > 0, format.sampleRate > 0 else { return }
-        // 不说话时条要静止：按环境底噪算（底噪跟着最安静的时候走，慢慢往上爬），比底噪高 8 dB 以上才动；
-        // 以前按固定的 -55 dB 算，房间里一点杂音条就一直在晃
+        // The bars stay still when nobody talks: measured against the ambient noise floor (it follows the quietest moments and creeps up slowly), moving only at 8 dB or more above it;
+        // it used to be a fixed -55 dB, so a little room noise kept the bars twitching
         var floor: Double?
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             guard let ch = buffer.floatChannelData?[0] else { return }
@@ -617,7 +624,7 @@ final class OnboardingModel: ObservableObject {
             var sum: Float = 0
             for i in 0..<n { sum += ch[i] * ch[i] }
             let db = 10 * log10(Double(sum) / Double(max(1, n)) + 1e-12)
-            let f = min(db, (floor ?? db) + 0.02)   // 每块约 20 毫秒，底噪最多每秒升 1 dB
+            let f = min(db, (floor ?? db) + 0.02)   // Each buffer is about 20 ms; the noise floor rises at most 1 dB per second
             floor = f
             let v = db < -60 ? 0 : min(1, max(0, (db - f - 8) / 26))
             DispatchQueue.main.async { self?.level = (self?.level ?? 0) * 0.5 + v * 0.5 }
@@ -633,12 +640,12 @@ final class OnboardingModel: ObservableObject {
         level = 0
     }
 
-    // MARK: 录屏
+    // MARK: Screen recording
 
     func requestScreen() {
         screenAsked = true
         watchSystemPrompt(.screen) { CGPreflightScreenCaptureAccess() }
-        // 第一次会弹系统提示；以前拒绝过就不弹了，直接打开设置
+        // The first time shows the system prompt; once denied it no longer shows, so open Settings directly
         if !CGRequestScreenCaptureAccess() {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
                 if !CGPreflightScreenCaptureAccess() { Self.openScreenSettings() }
@@ -650,18 +657,18 @@ final class OnboardingModel: ObservableObject {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
     }
 
-    /// 重新打开 Say Here（录屏权限要重开才生效）；向导记得走到哪一步
+    /// Reopen Say Here (screen recording needs a relaunch to take effect); the wizard remembers which step it was on
     func relaunch() {
-        if Updater.shared.relaunchInstallingUpdate() { return }   // 有下好的新版：让 Sparkle 退出、装上、重开
+        if Updater.shared.relaunchInstallingUpdate() { return }   // A new version is downloaded: let Sparkle quit, install and relaunch
         let cfg = NSWorkspace.OpenConfiguration()
         cfg.createsNewApplicationInstance = true
-        cfg.arguments = [AppInstall.relaunchArgument]   // 旧的马上退出，新的别把它当成“已经开着一个”
+        cfg.arguments = [AppInstall.relaunchArgument]   // The old one quits right away; the new one mustn't take it for "one already running"
         NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: cfg) { _, _ in
             DispatchQueue.main.async { NSApp.terminate(nil) }
         }
     }
 
-    // MARK: 辅助功能
+    // MARK: Accessibility
 
     func requestAX() {
         AX.requestTrust()
@@ -670,15 +677,15 @@ final class OnboardingModel: ObservableObject {
         watchSystemPrompt(.ax) { AXIsProcessTrusted() }
     }
 
-    // MARK: 说话打字
+    // MARK: Dictate
 
-    /// 只记下结束这次录制的那一下是点按还是按住（分别算两项任务里的哪一项）
+    /// Only notes whether the press that ended this recording was a tap or a hold (which of the two tasks it counts toward)
     func fnPress(down: Bool, held: Double) {
         guard step == .dictate, !down else { return }
         lastPressWasTap = held < 0.5
     }
 
-    /// 每次真的开始录都从头算：记下此刻框里的字（新的一句接在后面）和开始时刻
+    /// Every real recording start counts from scratch: note the text in the box right now (the new line goes after it) and the start time
     func recordingStarted() {
         guard step == .dictate else { return }
         dictBase = dictText; talkStart = Date(); talkEnd = nil
@@ -691,8 +698,8 @@ final class OnboardingModel: ObservableObject {
         listening = false
     }
 
-    /// 在“说话打字”这一步录完一句。intoBox：向导窗口在最前，字由这里写进练习框（接在开始录时框里已有的字后面）；
-    /// 否则用户是在别的 App 里说的（字已经照常贴到那里），只给任务打勾
+    /// One line recorded on the "Dictate" step. intoBox: the wizard window is in front, and the text is written into the practice box here (after the text that was
+    /// there when recording started); otherwise the user spoke in another app (the text was pasted there as usual), so just tick the task
     func dictationFinished(dir: URL, intoBox: Bool) {
         let said = (try? String(contentsOf: dir.appendingPathComponent("session.md"), encoding: .utf8))
             .map { ResultDraft(session: $0, dir: dir).units.filter { $0.kind == .speech }.map(\.text).joined(separator: "\n") } ?? ""
@@ -707,14 +714,14 @@ final class OnboardingModel: ObservableObject {
         }
     }
 
-    /// 发送练习框里的字：变成聊天里自己的一条气泡，框清空（可以再说一句）
+    /// Send the practice box's text: it becomes your own chat bubble and the box clears (so you can say another line)
     func sendDictation() {
         let t = dictText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { dictSent.append(t); dictText = "" }
     }
 
-    /// 每分钟多少字（中日韩按字、其他按词）。说得太短（不到 1.5 秒）或者比打字还慢就不显示，免得尴尬
+    /// Characters (CJK) or words (other languages) per minute. Not shown when too short (under 1.5 s) or slower than typing, to avoid embarrassment
     static func rate(_ text: String, seconds: Double) -> Int? {
         guard seconds >= 1.5 else { return nil }
         var units = 0, inWord = false
@@ -728,27 +735,27 @@ final class OnboardingModel: ObservableObject {
         return perMinute >= 80 ? perMinute : nil
     }
 
-    // MARK: 语言
+    // MARK: Languages
 
     var uiLanguage: String {
         get { L.setting }
         set { L.setting = newValue; objectWillChange.send() }
     }
 
-    /// 语言这一步：还一种都没选时，先替用户勾上系统里设的语言（一眼看得出已经选了；至少要留一种才能继续）
+    /// Languages step: if none are selected yet, pre-check the system's languages for the user (visibly selected at a glance; at least one has to stay to continue)
     private func defaultSpokenLanguages() {
         guard Transcriber.spokenLanguages.isEmpty else { return }
         Transcriber.spokenLanguages = Self.recommendedLanguages
         objectWillChange.send()
     }
 
-    /// 推荐的语言：系统的首选语言，加上已启用的键盘输入法的语言（装了中文输入法就推荐中文）。
-    /// 只留识别支持的（Transcriber.whisperLanguages），顺序：首选语言在前；一个都没有就是英语
+    /// Suggested languages: the system's preferred languages plus those of enabled keyboard input sources (a Chinese input method installed → suggest Chinese).
+    /// Only the ones recognition supports (Transcriber.whisperLanguages), preferred languages first; English if none are left
     static let recommendedLanguages: [String] = {
         var codes: [String] = []
         func add(_ id: String) {
             guard var c = Locale.Language(identifier: id).languageCode?.identifier else { return }
-            if c == "nb" || c == "nn" { c = "no" }   // 识别用的是 no
+            if c == "nb" || c == "nn" { c = "no" }   // Recognition uses "no"
             if Transcriber.whisperLanguages.contains(c), !codes.contains(c) { codes.append(c) }
         }
         Locale.preferredLanguages.forEach(add)
@@ -757,7 +764,7 @@ final class OnboardingModel: ObservableObject {
         for src in (TISCreateInputSourceList(props, false)?.takeRetainedValue() as? [TISInputSource]) ?? [] {
             guard let p = TISGetInputSourceProperty(src, kTISPropertyInputSourceLanguages) else { continue }
             let langs = Unmanaged<CFArray>.fromOpaque(p).takeUnretainedValue() as? [String] ?? []
-            if let first = langs.first { add(first) }   // 第一个是这个输入法主要的语言
+            if let first = langs.first { add(first) }   // The first one is this input source's main language
         }
         return codes.isEmpty ? ["en"] : codes
     }()
@@ -770,9 +777,9 @@ final class OnboardingModel: ObservableObject {
     }
 }
 
-// MARK: - 配色（和官网 say.here 一致）
+// MARK: - Colors (match the say.here website)
 
-enum Palette {   // OnboardingPlan.swift 也用
+enum Palette {   // Also used by OnboardingPlan.swift
     static func dyn(_ light: UInt32, _ dark: UInt32) -> Color {
         Color(NSColor(name: nil) { a in
             let v = a.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
@@ -787,18 +794,18 @@ enum Palette {   // OnboardingPlan.swift 也用
     static let surface = dyn(0xFFFFFF, 0x161619)
     static let red = dyn(0xEE4136, 0xFF5449)
     static let green = Color(red: 0.2, green: 0.72, blue: 0.4)
-    static let blue = dyn(0x4F74E3, 0x7B98F5)   // 只用在示例插图里（和聊天头像同一系）
-    // 套餐对比的勾 / 叉和“现在升级”：浅色时深一点（白底上看得清，对比度够），深色时亮一点
+    static let blue = dyn(0x4F74E3, 0x7B98F5)   // Only in sample illustrations (same family as the chat avatars)
+    // The check / cross in the plan comparison and "Upgrade Now": a bit darker in light mode (readable on white, enough contrast), brighter in dark mode
     static let check = dyn(0x1F8A4C, 0x4CC97F)
     static let cross = dyn(0xCC3326, 0xFF6B5E)
 }
 
-// MARK: - 视图
+// MARK: - Views
 
-/// 截图预览（--onboarding-preview）用：“试一次”的示例网页画成刚按下鼠标的样子；动画停在固定的一刻（晃动的中间）
+/// For screenshot previews (--onboarding-preview): the "Try it once" sample page drawn as if the mouse was just pressed; animations stop at a fixed moment (mid-wiggle)
 @MainActor enum OnboardingPreview {
     static var pressed = false
-    /// “边说边指”的粘贴演示一开始选哪个 Tab（--demo-tab ai|chat|doc）
+    /// Which tab the "Talk & point" paste demo starts on (--demo-tab ai|chat|doc)
     static var demoTab: PasteLineDemoTab?
     static var frozenTime: Double?
 }
@@ -811,10 +818,10 @@ struct OnboardingView: View {
         VStack(spacing: 0) {
             ProgressHeader(section: model.step.section)
                 .padding(.top, 34).padding(.horizontal, 40)
-                .opacity(model.signInOnly ? 0 : 1)   // 只为登录打开的：没有进度可言
+                .opacity(model.signInOnly ? 0 : 1)   // Opened only for sign-in: no progress to speak of
             Group {
                 if model.step == .tryIt, model.tryResult != .none, let draft = model.tryDraft {
-                    // 试一次成功：左边一句话，右边就是录完时胶囊上方弹出的那张结果卡片（图文混排，和真实用的时候一模一样）
+                    // Try it once succeeded: one line on the left, and on the right the very result card that pops up above the pill when recording ends (text and images mixed, exactly as in real use)
                     HStack(alignment: .center, spacing: 24) {
                         VStack(alignment: .leading, spacing: 12) {
                             StepText(title: L.t("onb.try.success"), body: "")
@@ -825,7 +832,7 @@ struct OnboardingView: View {
                         ResultEditor(draft: draft, onClose: { model.afterTry() }, maxBodyHeight: 250)
                     }
                 } else if model.step == .plan {
-                    OnboardingPlanView()   // 最后一屏：免费版和 Pro 对比（整页宽）
+                    OnboardingPlanView()   // Last screen: Free vs Pro comparison (full width)
                 } else {
                     HStack(alignment: .center, spacing: 36) {
                         VStack(alignment: .leading, spacing: 0) { content }
@@ -838,9 +845,9 @@ struct OnboardingView: View {
             }
             .frame(maxHeight: .infinity)
             .padding(.horizontal, 40)
-            .id(model.step)   // 换步骤时整页淡入
+            .id(model.step)   // The whole page fades in when the step changes
             .transition(.opacity)
-            // 登录这一步、登录好了：“帮助改进”那一行（整页宽，在“返回 / 继续”上面，所以只一行、不显眼）
+            // Sign-in step, signed in: the "Help improve" row (full width, above "Back / Continue", so it's a single, unobtrusive line)
             if model.step == .signIn, account.signedIn, Features.contribute, Contribute.signedIn {
                 ImproveRow(model: model).padding(.horizontal, 40).padding(.bottom, 18)
             }
@@ -878,17 +885,17 @@ struct OnboardingView: View {
                 if model.promptElsewhere { ElsewhereHint() }
             }
         case .screen:
-            // 和其他权限页一样：说明下面先是授权按钮 / “已允许”（离说明一样远），补充的提示放在按钮下面
-            // （辅助功能页按钮和文字之间有留白，录屏页按钮紧贴着上面的提示框，不好看）
-            // “录屏只保存在你的 Mac 上”：“帮助改进”打开的那一版起改成“保存在你的 Mac 上”（功能开了，原来那句就不对了）
+            // Like the other permission pages: below the explanation comes the permission button / "Allowed" first (the same distance from the text), extra notes go below the button
+            // (the Accessibility page had a gap between button and text, while the screen recording page's button sat right against the note above; didn't look good)
+            // "Recordings stay on your Mac": from the version where "Help improve" is on, it becomes "Recordings are saved on your Mac" (with the feature on, the old line is no longer true)
             StepText(title: L.t("onb.screen.title"), body: L.t(Features.contribute ? "onb.screen.bodySaved" : "onb.screen.body"))
             if model.screen {
                 Granted()
             } else {
                 Primary(title: L.t("onb.screen.button")) { model.requestScreen() }
                 if model.promptElsewhere { ElsewhereHint() }
-                // 打开后系统会要求“退出并重新打开”。点过授权以后换成下面那句“打开了还是没认出来？重新打开”，
-                // 不两段都放（德语等长的语言一屏放不下，标题会顶到进度条）
+                // After turning it on, the system asks to "Quit & Reopen". Once the permission button has been clicked, this switches to the line below ("Turned it on but it still isn't detected? Reopen"),
+                // rather than showing both (in long languages like German it doesn't fit on one screen and the title runs into the progress bar)
                 if !model.screenAsked { Note(text: L.t("onb.screen.restart")) }
                 if model.screenAsked {
                     Text(L.t("onb.screen.reopen")).font(.system(size: 12)).foregroundStyle(Palette.muted).padding(.top, 12)
@@ -898,7 +905,7 @@ struct OnboardingView: View {
                     }
                 }
             }
-            // “绕过私密窗口选择器”的确认是 macOS 15 才有的；macOS 14 不会问，别让用户等一个不会出现的弹窗
+            // The "bypass the private window picker" confirmation only exists on macOS 15; macOS 14 doesn't ask, so don't make the user wait for a prompt that never comes
             if #available(macOS 15, *) { Note(text: L.t("onb.screen.warning")) }
         case .accessibility:
             StepText(title: L.t("onb.ax.title"), body: L.t("onb.ax.body"))
@@ -912,13 +919,13 @@ struct OnboardingView: View {
         case .languages:
             LanguageStep(model: model)
         case .dictate:
-            // 纯听写，只突出一个动作：按住录制键说话、松开。
-            // 右边是个聊天窗口，输入框是真的；“按一下开始、再按一下停止”只是一行小字，键位可以当场换（和 设置 → 录制 里是同一个控件）
-            // 基础 / 进阶：顶上的进度条已经写着“说话打字 · 基础”“边说边指 · 进阶”，标题上方不再重复
-            // （一个标题、最多一行说明，右边的试一试来教）
+            // Pure dictation, with one action highlighted: hold the record key to talk, let go.
+            // On the right is a chat window with a real text field; "press once to start, again to stop" is just a small line, and the key can be changed right there (the same control as in Settings → Recording)
+            // Basic / Advanced: the progress bar at the top already says "Dictate · Basic" and "Talk & point · Advanced", so it isn't repeated above the title
+            // (one title, at most one line of explanation, the try-it on the right does the teaching)
             StepText(title: L.t("onb.dict.title2", Shortcuts.talk.display), body: L.t("onb.dict.body2"))
             if !model.ax {
-                // 没有辅助功能权限，录制键用不了：直接给一个打开的入口，不只是一句说明
+                // Without Accessibility permission the record key doesn't work: offer a direct way to turn it on, not just a line of explanation
                 VStack(alignment: .leading, spacing: 6) {
                     KeyText(text: L.t("onb.dict.needAX", Shortcuts.talk.display), size: 13).font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
                     LinkButton(title: L.t("onb.dict.openAX") + " ›") { model.requestAX() }
@@ -926,11 +933,11 @@ struct OnboardingView: View {
                 .padding(12).frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 10).fill(Palette.soft))
             } else {
-                // 右边面板上方的“在这里试试”已经说了在哪儿试；“按一下开始、再按一下停止”在设置和胶囊上讲，这里不再写
+                // The "Try it here" tag above the right panel already says where to try; "press once to start, again to stop" is covered in Settings and on the pill, so not repeated here
                 TaskRow(done: model.holdDone, title: model.holdDone ? L.t("onb.dict.holdDone") : L.t("onb.dict.holdTask", Shortcuts.talk.display),
                         active: !model.holdDone)
                 if let r = model.dictRate {
-                    // 刚才的语速：比打字（按每分钟 40 字 / 词算）快几倍
+                    // The rate just now: how many times faster than typing (taken as 40 characters / words per minute)
                     HStack(spacing: 7) {
                         Image(systemName: "bolt.fill").font(.system(size: 11)).foregroundStyle(Palette.green)
                         Text(L.t("onb.dict.rate", r, max(2, Int((Double(r) / 40).rounded()))))
@@ -943,10 +950,10 @@ struct OnboardingView: View {
                 }
             }
             if Shortcuts.talk.usesFn, let other = FnKey.conflictingApp { Note(text: L.t("onb.fn.conflict", other)) }
-            // “更换录制键”在上、键在下：有的语言说明很长，放一行时按键框在录新键时变宽会挤不下。
-            // 不用 ViewThatFits 两种排法来回换：换的时候按键框会被重建，正在录的新键就被取消了
+            // "Change record key" on top, the key below: in some languages the label is long, and on one line the key box widening while recording a new key wouldn't fit.
+            // No ViewThatFits switching between two layouts: switching rebuilds the key box, which cancels the new key being recorded
             VStack(alignment: .leading, spacing: 6) {
-                // 比设置页里的大一号
+                // One size larger than in Settings
                 Text(L.t("onb.fn.keyLabel")).font(.system(size: 13)).foregroundStyle(Palette.muted)
                 ShortcutField(kind: .talk, large: true)
             }
@@ -954,13 +961,14 @@ struct OnboardingView: View {
             if let e = ShortcutCapture.shared.error, e.kind == .talk {
                 Text(e.text).font(.system(size: 12)).foregroundStyle(Palette.red).fixedSize(horizontal: false, vertical: true).padding(.top, 6)
             }
-            // 打字提醒（TypingNudge）不在向导里问：
-            // 默认开，提示上就有“不再提醒”，设置 → 快捷键与录制 里也能关
+            // The typing reminder (TypingNudge) isn't asked about in the wizard:
+            // on by default; the reminder itself has "Don't Remind Me", and it can also be turned off in Settings → Shortcuts & Recording
         case .learn:
-            // 说话打字已经讲过“结果贴进输入框”，这里只讲边说边指。标题分两行（用户挑的方案二）：第一行“边说边指”，
-            // 第二行小一号写三种玩法，和右边练习区的三个小标签对应（以前标题只说晃一晃，右边却有三种：用户觉得对不上），一行放下、不在中间折开。
-            // 下面那一块跟着右边当前要练的那一样讲（LearnTip）：晃一晃时是最容易做错的“不用按住鼠标”（按住拖会被记成拖动，
-            // 在别的 App 里还会选中、拖走东西），要很显眼，带小动画；点一下、划选时是“照常…”
+            // Dictate already covered "the result is pasted into the text field", so this only teaches Talk & point. The title has two lines:
+            // "Talk & point" on the first, the two ways in a smaller size on the second, matching the two small tags in the practice area on the right (the title used to
+            // mention only wiggling while the right had several, which didn't match); it fits on one line, not broken in the middle.
+            // The block below follows whichever one the right side is practicing (LearnTip): for wiggle it's the most common mistake, "Don't hold the mouse button" (a held drag is recorded as a drag,
+            // and in other apps it also selects or drags things away), very visible, with a small animation; for select it's "Just … as usual"
             VStack(alignment: .leading, spacing: 6) {
                 Text(L.t("onb.point.title")).font(.system(size: 28, weight: .semibold))
                     .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
@@ -969,12 +977,12 @@ struct OnboardingView: View {
             }
             .padding(.bottom, 18)
             LearnTip(task: model.learnTask)
-                .id(model.learnTask == .done ? .point : model.learnTask)   // 换一样时淡入淡出（做完了回到“不用按住鼠标”，不再闪一下）
+                .id(model.learnTask == .done ? .point : model.learnTask)   // Fade between tasks (when done, back to "Don't hold the mouse button" without a flash)
                 .transition(.opacity)
                 .animation(.easeOut(duration: 0.25), value: model.learnTask)
-            // 晃一晃被认出来以后：旁边给看“粘进 Claude 里是什么样”（用户看到 Agent 里的“> 指向 …”不知道是什么），
-            // 之后跟着练习区最近认出的那一样换（指着 / 点击 / 划选）。
-            // 一开始就占着位置、只是看不见：左右两栏是居中对齐的，出现时左栏变高会让标题整体往上跳
+            // Once a wiggle is recognized: show beside it "what it looks like pasted into Claude" (users who saw "> Pointing at …" in an agent didn't know what it was),
+            // then follow whichever one the practice area recognized most recently (pointing / selection).
+            // Takes up its space from the start, just invisible: the two columns are center-aligned, so the left column growing when it appears would make the title jump up
             let pointed = model.learnTask != .point || model.learnJustDone
             PasteLineDemo(seen: model.learnSeen).padding(.top, 16)
                 .opacity(pointed ? 1 : 0).offset(y: pointed ? 0 : 6)
@@ -983,12 +991,12 @@ struct OnboardingView: View {
         case .tryIt:
             StepText(title: model.tryResult == .none ? L.t("onb.try.title") : L.t("onb.try.success"), body: "")
             if model.tryResult == .none {
-                // 不要求先点进输入框：在哪儿都能录（网页、设计稿、文档……）。输入框只决定结果去哪：
-                // 在输入框里就直接粘贴，不在就从小胶囊上方弹出结果卡片。右边放一张示例网页，可以就在这里试
+                // No need to click into a text field first: you can record anywhere (web pages, designs, docs…). The text field only decides where the result goes:
+                // in a text field it's pasted right away; otherwise a result card pops up above the pill. On the right is a sample web page to try it right here
                 VStack(alignment: .leading, spacing: 12) {
                     NumberRow(n: 1, text: L.t("onb.try.step2", Shortcuts.talk.display))
                     NumberRow(n: 2, text: L.t("onb.try.pointAt"), quote: L.t("onb.try.say"))
-                    // 第 2 步的一部分（和第 2 步的文字对齐）：QQ 群里的真实用户在这一步按住鼠标晃
+                    // Part of step 2 (aligned with step 2's text): real users in the QQ group held the mouse button while wiggling on this step
                     NoHoldCallout().padding(.leading, 30)
                     NumberRow(n: 3, text: L.t("onb.try.step3"))
                 }
@@ -1001,14 +1009,14 @@ struct OnboardingView: View {
                 Text(model.tryResult == .pasted ? L.t("onb.try.successPasted") : L.t("onb.try.successCopied"))
                     .font(.system(size: 14)).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
             }
-        case .plan: EmptyView()   // 整页另画（OnboardingPlanView）
+        case .plan: EmptyView()   // Drawn as a whole page (OnboardingPlanView)
         }
     }
 
-    /// 右边是能直接试的（说话打字的聊天框、边说边指的练习区、试一次的示例网页）
+    /// The right side can be tried directly (Dictate's chat box, Talk & point's practice area, Try it once's sample page)
     private var tryHere: Bool {
         switch model.step {
-        case .dictate: return model.ax   // 没有辅助功能权限时录制键用不了，先不说“在这里试”
+        case .dictate: return model.ax   // Without Accessibility the record key doesn't work, so don't say "try it here" yet
         case .learn: return true
         case .tryIt: return model.ax && model.tryResult == .none
         default: return false
@@ -1024,9 +1032,9 @@ struct OnboardingView: View {
         case .accessibility: SwitchVisual(on: model.ax)
         case .languages: GlobeVisual()
         case .dictate: DictateVisual(model: model)
-        case .learn: LearnPointVisual(model: model)   // 在这里练一下“晃一晃就是在指”（不用按鼠标），顺手调灵敏度
+        case .learn: LearnPointVisual(model: model)   // Practice here that "wiggling is pointing" (no mouse button needed), and tune the sensitivity along the way
         case .tryIt: model.tryResult == .none ? AnyView(TryPageVisual()) : AnyView(SuccessVisual())
-        case .plan: EmptyView()   // 整页另画（OnboardingPlanView）
+        case .plan: EmptyView()   // Drawn as a whole page (OnboardingPlanView)
         }
     }
 }
@@ -1036,7 +1044,7 @@ private struct ProgressHeader: View {
     var body: some View {
         let titles = [L.t("onb.section.start"), L.t("onb.section.permissions"), L.t("onb.section.setup"),
                       L.t("onb.section.dictate"), L.t("onb.section.point")]
-        // 说话打字、边说边指两段后面带上“基础 / 进阶”，放不下（有的语言说明长）就只写原来的名字
+        // The Dictate and Talk & point segments get "Basic / Advanced"; if it doesn't fit (long labels in some languages), just the plain name
         let levels: [Int: String] = [3: L.t("onb.level.basicShort"), 4: L.t("onb.level.advancedShort")]
         HStack(spacing: 8) {
             ForEach(titles.indices, id: \.self) { i in
@@ -1047,7 +1055,7 @@ private struct ProgressHeader: View {
                             .foregroundStyle(i == section ? Palette.ink : Palette.muted)
                     }
                     if let level = levels[i] {
-                        // 带“基础 / 进阶”的只在一行放得下时用；放不下照旧是原来的名字（长的照旧折行）
+                        // The "Basic / Advanced" version only when it fits on one line; otherwise the plain name as before (long ones still wrap)
                         ViewThatFits(in: .horizontal) { title(titles[i] + " · " + level).lineLimit(1).fixedSize(); title(titles[i]) }
                     } else {
                         title(titles[i])
@@ -1072,9 +1080,9 @@ private struct Footer: View {
                 Button(L.t("onb.skip")) { model.next() }.buttonStyle(QuietButton())
             }
             switch model.step {
-            // 每页同一时间只有一个实心墨色按钮：当下该点的那个。页面里还有授权按钮要点时，“继续”先是灰的；
-            // “试一次”还没录时，右下角只是“暂时跳过”，不抢眼（要做的是按住 fn 去指那个按钮）。
-            // 亮红（品牌渐变）只留给升级入口这种偶尔出现的地方，向导里每一步都用太跳
+            // Only one solid ink button per page at a time: the one to click now. While a permission button on the page still needs clicking, "Continue" is gray at first;
+            // before the try-it recording, the bottom right is just an unobtrusive "Skip for Now" (the task is to hold fn and point at that button).
+            // Bright red (the brand gradient) is reserved for occasional spots like upgrade entry points; on every wizard step it would be too loud
             case .welcome: Button(L.t("onb.start")) { model.next() }.buttonStyle(InkButton())
             case .tryIt:
                 if model.tryResult == .none {
@@ -1092,17 +1100,17 @@ private struct Footer: View {
         case .microphone: return model.mic
         case .screen: return model.screen
         case .accessibility: return model.ax
-        case .signIn: return account.signedIn || account.signInServiceDown   // 登录不能跳过（登录服务连不上时可以先往下走）
-        case .languages: return !Transcriber.spokenLanguages.isEmpty   // 至少选一种你说的语言
-        // 分享 / 不分享，选一个（预先选了的点“继续”就记下）。没登录（向导停在这一步时退出了登录）：选不了，可以直接往下走
+        case .signIn: return account.signedIn || account.signInServiceDown   // Sign-in can't be skipped (when the sign-in service is unreachable you can go on for now)
+        case .languages: return !Transcriber.spokenLanguages.isEmpty   // At least one language you speak
+        // Share / don't share: pick one (a preselected choice is recorded on "Continue"). Not signed in (signed out while the wizard sat on this step): can't choose, may go straight on
         default: return true
         }
     }
-    /// 麦克风、辅助功能可以先跳过（不开也能用，只是少功能）；录屏是必须的
+    /// Microphone and Accessibility can be skipped for now (the app works without them, with fewer features); screen recording is required
     private var canSkip: Bool { model.step == .microphone || model.step == .accessibility }
 }
 
-// MARK: 小部件
+// MARK: Small components
 
 private struct StepText: View {
     var title: String
@@ -1129,11 +1137,11 @@ private struct Granted: View {
             Image(systemName: "checkmark.circle.fill").foregroundStyle(Palette.green)
             Text(L.t("onb.granted")).font(.system(size: 14, weight: .medium))
         }
-        .padding(.top, 14)   // 和授权按钮一样，离上面的说明一样远（每个权限页都一样）
+        .padding(.top, 14)   // The same distance from the explanation above as the permission button (the same on every permission page)
     }
 }
 
-/// “没看到系统弹窗？可能在另一块屏幕上”（接了多块屏幕、点了授权按钮却迟迟没有结果时）
+/// "Don't see the macOS prompt? … it may have opened on another screen" (several displays, permission button clicked but no result for a while)
 private struct ElsewhereHint: View {
     var body: some View {
         Label(L.t("onb.promptElsewhere"), systemImage: "rectangle.on.rectangle")
@@ -1187,10 +1195,10 @@ private struct TaskRow: View {
 private struct NumberRow: View {
     var n: Int
     var text: String
-    var quote: String? = nil   // 要说的那句话：单独一块，左边一道红线（和“说话打字”那页右边的“试着说”一样）
+    var quote: String? = nil   // The line to say: a block of its own with a red bar on the left (like "Try saying" on the right of the Dictate page)
     var body: some View {
-        // 文字里有换行：第一行是这一步要做的，后面是补充说明（隔开一点、颜色浅一点）。
-        // 编号是淡红底上的红字（左边全是纯黑色，看着有点烦）
+        // The text has a line break: the first line is what to do on this step, the rest is extra explanation (spaced a little apart, lighter color).
+        // The number is red on a light-red background (the left side being all pure black was a bit irritating)
         let parts = text.split(separator: "\n", maxSplits: 1).map(String.init)
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text("\(n)").font(.system(size: 12, weight: .bold)).foregroundStyle(Palette.red)
@@ -1212,7 +1220,7 @@ private struct NumberRow: View {
     }
 }
 
-/// 右边能直接试的那一块：顶边上一枚小标签“在这里试试”
+/// The block on the right you can try directly: a small "Try it here" tag on its top edge
 private struct TryHereTag: View {
     var body: some View {
         HStack(spacing: 5) {
@@ -1222,7 +1230,7 @@ private struct TryHereTag: View {
         .foregroundStyle(Palette.red)
         .padding(.horizontal, 11).frame(height: 24)
         .background(Capsule().fill(Palette.red.opacity(0.1)))
-        .background(Capsule().fill(Palette.bg))   // 不透明：盖住底下舞台的边框
+        .background(Capsule().fill(Palette.bg))   // Opaque: covers the stage border beneath it
         .overlay(Capsule().strokeBorder(Palette.red.opacity(0.35), lineWidth: 1))
         .fixedSize()
     }
@@ -1235,8 +1243,8 @@ private struct LanguageStep: View {
         let names = Dictionary(uniqueKeysWithValues: Transcriber.languageChoices().map { ($0.code, $0.name) })
         let chosen = Set(Transcriber.spokenLanguages)
         let name = { (c: String) in (names[c] ?? c).components(separatedBy: " (").first ?? c }
-        // 推荐的一组放最上面（根据系统语言和输入法，进这一步时已经替用户勾好）；下面是其他常用的，
-        // 再加上已经选了、但两组里都没有的（比如在设置里选过的荷兰语）：选了的一定看得见
+        // The suggested group goes on top (from the system languages and input sources, already checked for the user on entering this step); below are other common ones,
+        // plus any that are selected but in neither group (e.g. Dutch chosen earlier in Settings): selected ones are always visible
         let recommended = OnboardingModel.recommendedLanguages
         let others = common.filter { !recommended.contains($0) }
             + Transcriber.spokenLanguages.filter { !common.contains($0) && !recommended.contains($0) }
@@ -1247,7 +1255,7 @@ private struct LanguageStep: View {
                 Text(L.t("menu.uiLanguageAuto")).tag("auto")
                 ForEach(L.languages, id: \.code) { Text($0.name).tag($0.code) }
             }
-            .labelsHidden().fixedSize().padding(.top, 6)   // 左边和上面的“App 语言”对齐（固定宽度的框里系统会把下拉框居中）
+            .labelsHidden().fixedSize().padding(.top, 6)   // Left edge aligned with "App language" above (in a fixed-width frame the system centers the pop-up)
             Text(L.t("onb.lang.spoken")).font(.system(size: 13, weight: .semibold)).padding(.top, 18)
             Text(L.t("onb.lang.spokenPick")).font(.system(size: 12)).foregroundStyle(Palette.muted)
                 .fixedSize(horizontal: false, vertical: true).padding(.top, 4)
@@ -1265,7 +1273,7 @@ private struct LanguageStep: View {
     }
 }
 
-/// 一排排可点选的语言标签
+/// Rows of tappable language chips
 private struct FlowChips: View {
     var items: [(String, String)]
     var chosen: Set<String>
@@ -1275,7 +1283,7 @@ private struct FlowChips: View {
             ForEach(items, id: \.0) { code, name in
                 let on = chosen.contains(code)
                 Button { toggle(code) } label: {
-                    // 选中的：墨色底 + 对勾，一眼看得出选了哪些
+                    // Selected: ink background + check mark, so it's obvious at a glance which are selected
                     HStack(spacing: 4) {
                         if on { Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)) }
                         Text(name).font(.system(size: 12, weight: on ? .semibold : .regular)).lineLimit(1).minimumScaleFactor(0.75)
@@ -1290,8 +1298,8 @@ private struct FlowChips: View {
     }
 }
 
-/// 第 2 步：登录（不能跳过）。在浏览器里选 Google 账号或用邮箱收验证码，完成后浏览器自动跳回来（见 Account）。
-/// 登录好了，底下是“帮助改进”那一行（ImproveRow）
+/// Step 2: sign in (can't be skipped). In the browser, pick a Google account or get a code by email; when done the browser jumps back automatically (see Account).
+/// Once signed in, the "Help improve" row (ImproveRow) sits below
 private struct SignInStep: View {
     @ObservedObject var model: OnboardingModel
     @ObservedObject private var account = Account.shared
@@ -1323,22 +1331,22 @@ private struct SignInStep: View {
             SignInButtons(width: 250, height: 38, google: { account.signIn(method: "google") }, email: { account.signIn(method: "email") })
         }
         if account.signInServiceDown, !account.signedIn, !account.exchanging {
-            // 登录服务连不上（还没上线、没联网）：写清楚连不上、给“重试”（再探测一次）。登录按钮照样摆着——登录这一步不能跳过，
-            // 一次没联网、一次超时就把按钮藏起来的话，网络一好用户反而没法登录（审查）；先用本机转写，之后在 设置 → 账户 登录
+            // Sign-in service unreachable (not live yet, offline): say plainly that it can't be reached and offer "Retry" (probe again). The sign-in buttons stay: this step can't be skipped,
+            // and hiding them after one offline moment or one timeout would leave the user unable to sign in once the network is back (review); use on-device transcription for now, sign in later in Settings → Account
             Note(text: L.t("onb.signin.serviceDown2"))
             HStack(spacing: 8) {
                 LinkButton(title: L.t("plan.retry")) { Task { await account.probeSignInService() } }.disabled(account.probingSignIn)
                 if account.probingSignIn { ProgressView().controlSize(.small).padding(.top, 8) }
             }
         }
-        // 登录时连不上（换取令牌 404、断网）的那句和上面那条说明是同一个意思：说明显示着时不再重复
+        // The message for failing to connect during sign-in (token exchange 404, offline) says the same as the note above: don't repeat it while the note is shown
         if let e = account.error, !account.signedIn, !(account.signInServiceDown && !account.exchanging && e == L.t("account.serviceDown2")) {
             Text(e).font(.system(size: 12.5)).foregroundStyle(Palette.red).fixedSize(horizontal: false, vertical: true).padding(.top, 10)
         }
     }
 }
 
-/// 登录这一步右边：一张账户卡片。没登录时是空的头像和占位线，登录后是头像首字母、邮箱和试用天数
+/// Right side of the sign-in step: an account card. Before sign-in an empty avatar and placeholder lines; after, the avatar initial, the email and the trial days
 private struct SignInVisual: View {
     @ObservedObject private var account = Account.shared
 
@@ -1384,10 +1392,10 @@ private struct SignInVisual: View {
     }
 }
 
-// MARK: 按钮样式
+// MARK: Button styles
 
-/// 主按钮：实心墨色、浅字。不能点的时候是灰底灰字（以前是半透明的墨色：和页面里该点的授权按钮分不清）。
-/// 插图里的按钮、胶囊都画成浅色描边的示意，不会和它混
+/// Primary button: solid ink with light text. Disabled: gray background, gray text (it used to be translucent ink, hard to tell apart from the permission button to click on the page).
+/// Buttons and pills in illustrations are drawn as light outlined sketches, so they don't get mixed up with it
 private struct InkButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View { Face(label: configuration.label, pressed: configuration.isPressed) }
 
@@ -1420,7 +1428,7 @@ private struct QuietButton: ButtonStyle {
     }
 }
 
-// MARK: 右边的小画面（都是代码画的、会动）
+// MARK: Small animations on the right (all drawn in code, animated)
 
 private struct Stage<Content: View>: View {
     @ViewBuilder var content: Content
@@ -1433,7 +1441,7 @@ private struct Stage<Content: View>: View {
     }
 }
 
-/// 一个小窗口里，光标绕着按钮画红色光迹，底下是录制中的胶囊
+/// A small window where the pointer draws a red trail around a button, with the recording pill below
 private struct WelcomeVisual: View {
     var body: some View {
         TimelineView(.animation) { tl in
@@ -1446,7 +1454,7 @@ private struct WelcomeVisual: View {
                     RoundedRectangle(cornerRadius: 3).fill(Palette.line).frame(width: 150, height: 8)
                     RoundedRectangle(cornerRadius: 3).fill(Palette.line).frame(width: 190, height: 8)
                     RoundedRectangle(cornerRadius: 3).fill(Palette.line).frame(width: 120, height: 8)
-                    // 插图里的按钮画成浅色描边的小示意：不能和右下角真正要点的按钮抢。文字跟界面语言走（以前中文界面这里也是英文 Submit）
+                    // Buttons in illustrations are drawn as light outlined sketches: they mustn't compete with the real button to click at the bottom right. The text follows the app language (the Chinese UI used to show the English "Submit" here too)
                     Text(L.t("onb.learn.sampleButton")).font(.system(size: 10, weight: .medium)).foregroundStyle(Palette.muted)
                         .padding(.horizontal, 11).padding(.vertical, 4)
                         .overlay(Capsule().strokeBorder(Palette.line, lineWidth: 1.2)).padding(.top, 6)
@@ -1459,7 +1467,7 @@ private struct WelcomeVisual: View {
     }
 }
 
-/// 红色彗尾：最近 0.35 秒的轨迹，越新越粗
+/// Red comet tail: the trail of the last 0.35 s, thicker where newer
 private struct LaserTrail: View {
     var t: Double
     var center: CGPoint
@@ -1483,7 +1491,7 @@ private struct LaserTrail: View {
     }
 }
 
-/// 插图里的录音胶囊：画成浅色描边的小示意（真的胶囊是黑色的，但在向导里黑色实心的东西会被当成要点的按钮）
+/// The recording pill in illustrations: drawn as a light outlined sketch (the real pill is black, but in the wizard solid black things get taken for buttons to click)
 private struct MiniPill: View {
     var t: Double
     var body: some View {
@@ -1502,7 +1510,7 @@ private struct MiniPill: View {
         .overlay(Capsule().strokeBorder(Palette.line, lineWidth: 1.2))
     }
 
-    /// 第 i 根声波条的高度（单独写成函数、标明类型：写在 .frame 里时 Xcode 16 的编译器推断不出来，报“无法在合理时间内完成类型检查”）
+    /// Height of the i-th wave bar (a separate function with explicit types: inside .frame, Xcode 16's compiler couldn't infer it and reported "unable to type-check this expression in reasonable time")
     static func barHeight(_ t: Double, _ i: Int) -> CGFloat {
         let k = Double(i)
         let wave: Double = abs(sin(t * 5 + k * 0.8))
@@ -1511,8 +1519,8 @@ private struct MiniPill: View {
     }
 }
 
-/// 麦克风：上面一个固定不动的话筒，下面一排音量条在固定高度的框里上下伸缩（以前话筒挂在音量条底下，
-/// 音量一变整排的高度变了，话筒跟着上下跳）
+/// Microphone: a fixed microphone on top, and below it a row of level bars growing and shrinking inside a fixed-height frame (the mic used to hang below the bars,
+/// so whenever the level changed, the row's height changed and the mic jumped up and down)
 private struct MeterVisual: View {
     var level: Double
     var active: Bool
@@ -1535,13 +1543,13 @@ private struct MeterVisual: View {
                     }
                 }
                 .animation(.easeOut(duration: 0.1), value: level)
-                .frame(height: 64)   // 固定高度：音量条在里面上下对称地伸缩，上面的话筒不动
+                .frame(height: 64)   // Fixed height: the bars grow and shrink symmetrically inside, and the mic above stays put
             }
         }
     }
 }
 
-/// 画一个 macOS 权限弹窗的样子，突出“允许”
+/// Draws what a macOS permission prompt looks like, highlighting "Allow"
 private struct DialogVisual: View {
     var granted: Bool
     var body: some View {
@@ -1573,7 +1581,7 @@ private struct DialogVisual: View {
     }
 }
 
-/// 系统设置里辅助功能列表的样子：Say Here 一行，开关打开。别的 App 名字跟界面语言走（和系统设置里显示的一样）
+/// What the Accessibility list in System Settings looks like: a Say Here row with its switch on. Other app names follow the app language (as System Settings shows them)
 private struct SwitchVisual: View {
     var on: Bool
     var body: some View {
@@ -1603,7 +1611,7 @@ private struct SwitchVisual: View {
     }
 }
 
-/// 录制快捷键的键帽（默认 fn）：按下时下沉、变红
+/// The record shortcut's keycap (fn by default): sinks and turns red when pressed
 private struct KeyVisual: View {
     var down: Bool
     var body: some View {
@@ -1623,33 +1631,27 @@ private struct KeyVisual: View {
     }
 }
 
-/// 怎么用：练习区。上面三个小任务（晃一晃、点一下、划选文字），做到一个打一个勾；
-/// 区域里一段可以划选的文字和一个按钮，晃动用和录制时同一套检测、画同样的光迹，点击画同样的点击圈，划选后显示选中了什么。
-/// 下面是灵敏度滑块（和 设置 → 鼠标指示 是同一个设置），边试边调。不录制、不截图
+/// How to use: the practice area. Two small tasks on top (wiggle, select text), each ticked when done;
+/// in the area a selectable line of text; wiggling uses the same detection as recording and draws the same trail, and selecting shows what was selected. Clicks aren't recorded, so they aren't practiced here.
+/// Below is the sensitivity slider (the same setting as Settings → Pointing), to tune while trying. No recording, no screenshots
 private struct LearnPointVisual: View {
     @ObservedObject var model: OnboardingModel
     @State private var sensitivity = PointerSensitivity.value
-    @State private var selectionNote: (text: String, t: Double)?   // 右上角提示“认出来了：划选「…」”
-    @State private var lastSelectAt = -Double.infinity   // 最近一次划选出文字的时刻：按住拖着划选不算“按住鼠标晃”
+    @State private var selectionNote: (text: String, t: Double)?   // Top-right note "Got it: selected “…”"
+    @State private var lastSelectAt = -Double.infinity   // When text was last selected: dragging to select while held doesn't count as "wiggling with the mouse button held"
 
     var body: some View {
         let task = model.learnTask
         VStack(alignment: .leading, spacing: 0) {
-            // 三个小标签是进度：当前这一样突出，做过的打勾，后面的淡
+            // The two small tags show progress: the current one stands out, done ones get a check, later ones are faded
             HStack(spacing: 6) {
                 chip(L.t("onb.learn.chipPoint"), .point)
-                chip(L.t("onb.learn.chipClick"), .click)
                 chip(L.t("onb.learn.chipSelect"), .select)
             }
             .padding(.bottom, 8)
-            // 区域里只放当前这一样：要晃的空白区域（点阵）/ 要点的按钮 / 要划选的那句话，上面一行说要做什么
+            // Only the current one goes in the area: the blank area to wiggle in (dot grid) / the line to select, with a line above saying what to do
             PointerTryArea(height: 172, practice: true, dots: task == .point,
                            onPoint: { model.learnPointRecognized() },
-                           onClick: { n in
-                               model.learnClicked(button: false, count: n)
-                               // 双击、三击选词：松开时右上角接着写“双击选中「…」”（和真的录制一样），不换成“点击”
-                               if n >= 2, case .clickSelect = model.learnSeen { showNote(model.learnSeen) }
-                           },
                            onPressedDrag: { wiggle, pressStart in model.learnPressedDrag(wiggle: wiggle, selected: lastSelectAt >= pressStart) },
                            note: selectionNote) {
                 target(task)
@@ -1672,6 +1674,7 @@ private struct LearnPointVisual: View {
         .animation(.easeOut(duration: 0.25), value: model.learnTask)
         .animation(.easeOut(duration: 0.2), value: model.learnJustDone)
         .animation(.easeOut(duration: 0.2), value: model.learnPressedHint)
+        .animation(.easeOut(duration: 0.2), value: model.learnDragHint)
     }
 
     @ViewBuilder private func target(_ task: OnboardingModel.LearnTask) -> some View {
@@ -1679,20 +1682,20 @@ private struct LearnPointVisual: View {
             switch task {
             case .point:
                 IconView(icon: .pointer, size: 22, color: model.learnPressedHint ? Palette.red : MP.faint)
-                // 按住鼠标晃了：那一行换成显眼的提示（和设置 → 鼠标指示里试验区的同一句）
+                // Wiggled with the mouse button held: that line becomes the prominent hint (the same text as the try area in Settings → Pointing)
                 if model.learnPressedHint { pressedHint } else { instruction(L.t("onb.learn.doPoint")) }
-            case .click:
-                if model.learnPressedHint { pressedHint }   // 点一下、划选时按住晃了：提示放在说明上面
-                instruction(L.t("onb.learn.doClick"))
-                Button(L.t("onb.learn.sampleButton")) { model.learnClicked(button: true) }.buttonStyle(InkButtonStyle(small: true))
             case .select:
-                if model.learnPressedHint { pressedHint }
-                // 只有一行（两行太多）：这句说明本身就是要划选的那句
-                selectableLine(L.t("onb.learn.doSelect")) { model.learnTextSelected($0, clickCount: $1) }
+                // Held and wiggled while selecting, or selected by double-click: the hint goes above the instruction
+                if model.learnPressedHint { pressedHint } else if model.learnDragHint { dragHint }
+                // Just one line (two lines is too many): the instruction itself is the line to select
+                selectableLine(L.t("onb.learn.doSelect")) { model.learnTextSelected($0) }
             case .done:
-                // 做完以后练习区照样能玩：按住鼠标来回晃了也提示（放在最上面，勾先藏起来，放得下）
+                // After both are done the practice area still works: holding the mouse button and wiggling back and forth, or selecting
+                // by double-click, shows the hint too (at the very top, with the checks hidden first so it fits)
                 if model.learnPressedHint {
                     pressedHint
+                } else if model.learnDragHint {
+                    dragHint
                 } else {
                     ZStack {
                         Circle().fill(Palette.green)
@@ -1700,16 +1703,20 @@ private struct LearnPointVisual: View {
                     }
                     .frame(width: 24, height: 24)
                 }
-                selectableLine(L.t("onb.learn.allDone")) { model.learnTextSelected($0, clickCount: $1) }   // 做完了这一句也能划选（用户想再玩一下）
+                selectableLine(L.t("onb.learn.allDone")) { model.learnTextSelected($0) }   // After finishing, this line can be selected too (the user may want to play some more)
             }
         }
-        // 顶上留出右上角“认出来了：…”那一行，不压在文字上
+        // Leave room at the top for the top-right "Got it: …" line, so it doesn't sit on the text
         .padding(.horizontal, 18).padding(.top, 22).padding(.bottom, 8)
     }
 
-    /// “不用按住鼠标，松开后晃一晃光标就行”：红色、带浅红底，很显眼
-    private var pressedHint: some View {
-        Text(L.t("main.ptr.tryPressed")).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(Palette.red)
+    /// "No need to hold the mouse button. Just let go and wiggle the pointer.": red with a light-red background, very visible
+    private var pressedHint: some View { hint(L.t("main.ptr.tryPressed")) }
+    /// "Only dragging to select gets recorded. Double-clicking doesn't.": as visible as the one above
+    private var dragHint: some View { hint(L.t("onb.learn.dragHint")) }
+
+    private func hint(_ text: String) -> some View {
+        Text(text).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(Palette.red)
             .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 12).padding(.vertical, 8)
             .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Palette.red.opacity(0.08)))
@@ -1717,32 +1724,33 @@ private struct LearnPointVisual: View {
             .transition(.opacity)
     }
 
-    /// 能划选的一行（和说明一样的字号、颜色，居中）：划选了两个字以上，右上角提示“认出来了：划选「…」”，再调 selected
-    /// （带上选出这段字的那一下按下的连击数：双击、三击选词时文字框在按下的那一刻就选好了，这时的事件就是那一下按下；拖着划选是 1）
-    private func selectableLine(_ text: String, selected: @escaping (String, Int) -> Void) -> some View {
-        SelectableText(text: text, size: 13.5, weight: .medium, center: true) { s in
-            if !s.isEmpty { lastSelectAt = Date().timeIntervalSinceReferenceDate }   // 按住拖着划选出了文字：这次按住不提示
-            guard s.count >= 2 else { return }
+    /// A selectable line (same size and color as the instruction, centered): drag-selecting two or more characters shows "Got it: selected “…”"
+    /// at the top right, then calls selected. Only drag selection counts (OnboardingModel.selectGesture: like recording, it looks at whether the
+    /// press dragged). Double- and triple-click word selection are clicks, which recording doesn't record, so the practice area doesn't tick them
+    /// either (what's taught must match real recording); it hints "Only dragging to select gets recorded. Double-clicking doesn't." instead
+    /// (OnboardingModel.learnClickSelected). Keyboard selection and ⇧-click aren't recorded either: they don't count and get no hint
+    private func selectableLine(_ text: String, selected: @escaping (String) -> Void) -> some View {
+        SelectableText(text: text, size: 13.5, weight: .medium, center: true) { s, gesture in
+            if !s.isEmpty { lastSelectAt = Date().timeIntervalSinceReferenceDate }   // Text selected by dragging while held: no hint for this press
             let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !t.isEmpty else { return }
-            let e = NSApp.currentEvent
-            let count = e.map { $0.type == .leftMouseDown || $0.type == .leftMouseUp ? max(1, $0.clickCount) : 1 } ?? 1
-            showNote(count >= 2 ? .clickSelect(count: min(count, 3), text: t) : .select(t))
-            selected(t, count)
+            switch gesture {
+            case .clickSelect:
+                if !t.isEmpty { model.learnClickSelected() }
+            case .drag:
+                guard s.count >= 2, !t.isEmpty else { return }
+                showNote(t)
+                selected(t)
+            case .other:
+                break
+            }
         }
         .frame(height: 22)
     }
 
-    /// 右上角“认出来了：…”写成和真的录制一样：划选「…」/ 双击（三击）选中「…」
-    private func showNote(_ seen: OnboardingModel.LearnSeen) {
+    /// The top-right "Got it: …" is written as in a real recording: Select “…”
+    private func showNote(_ t: String) {
         func short(_ t: String) -> String { (t.count > 10 ? String(t.prefix(10)) + "…" : t).replacingOccurrences(of: "\n", with: " ") }
-        let text: String
-        switch seen {
-        case .select(let t): text = L.t("main.ptr.trySelected", short(t))
-        case .clickSelect(let c, let t): text = L.t("main.ptr.tryClickSelected", L.t(c >= 3 ? "act.tripleClick" : "act.doubleClick"), short(t))
-        default: return
-        }
-        selectionNote = (text, Date().timeIntervalSinceReferenceDate)
+        selectionNote = (L.t("main.ptr.trySelected", short(t)), Date().timeIntervalSinceReferenceDate)
     }
 
     private func instruction(_ text: String) -> some View {
@@ -1753,7 +1761,7 @@ private struct LearnPointVisual: View {
     private func chip(_ title: String, _ task: OnboardingModel.LearnTask) -> some View {
         let done = task.rawValue < model.learnTask.rawValue || (task == model.learnTask && model.learnJustDone)
         let current = task == model.learnTask && !done
-        // 当前这一样：墨色实心（和语言那一步选中的标签一样）；做过的：绿勾；后面的：淡
+        // Current one: solid ink (like the selected chips in the Languages step); done ones: green check; later ones: faded
         return HStack(spacing: 5) {
             ZStack {
                 Circle().strokeBorder(done ? Color.clear : (current ? Palette.bg.opacity(0.8) : Palette.line), lineWidth: 1.2)
@@ -1773,14 +1781,13 @@ private struct LearnPointVisual: View {
     }
 }
 
-/// “边说边指”左边那一块：跟着右边当前要练的那一样讲。晃一晃（和三样都做过之后）是“不用按住鼠标”（最容易做错的，带小动画）；
-/// 点一下、划选是“照常…”（不是警告，用中性的样子）
+/// The left block of "Talk & point": follows whichever one is being practiced on the right. Wiggle (and after both are done) is "Don't hold the mouse button"
+/// (the most common mistake, with a small animation); select is "Just … as usual" (not a warning, so a neutral look)
 private struct LearnTip: View {
     var task: OnboardingModel.LearnTask
     var body: some View {
         switch task {
         case .point, .done: NoHoldCallout()
-        case .click: plain("cursorarrow.rays", L.t("onb.learn.tipClick"))
         case .select: plain("character.cursor.ibeam", L.t("onb.learn.tipSelect"))
         }
     }
@@ -1800,13 +1807,13 @@ private struct LearnTip: View {
     }
 }
 
-/// 演示的 Tab（向导预览图用）
+/// Demo tab (for wizard preview images)
 enum PasteLineDemoTab: Int { case ai, chat, doc }
 
-/// “边说边指”：练习区认出一样以后，看看粘贴出来是什么样——跟着右边最近认出的那一样（晃一晃是“指着 …”、点一下是“点击 …”、
-/// 划选是“划选 "…"”带上真的选中的字）。分几个 Tab：给 AI（带“> 指着 …（…截图：路径）”那一行）、
-/// 聊天软件（Slack、飞书这类：只有说的话，标“（图1）”，截图跟在后面）、文档（备忘录、Word、微信这类：话和截图按顺序排）。
-/// 都用真的生成函数做（SessionWriter.markdown、Clipboard.readableText、Clipboard.Rich），不手写样子：格式改了演示跟着变
+/// "Talk & point": once the practice area recognizes something, show what it looks like pasted, following whatever the right side recognized most recently
+/// (wiggle is "Pointing at …", select is "Select “…”" with the text actually selected). Several tabs: AI (with the "> Pointing at … (… screenshot: path)" line),
+/// chat apps (Slack, 飞书 (Lark) and the like: just what was said, marked "(image 1)", screenshots attached after), docs (Notes, Word, 微信 (WeChat) and the like: speech and screenshots in order).
+/// All built with the real generators (SessionWriter.markdown, Clipboard.readableText, Clipboard.Rich), not hand-written: when the format changes, the demo follows
 private struct PasteLineDemo: View {
     enum Tab: Int, CaseIterable { case ai, chat, doc }
     typealias Seen = OnboardingModel.LearnSeen
@@ -1814,23 +1821,21 @@ private struct PasteLineDemo: View {
     var seen: Seen
     @State private var tab: Tab = OnboardingPreview.demoTab.flatMap { Tab(rawValue: $0.rawValue) } ?? .ai
 
-    /// 算过的示例（按 认出的那一样 + 界面语言）：重绘时不再重算，只在认出的动作变了（或换了语言）时算一次
+    /// Computed samples (by recognized action + app language): not recomputed on redraw, only once when the recognized action (or the language) changes
     @MainActor private static var cache: [String: Sample] = [:]
 
     @MainActor static func sample(_ seen: Seen) -> Sample {
         let key = L.code + "\u{1}" + "\(seen)"
         if let s = cache[key] { return s }
-        if cache.count > 16 { cache.removeAll() }   // 划选的字每次不一样：别越存越多
+        if cache.count > 16 { cache.removeAll() }   // The selected text differs every time: don't let the cache keep growing
         let s = make(seen)
         cache[key] = s
         return s
     }
 
-    /// 示例录制：在练习区里做了这一样、没说话（这一步用户只是动了鼠标，演示里不编一句话），
-    /// 转写给空的，和真的录制没说话时一样。事件照真的录制时 InputTracker 填的造：
-    /// 晃一晃是 point（指着的地方读不出名字）；点一下是 click（左键单击；点在按钮上时带元素名，和 AX.describeElement 一样写成
-    /// “系统给的类型名「标题」”）；划选是 drag（选中的原文在截图那一项里，和 PostProcessor 一样）；
-    /// 双击 / 三击选中是连击数 2 / 3 的 click，也带选中的原文（SessionWriter.describe 写成“双击选中 …”）
+    /// Sample recording: this action done in the practice area with nothing said (in this step the user only moves the mouse,
+    /// so the demo doesn't make up a sentence); the transcript is empty, as in a real recording with no speech. Events are built the way InputTracker fills them in a real recording:
+    /// wiggle is point (no name can be read where it points); select is drag (the selected text is in the screenshot entry, as in PostProcessor)
     @MainActor private static func make(_ seen: Seen) -> Sample {
         let dir = Storage.sessionsRoot.appendingPathComponent("…")
         var frame = KeyFrame(eventIndex: 0, file: dir.appendingPathComponent("1.jpg"))
@@ -1839,45 +1844,35 @@ private struct PasteLineDemo: View {
         case .point:
             ev = InputEvent(kind: .point, t: 3, x: 0.5, y: 0.5)
             ev.endT = 4
-        case .click(let button):
-            ev = InputEvent(kind: .click, t: 3, x: 0.5, y: 0.6, button: "left", clickCount: 1)
-            if button {
-                let role = NSAccessibility.Role.button.description(with: nil) ?? ""
-                ev.element = role.isEmpty ? "「\(L.t("onb.learn.sampleButton"))」" : "\(role)「\(L.t("onb.learn.sampleButton"))」"
-            }
         case .select(let text):
             ev = InputEvent(kind: .drag, t: 3, x: 0.4, y: 0.5, button: "left")
             ev.endT = 4; ev.endX = 0.6; ev.endY = 0.5
-            frame.selectedText = text
-        case .clickSelect(let count, let text):
-            // 双击 / 三击选中：和 InputTracker.addClick 一样是一个点击（连击数 2 / 3），选中的原文辅助功能读出来、放在截图那一项里
-            ev = InputEvent(kind: .click, t: 3, x: 0.5, y: 0.5, button: "left", clickCount: count)
             frame.selectedText = text
         }
         ev.app = "Say Here"
         let md = SessionWriter.markdown(dir: dir, events: [ev], keep: [0], frames: [0: frame],
                                         transcript: TranscriptOutput(language: nil, model: "demo", prompt: nil, segments: []),
                                         transcriptError: nil)
-        // 主目录写成 ~（演示里不露出用户名；真的粘贴照旧是完整路径）
+        // Home directory written as ~ (the demo doesn't show the user name; a real paste still has the full path)
         let shown = PasteController.withoutFooter(md.trimmingCharacters(in: .whitespacesAndNewlines))
             .replacingOccurrences(of: NSHomeDirectory(), with: "~")
         return (shown, Clipboard.parse(md))
     }
 
-    /// 占位用的几样：高度取所有可能里最高的，换成别的一样时下面的字、左栏的标题都不跳
-    /// （划选最多选中练习区里那一整句：拿两句整句占位）
+    /// Placeholders: height taken from the tallest of all possibilities, so switching to another one doesn't make the text below or the left column's title jump
+    /// (a selection is at most the whole line in the practice area: two whole lines as placeholders)
     @MainActor private static var reserve: [Seen] {
         let lines = [L.t("onb.learn.doSelect"), L.t("onb.learn.allDone")]
-        return [.point, .click(button: true)] + lines.map { .select($0) } + lines.map { .clickSelect(count: 3, text: $0) }
+        return [.point] + lines.map { .select($0) }
     }
 
     var body: some View {
         let sample = Self.sample(seen)
         VStack(alignment: .leading, spacing: 7) {
-            // 标题一行、三个 Tab 一行：有的语言标题和 Tab 名都长，放一行放不下
+            // Title on one line, the three tabs on another: in some languages the title and tab names are both long and don't fit on one line
             Text(L.t("onb.learn.demoTitle")).font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.muted)
             HStack(spacing: 6) { ForEach(Tab.allCases, id: \.self) { t in chip(t) } }
-            // 三个 Tab、三样动作一样高（取最高的那个，看不见的只占位）：换 Tab、换一样时下面的字不跳
+            // The three tabs and all the actions have the same height (the tallest; the invisible ones only hold space): switching tabs or actions doesn't make the text below jump
             ZStack(alignment: .topLeading) {
                 ForEach(Tab.allCases, id: \.self) { t in
                     ForEach(Array(Self.reserve.enumerated()), id: \.offset) { _, s in
@@ -1886,7 +1881,7 @@ private struct PasteLineDemo: View {
                     preview(t, sample, kind: seen).opacity(t == tab ? 1 : 0).accessibilityHidden(t != tab)
                 }
             }
-            // 演示里只有那一下操作、没有话（这一步用户只动了鼠标）：框收小一点，内边距也略收
+            // The demo has just that one action and no speech (in this step the user only moves the mouse): a slightly smaller box with slightly less padding
             .padding(.horizontal, 10).padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Palette.surface))
@@ -1933,11 +1928,11 @@ private struct PasteLineDemo: View {
     @ViewBuilder private func preview(_ t: Tab, _ sample: Sample, kind: Seen) -> some View {
         switch t {
         case .ai:
-            // 给 Agent 的版本就是 session.md 原文（最后那句读法说明不放：每次都一样，不是这里要看的）
+            // The agent version is the session.md text as is (without the reading note at the end: it's always the same and not what this is about)
             Text(sample.md).font(.system(size: 11, design: .monospaced)).foregroundStyle(Palette.ink)
                 .fixedSize(horizontal: false, vertical: true)
         case .chat:
-            // 聊天软件：给人看的文字（句子里标“（图1）”），截图作为附件跟在后面
+            // Chat apps: text for people (the sentence marked "(image 1)"), screenshots attached after
             VStack(alignment: .leading, spacing: 6) {
                 Text(Clipboard.readableText(sample.blocks)).font(.system(size: 12.5)).foregroundStyle(Palette.ink)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1948,7 +1943,7 @@ private struct PasteLineDemo: View {
                 }
             }
         case .doc:
-            // 文档：说的话和截图按原顺序交错（不写“指着”“点击”这些操作描述）
+            // Docs: speech and screenshots interleaved in the original order (no action descriptions like "Pointing at" or "Click")
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(Clipboard.Rich(blocks: sample.blocks).pieces.enumerated()), id: \.offset) { _, piece in
                     switch piece {
@@ -1961,9 +1956,8 @@ private struct PasteLineDemo: View {
     }
 }
 
-/// 演示里的小截图，跟着认出的那一样画（和录制时截图里画的一样）：
-/// 晃一晃是点阵上一道激光笔的轨迹（越新越粗，停下的地方一个亮点）；点一下是点击圈（点在按钮上时连按钮一起）；
-/// 划选是一行字里选中的一段（双击、三击选中再加一个点击圈）
+/// The small screenshot in the demo, drawn for whatever was recognized (the same as what's drawn in screenshots when recording):
+/// wiggle is a laser-pointer trail on the dot grid (thicker where newer, a bright dot where it stopped); select is a highlighted stretch of a line of text
 private struct DemoShot: View {
     var kind: OnboardingModel.LearnSeen = .point
     var body: some View {
@@ -1989,19 +1983,8 @@ private struct DemoShot: View {
                 }
                 let head = p(t)
                 ctx.fill(Path(ellipseIn: CGRect(x: head.x - 2, y: head.y - 2, width: 4, height: 4)), with: .color(Palette.red))
-            case .click(let button):
-                // 点在“提交”按钮上：画那个按钮（墨色胶囊）；点在空白处：只有点击圈（和录制时的点击标记同色）
-                let bw = size.width * 0.46, bh = max(8, size.height * 0.24)
-                let b = CGRect(x: (size.width - bw) / 2, y: (size.height - bh) / 2, width: bw, height: bh)
-                if button {
-                    ctx.fill(Path(roundedRect: b, cornerRadius: bh / 2), with: .color(Palette.ink))
-                    ctx.fill(Path(roundedRect: b.insetBy(dx: bw * 0.28, dy: bh * 0.4), cornerRadius: 1), with: .color(Palette.bg.opacity(0.8)))
-                }
-                let c = CGPoint(x: b.midX + (button ? bw * 0.12 : 0), y: b.midY), cr = bh * 0.9
-                ctx.stroke(Path(ellipseIn: CGRect(x: c.x - cr, y: c.y - cr, width: cr * 2, height: cr * 2)),
-                           with: .color(Color(nsColor: PointerOverlay.mark)), lineWidth: 1.6)
-            case .select, .clickSelect:
-                // 一行字（灰条），中间一段选中：选中色盖在字上面（半透明，透出下面的字），不是从色块中间横穿过去
+            case .select:
+                // A line of text (gray bar) with a selected stretch in the middle: the selection color lies over the text (translucent, text showing through), not the bar running through the middle of a color block
                 let lh = max(3, size.height * 0.09), x0 = size.width * 0.14, x1 = size.width * 0.86
                 let y = size.height * 0.5 - lh / 2
                 ctx.fill(Path(roundedRect: CGRect(x: x0, y: y, width: x1 - x0, height: lh), cornerRadius: lh / 2),
@@ -2012,31 +1995,36 @@ private struct DemoShot: View {
                 }
                 let sel = CGRect(x: x0 + (x1 - x0) * 0.3, y: y - lh * 0.7, width: (x1 - x0) * 0.42, height: lh * 2.4)
                 ctx.fill(Path(roundedRect: sel, cornerRadius: 1.5), with: .color(Color(nsColor: .selectedTextBackgroundColor).opacity(0.75)))
-                if case .clickSelect = kind {
-                    // 双击 / 三击：选中的那段上一个点击圈
-                    let cr = lh * 2.2
-                    ctx.stroke(Path(ellipseIn: CGRect(x: sel.midX - cr, y: sel.midY - cr, width: cr * 2, height: cr * 2)),
-                               with: .color(Color(nsColor: PointerOverlay.mark)), lineWidth: 1.4)
-                }
             }
             ctx.stroke(Path(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 6), with: .color(Palette.line), lineWidth: 1)
         }
     }
 }
 
-/// 可以划选的一段文字（系统的文本视图：和在别的 App 里划选的手感一样），选中变化时回调选中的内容
+/// A selectable piece of text (a system text view: selecting feels the same as in other apps); calls back with the selection when it changes,
+/// and how it was made (OnboardingModel.selectGesture)
 private struct SelectableText: NSViewRepresentable {
     var text: String
     var size: CGFloat = 12.5
     var weight: NSFont.Weight = .regular
     var color: NSColor = .labelColor
     var center = false
-    var onSelect: (String) -> Void
+    var onSelect: (String, OnboardingModel.SelectGesture) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(onSelect: onSelect) }
 
+    /// Remembers where this press started, to measure how far it dragged on release (when the selection changes, NSApp.currentEvent is that release)
+    final class PressTrackingTextView: NSTextView {
+        var pressAt: NSPoint?
+        override func mouseDown(with event: NSEvent) {
+            pressAt = event.locationInWindow
+            super.mouseDown(with: event)   // tracks until release before returning: the selection-change callbacks all happen in here
+            pressAt = nil                   // a selection change outside a press (made by code) won't count as dragged using an old press position
+        }
+    }
+
     func makeNSView(context: Context) -> NSTextView {
-        let tv = NSTextView(frame: .zero)
+        let tv = PressTrackingTextView(frame: .zero)
         tv.isEditable = false
         tv.isSelectable = true
         tv.drawsBackground = false
@@ -2057,29 +2045,36 @@ private struct SelectableText: NSViewRepresentable {
     func updateNSView(_ tv: NSTextView, context: Context) { context.coordinator.onSelect = onSelect }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
-        var onSelect: (String) -> Void
-        init(onSelect: @escaping (String) -> Void) { self.onSelect = onSelect }
+        var onSelect: (String, OnboardingModel.SelectGesture) -> Void
+        init(onSelect: @escaping (String, OnboardingModel.SelectGesture) -> Void) { self.onSelect = onSelect }
         func textViewDidChangeSelection(_ notification: Notification) {
             guard let tv = notification.object as? NSTextView else { return }
             let r = tv.selectedRange()
-            onSelect(r.length > 0 ? (tv.string as NSString).substring(with: r) : "")
+            let e = NSApp.currentEvent
+            var moved: CGFloat = 0
+            if let e, e.type == .leftMouseUp, let p = (tv as? PressTrackingTextView)?.pressAt {
+                moved = hypot(e.locationInWindow.x - p.x, e.locationInWindow.y - p.y)
+            }
+            let gesture = OnboardingModel.selectGesture(e?.type, clickCount: e.map { $0.type == .leftMouseUp || $0.type == .leftMouseDown ? $0.clickCount : 0 } ?? 0,
+                                                        moved: moved)
+            onSelect(r.length > 0 ? (tv.string as NSString).substring(with: r) : "", gesture)
         }
     }
 }
 
-/// 登录这一步“帮助改进”的一行（不单独占一步、不弹卡片）：
-/// 整页宽、在“返回 / 继续”上面，一个小开关加一句话，句末是“了解详情 ›”（弹出全文）。不放底色卡片；字的大小、颜色和这一页的说明一样
-/// （合规：不显眼，但不能比别的说明字更淡更小），开关不用滚动就看得见。
-/// 开关一开始：后台说这个账号可以默认开、而且这台 Mac 的系统地区在默认开的地方（美国、日本、香港、新西兰，Contribute.defaultOn）才开着，
-/// 别处关着。
-/// 开着、窗口在屏幕上露出来就记下告知过（Contribute.rowShown，之后点不点“继续”都算），没关就按默认开传；
-/// 自己打开：按同意记（文案版本、时间、source row）；
-/// 关着：不传。免费版在这台 Mac 上转写、录制本来就不传：照实写一句（开关照样能开，升级以后才传）
+/// The "Help improve" row on the sign-in step (not a step of its own, no pop-up card):
+/// full width, above "Back / Continue", a small switch plus one sentence ending in "Learn more ›" (opens the full text). No background card; text size and color match this page's explanation
+/// (compliance: unobtrusive, but not fainter or smaller than the other explanation text), and the switch is visible without scrolling.
+/// Initial switch state: on only if the backend says this account may default to on and this Mac's system region is one where it defaults on (US, Japan, Hong Kong, New Zealand; Contribute.defaultOn),
+/// off elsewhere.
+/// While on and the window is visible on screen, record that the user was informed (Contribute.rowShown; counts whether or not "Continue" is clicked afterwards); unless turned off, it uploads as default-on;
+/// turned on by the user: recorded as consent (copy version, time, source row);
+/// off: nothing uploaded. On Free, transcription runs on this Mac and recordings aren't uploaded anyway: say so plainly (the switch can still be turned on; uploads start after upgrading)
 private struct ImproveRow: View {
     @ObservedObject var model: OnboardingModel
     @ObservedObject private var account = Account.shared
     @State private var details = false
-    @State private var window = WindowBox()   // 这一行所在的窗口：露出来了才算看到
+    @State private var window = WindowBox()   // The window this row is in: it only counts as seen once it's visible
 
     var body: some View {
         let on = Contribute.switchOn
@@ -2087,13 +2082,13 @@ private struct ImproveRow: View {
             Toggle("", isOn: Binding(get: { on }, set: { v in
                 Contribute.choose(v, source: "row")
                 model.objectWillChange.send()
-                Prefs.shared.changed()   // 设置页的开关跟着变
+                Prefs.shared.changed()   // The switch in Settings follows along
             }))
             .toggleStyle(.switch).labelsHidden().controlSize(.mini).tint(Palette.ink)
             .accessibilityLabel(L.t("onb.improve.title"))
             .padding(.top, 2)
             VStack(alignment: .leading, spacing: 3) {
-                // 和 StepText 的说明一样：15 号、muted
+                // Same as StepText's explanation: size 15, muted
                 Text(ImproveText.withMore(L.t("onb.improve.row"))).font(.system(size: 15)).foregroundStyle(Palette.muted).lineSpacing(3)
                     .fixedSize(horizontal: false, vertical: true)
                     .tint(Palette.red)
@@ -2106,8 +2101,8 @@ private struct ImproveRow: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        // 开着（默认开、没选过）、窗口在屏幕上露出来：记下告知过（Contribute.rowShown），之后点“继续”还是直接关窗口都算。
-        // 窗口在后面、被挡住时出现的：等它露出来再记。后台的 contrib_default 晚到、这一行从关变成开的，从那时算；换了账号，按新账号再记
+        // On (default-on, never chosen) and the window visible on screen: record that the user was informed (Contribute.rowShown), whether they then click "Continue" or just close the window.
+        // If it appeared while the window was behind or covered: record once it's visible. If the backend's contrib_default arrives late and the row turns from off to on, count from then; after an account switch, record again for the new account
         .background(WindowReader(box: window) { recordIfSeen() })
         .task(id: "\(on) \(account.user?.id ?? "")") { recordIfSeen() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { _ in recordIfSeen() }
@@ -2119,13 +2114,13 @@ private struct ImproveRow: View {
     }
 }
 
-/// “帮助改进”那一句说明，句末接一个“了解详情 ›”链接（点了弹出全文，见 ImproveDetails）。用 openURL 接住这个链接（不真的打开网址）
+/// The "Help improve" sentence, ending in a "Learn more ›" link (clicking shows the full text, see ImproveDetails). openURL catches the link (no URL is actually opened)
 enum ImproveText {
     static let detailsURL = URL(string: "sayhere-help-improve:details")!
     static func withMore(_ sentence: String) -> AttributedString {
         var a = AttributedString(sentence + " ")
-        // 链接自己不折行（日语等会在字中间断开：“詳しく見 / る”）：字和字之间插 WORD JOINER，“›”前面用不断行空格
-        let label = L.t("onb.improve.more").map(String.init).joined(separator: "\u{2060}") + "\u{00A0}→"   // 末尾带箭头
+        // The link itself doesn't wrap (Japanese and others break mid-word: "詳しく見 / る"): WORD JOINER between characters, a no-break space before "›"
+        let label = L.t("onb.improve.more").map(String.init).joined(separator: "\u{2060}") + "\u{00A0}→"   // Trailing arrow
         var more = AttributedString(label)
         more.link = detailsURL
         a.append(more)
@@ -2133,10 +2128,11 @@ enum ImproveText {
     }
 }
 
-/// “帮助改进”那一行的“了解详情”（弹出框）：做什么用，会上传什么、打开之前、怎么存放、随时可以关（审定的全文，以前同意窗口里的那些）。
-/// onb.improve.body 两句：第一句做什么用，第二句“只由我们和我们的服务商用于这一目的”
-/// 最后是官网隐私政策里那一节的链接
-/// 放不下就在框里滚动（滚动条一直显示，看得出下面还有）；scroll false：截图预览里全文画出来
+/// "Learn more" on the "Help improve" row (a popover): what it's for, what's uploaded, before you turn it on, how it's kept, turn it off anytime
+/// (the approved full text; previously in the consent window).
+/// onb.improve.body has two sentences: the first says what it's for, the second "Only we and our service providers use them, and only for this."
+/// Last comes a link to that section of the site's privacy policy.
+/// If it doesn't fit, it scrolls inside the box (scroll bar always shown, so it's clear there's more below); scroll false: the whole text drawn for screenshot previews
 struct ImproveDetails: View {
     var scroll = true
     var body: some View {
@@ -2152,7 +2148,7 @@ struct ImproveDetails: View {
             row("hand.raised", L.t("onb.improve.beforeTitle"), L.t("onb.improve.before"))
             row("lock.shield", L.t("onb.improve.privacyTitle"), L.t("onb.improve.privacy"))
             row("slider.horizontal.3", L.t("onb.improve.changeTitle"), L.t("onb.improve.change"))
-            // 最后一个看得见的链接：官网隐私政策里“帮助改进”那一节（按界面语言）
+            // The last visible link: the "Help improve" section of the site's privacy policy (in the app language)
             Link(destination: Backend.sitePage("privacy/", anchor: "privacy.improve")) {
                 Text(L.t("onb.improve.policyLink") + " →").font(.system(size: 12.5, weight: .medium)).foregroundStyle(Palette.red)
             }
@@ -2193,12 +2189,12 @@ private struct GlobeVisual: View {
     }
 }
 
-/// 试一次：一张示例网页（价格页，三个方案里中间那个“选择”按钮低了一截，和官网演示是同一个例子），
-/// 用户可以就指着它说“这个按钮比另外两个低，把它对齐”
+/// Try it once: a sample web page (a pricing page where the middle of three plans has its "Choose" button sitting lower, the same example as the site's demo),
+/// so the user can point at it and say "this button is lower than the other two, line it up"
 private struct TryPageVisual: View {
-    // 浏览器顶栏的红黄绿三个点；三张卡片各有一点颜色：基础版素色、专业版信号红（推荐，按钮实心）、团队版蓝色，都很淡
-    /// 在示例网页上按下了鼠标：多半是以为“指”要按住（QQ 群里的真实用户就是按住鼠标晃），或者想把按钮拖正
-    /// （反馈：“那个向上挪动按钮，会拖着窗口”）。一按下就提示不用按住（以前要拖出 6pt 才提示，按在文字上的根本看不到），松手 3.5 秒后收起
+    // Browser title bar with red, yellow and green dots; each of the three cards has a touch of color: Basic plain, Pro signal red (recommended, solid button), Team blue, all very light
+    /// Mouse pressed on the sample page: most likely thinking "pointing" means holding the button (real users in the QQ group held the mouse button while wiggling), or wanting to drag the button straight
+    /// (feedback: "moving that button up drags the window"). Show the no-need-to-hold hint as soon as it's pressed (it used to need a 6 pt drag, so presses on text never showed it); hide it 3.5 s after release
     @StateObject private var press = PagePress()
 
     var body: some View {
@@ -2211,7 +2207,7 @@ private struct TryPageVisual: View {
             .onAppear { press.start() }
             .onDisappear { press.stop() }
             .overlay(alignment: .top) {
-                // 盖在浏览器顶栏上，不挡要指的那几个按钮；和左边那一块说的是同样两句
+                // Laid over the browser title bar, not covering the buttons to point at; says the same two lines as the block on the left
                 if press.shown {
                     HStack(spacing: 9) {
                         Image(systemName: "hand.raised.fill").font(.system(size: 14))
@@ -2233,7 +2229,7 @@ private struct TryPageVisual: View {
 
     private var page: some View {
         VStack(spacing: 0) {
-            // 浏览器顶栏
+            // Browser title bar
             HStack(spacing: 6) {
                 ForEach([Color(red: 1, green: 0.37, blue: 0.34), Color(red: 1, green: 0.74, blue: 0.18), Color(red: 0.16, green: 0.78, blue: 0.25)],
                         id: \.self) { c in Circle().fill(c.opacity(0.9)).frame(width: 8, height: 8) }
@@ -2264,26 +2260,26 @@ private struct TryPageVisual: View {
         }
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Palette.surface))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.line))
-        .padding(12)   // 铺满右边这一块（以前只有 270 宽，下面还一直放着录音胶囊）
+        .padding(12)   // Fills this right-hand block (it used to be only 270 wide, with the recording pill always below)
     }
 
-    /// tint：这张卡片的颜色（底色、价格、按钮跟着变）；nil 是素色。lower：按钮低了一截（要指着说的那一个，按钮实心）
+    /// tint: this card's color (background, price and button follow it); nil is plain. lower: the button sits lower (the one to point at and talk about; solid button)
     private func plan(_ name: String, _ price: String, _ desc: String, tint: Color?, lower: Bool) -> some View {
         let accent = tint ?? Palette.ink
         return VStack(alignment: .leading, spacing: 6) {
-            // 真的文字（系统文本视图），录制时可以划选，和在别的 App 里一样
-            SelectableText(text: name, size: 12, color: .secondaryLabelColor) { _ in }.frame(height: 18)   // 印地语要 18
+            // Real text (system text view), selectable while recording, as in other apps
+            SelectableText(text: name, size: 12, color: .secondaryLabelColor) { _, _ in }.frame(height: 18)   // Hindi needs 18
             Text(price).font(.system(size: 22, weight: .semibold)).foregroundStyle(accent)
-            // 说明最多三行（德语、俄语、法语等两行放不下）
-            SelectableText(text: desc, size: 11.5, color: .secondaryLabelColor) { _ in }.frame(height: 48)
-            // 示例网页里的按钮：要做的是指着它说，不是点它（这一步右下角只有不显眼的“暂时跳过”，不会抢）
+            // Description up to three lines (German, Russian, French and others don't fit in two)
+            SelectableText(text: desc, size: 11.5, color: .secondaryLabelColor) { _, _ in }.frame(height: 48)
+            // The button on the sample page: the task is to point at it while talking, not click it (on this step the bottom right only has an unobtrusive "Skip for Now", so nothing competes)
             Text(L.t("onb.try.planButton")).font(.system(size: 12, weight: .semibold)).foregroundStyle(lower ? .white : accent)
                 .frame(maxWidth: .infinity).frame(height: 28)
                 .background(Capsule().fill(lower ? accent : Palette.surface))
                 .overlay(Capsule().strokeBorder(lower ? Color.clear : accent.opacity(tint == nil ? 0.35 : 0.5), lineWidth: 1.2))
-                .padding(.top, lower ? 22 : 6)   // 这一个低了一截：可以指着它说
+                .padding(.top, lower ? 22 : 6)   // This one sits lower: point at it and talk
         }
-        .padding(8)   // 卡片窄：德语“Zum Ausprobieren”这种长词才放得下一行
+        .padding(8)   // Narrow card: needed so long words like German "Zum Ausprobieren" fit on one line
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(tint.map { $0.opacity(0.08) } ?? Palette.soft.opacity(0.7)))
         .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -2291,12 +2287,12 @@ private struct TryPageVisual: View {
     }
 }
 
-/// 示例网页上有没有按下鼠标：用本 App 的鼠标事件看（按在卡片里的文字上时，系统文本视图先收到事件，SwiftUI 的手势收不到）。
-/// frame 是示例网页在窗口里的位置（SwiftUI 的全局坐标，左上角为原点）
+/// Whether the mouse was pressed on the sample page: watched via the app's own mouse events (on text inside a card the system text view gets the event first, and SwiftUI gestures don't).
+/// frame is the sample page's position in the window (SwiftUI global coordinates, top-left origin)
 @MainActor private final class PagePress: ObservableObject {
     @Published var shown = OnboardingPreview.pressed
     var frame = CGRect.zero
-    nonisolated(unsafe) private var monitor: Any?   // deinit 里也要拿掉（deinit 不在主线程的隔离里）
+    nonisolated(unsafe) private var monitor: Any?   // Also removed in deinit (deinit isn't main-actor isolated)
     private var hideToken = 0
 
     deinit { if let m = monitor { NSEvent.removeMonitor(m) } }
@@ -2316,12 +2312,12 @@ private struct TryPageVisual: View {
 
     private func handle(_ e: NSEvent) {
         if e.type == .leftMouseDown {
-            // 只看向导窗口里的点击：别的 Say Here 窗口（结果卡片、主窗口）里落在同一块坐标上的不算
+            // Only clicks in the wizard window: clicks at the same coordinates in other Say Here windows (result card, main window) don't count
             guard let content = e.window?.contentView, content is NSHostingView<OnboardingView> else { return }
             var p = content.convert(e.locationInWindow, from: nil)
             if !content.isFlipped { p.y = content.bounds.height - p.y }
             guard frame.contains(p) else { return }
-            hideToken += 1   // 又按下了：上一次松手时排的“收起”作废
+            hideToken += 1   // Pressed again: cancel the "hide" scheduled at the last release
             if !shown { withAnimation(.easeOut(duration: 0.15)) { shown = true } }
         } else if shown {
             hideToken += 1
@@ -2336,9 +2332,9 @@ private struct TryPageVisual: View {
     }
 }
 
-/// “不用按住鼠标”：边说边指、试一次两步里最容易做错的一点（测试用户、QQ 群里的真实用户都按住鼠标晃）。
-/// 不是一行灰字：淡红底的一块，左边一个小动画
-/// （只有光标在晃、带和录制时一样颜色的光迹，没有按下去的动作），右边粗体一句“不用按住鼠标”、下面一行“晃一晃光标就行”
+/// "Don't hold the mouse button": the easiest mistake in both the Talk & point and Try it once steps (testers and real users in the QQ group all held the button while wiggling).
+/// Not a line of gray text: a light-red block with a small animation on the left
+/// (only the pointer wiggling, with a trail in the same color as when recording, no pressing), and on the right a bold "Don't hold the mouse button" with "Just wiggle the pointer" below it
 private struct NoHoldCallout: View {
     var body: some View {
         HStack(spacing: 12) {
@@ -2357,11 +2353,11 @@ private struct NoHoldCallout: View {
     }
 }
 
-/// 一个光标来回晃几下、停一停，循环（2 秒一轮：晃 1.3 秒、停 0.7 秒）；晃的时候拖着一小段光迹
+/// A pointer wiggling back and forth a few times, then pausing, in a loop (2 s per cycle: wiggle 1.3 s, pause 0.7 s); a short trail follows it while it wiggles
 private struct WiggleDemo: View {
     static let period = 2.0, moving = 1.3
 
-    /// 一轮里第 u 秒光标离中心的位置：左右晃、带一点上下，开头结尾慢慢起停
+    /// The pointer's offset from the center at second u of a cycle: side to side with a little up and down, easing in and out at the start and end
     static func offset(_ u: Double) -> CGPoint {
         guard u >= 0, u < moving else { return .zero }
         let e = sin(Double.pi * u / moving)
@@ -2375,7 +2371,7 @@ private struct WiggleDemo: View {
             Canvas { ctx, size in
                 let c = CGPoint(x: size.width / 2 - 3, y: size.height / 2 - 6)
                 let color = Color(nsColor: PointerColor.current.color)
-                // 光迹：最近 0.22 秒走过的位置，越旧越细、越淡
+                // Trail: the positions of the last 0.22 s, thinner and fainter the older they are
                 let steps = 12
                 for k in stride(from: steps, to: 0, by: -1) {
                     let a = u - Double(k) * 0.018, b = u - Double(k - 1) * 0.018
@@ -2387,7 +2383,7 @@ private struct WiggleDemo: View {
                     let w = 1 - Double(k) / Double(steps + 1)
                     ctx.stroke(seg, with: .color(color.opacity(0.85 * w)), style: StrokeStyle(lineWidth: 1 + 2.5 * w, lineCap: .round))
                 }
-                // 光标：系统箭头的样子（黑底白边），尖端在当前位置
+                // Pointer: shaped like the system arrow (black with a white outline), tip at the current position
                 let o = Self.offset(u)
                 let tip = CGPoint(x: c.x + o.x, y: c.y + o.y)
                 var arrow = Path()
@@ -2406,8 +2402,8 @@ private struct WiggleDemo: View {
     }
 }
 
-/// “说话打字”右边：一个聊天窗口。对方问了一句；下面的输入框是真的（系统文本视图，光标已经在里面）。
-/// 录制时输入框描红、显示“正在听”；说完松开，字写进框里，框上贴一张“打出来了”。点发送或按回车，变成自己的一条气泡
+/// Right side of "Dictate": a chat window. The other person asked something; the text field below is real (system text view, cursor already in it).
+/// While recording the field is outlined in red and shows "Listening…"; on release the text goes into the field with a "Typed!" sticker on it. Click Send or press Return and it becomes your own bubble
 private struct DictateVisual: View {
     @ObservedObject var model: OnboardingModel
 
@@ -2464,7 +2460,7 @@ private struct DictateVisual: View {
         }
     }
 
-    /// 读哪句：故意带一处改口，打出来的是改过的那句（一眼看出不是逐字照抄）
+    /// Which line to read: deliberately includes a self-correction, and what gets typed is the corrected version (clearly not a word-for-word copy)
     private var hint: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(L.t("onb.dict.sayLabel")).font(.system(size: 11.5)).foregroundStyle(Palette.muted)
@@ -2521,7 +2517,7 @@ private struct DictateVisual: View {
     }
 }
 
-/// 输入框里“正在听”前面的几根小声波条
+/// The small wave bars before "Listening…" in the text field
 private struct ListeningBars: View {
     var body: some View {
         TimelineView(.animation) { tl in
@@ -2536,8 +2532,8 @@ private struct ListeningBars: View {
     }
 }
 
-/// 练习用的输入框（系统文本视图，和别的 App 里的输入框一样能粘贴、能改）：出现时把光标放进来，
-/// 松开录制键后粘贴进来的字就落在这里。回车 = 发送（Shift+回车换行）
+/// Practice text field (system text view: pastes and edits like a text field in any other app): puts the cursor in it when it appears,
+/// and the text pasted after releasing the record key lands here. Return = send (Shift+Return for a new line)
 private struct PracticeField: NSViewRepresentable {
     @Binding var text: String
     var onSend: () -> Void
@@ -2602,7 +2598,7 @@ private struct SuccessVisual: View {
     }
 }
 
-// MARK: - 辅助功能：拖图标的小窗
+// MARK: - Accessibility: the drag-the-icon window
 
 private struct AccessibilityDropView: View {
     var close: () -> Void
@@ -2630,7 +2626,7 @@ private struct AccessibilityDropView: View {
     }
 }
 
-/// 可以拖走的 App 图标：拖进系统设置的辅助功能列表，等于把 Say Here 加进去
+/// The draggable app icon: dragging it into the Accessibility list in System Settings adds Say Here
 private struct DragIcon: NSViewRepresentable {
     func makeNSView(context: Context) -> DragIconView { DragIconView() }
     func updateNSView(_ nsView: DragIconView, context: Context) {}

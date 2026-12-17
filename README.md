@@ -21,25 +21,40 @@
   English · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-<p align="center">
-  <img src="assets/demo.gif" width="800" alt="Holding fn, the user says “This button sits lower than the other two. Can you line it up?” while circling the button with a red laser pointer. Say Here pastes the words and a marked screenshot into Claude, which fixes the CSS.">
-</p>
+https://github.com/user-attachments/assets/a8397e1f-7970-4600-b282-cc0396799b89
 
 Hold <kbd>fn</kbd> and talk. When words aren't enough, wiggle the mouse: a laser pointer lights up and Say Here screenshots exactly what you pointed at. Let go, and clean text with marked screenshots is pasted into whatever app you're in: an AI chat, Claude Code, Slack, WeChat, your email.
 
 Say Here is a small native menu-bar app, and it's in beta. This repository holds the complete source of the Mac app.
 
+<p align="center">
+  <a href="https://say.here/download"><b>Download for Mac</b></a> · <a href="#build-from-source">Build from source</a> · <a href="https://say.here">say.here</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Azure-Vision/SayHere/stargazers">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/star-dark.png">
+      <img src="assets/star-light.png" width="720" alt="If Say Here saves you time, give it a star on GitHub. Stars help other Mac users find it.">
+    </picture>
+  </a>
+</p>
+
 ## Why
 
 Next to a colleague, you'd point at the screen and say *"this one, line it up with the others."* To an AI, you end up typing *"the Choose button on the middle pricing card sits about 12 px lower than the other two…"*
 
-Say Here lets you talk to your AI the way you'd talk to a teammate. It sends your words, plus a screenshot of every spot you pointed at, clicked or selected, each tied to the moment you said it. Most agents can't watch a video, and pasting a dozen images burns tokens. So for agents, Say Here writes everything as text and links the screenshots by file path. The agent opens a screenshot only when the words aren't enough.
+Say Here lets you talk to your AI the way you'd talk to a teammate. It sends your words, plus a screenshot of every spot you pointed at or selected, each tied to the moment you said it. Most agents can't watch a video, and pasting a dozen images burns tokens. So for agents, Say Here writes everything as text and links the screenshots by file path. The agent opens a screenshot only when the words aren't enough.
+
+<p align="center">
+  <img src="assets/demo.gif" width="800" alt="Holding fn, the user says “This button sits lower than the other two. Can you line it up?” while circling the button with a red laser pointer. Say Here pastes the words and a marked screenshot into Claude, which fixes the CSS.">
+</p>
 
 ## Features
 
 - **Hold to talk.** <kbd>fn</kbd> by default. You can also pick a single modifier (like Right <kbd>⌥</kbd>), a combination, or a mouse button. Hold and release, or tap to start and tap again to stop.
 - **Laser pointer.** Wiggle or circle the mouse while you talk. Check marks, crosses and arrows are recognized. Prefer precision? Point while holding a key instead.
-- **Every click, drag and selection is captured.** Each one gets a close-up and a full-screen screenshot, with the spot marked. Selected text is read word for word through Accessibility, with OCR as a fallback. Works across several displays.
+- **Selections count too.** Drag to select while you talk, and the selection gets a close-up and a full-screen screenshot, with the spot marked. Selected text is read word for word through Accessibility, with OCR as a fallback. Plain clicks aren't recorded. Works across several displays.
 - **Cloud or on-device transcription.** Cloud transcription streams while you talk, so text is ready about 0.2 s after you stop. On-device transcription runs Whisper through [WhisperKit](https://github.com/argmaxinc/WhisperKit): your voice never leaves the Mac.
 - **Optional cleanup.** Removes filler words and false starts, and fixes misheard names using the words on your screen, while keeping your way of speaking. The original is always kept.
 - **Pasted the way each app needs it.** Agents, terminals and code editors get Markdown with absolute file paths. Chat apps like WeChat, iMessage and Lark get text and images together. Slack and ChatGPT get text plus attachments. If you're not in a text box, the result waits on your clipboard in an editable card.
@@ -55,10 +70,10 @@ Say Here lets you talk to your AI the way you'd talk to a teammate. It sends you
               │                            cloud or        optional      into the app
               ├─ voice (microphone)        on-device                     you're in
               ├─ screen (ScreenCaptureKit)
-              └─ clicks, drags, selections, laser pointing
+              └─ selections, laser pointing
 ```
 
-1. **Record.** While you hold the key, Say Here records your voice and the screen under the pointer. It also logs clicks, drags, text selections and pointing gestures. Screenshots are taken live, at the moment of each action.
+1. **Record.** While you hold the key, Say Here records your voice and the screen under the pointer. It also logs your selections (drags) and pointing gestures. Clicks aren't recorded. Screenshots are taken live, at the moment of each action.
 2. **Transcribe.** Every word gets a timestamp, so each action lands next to the sentence you were saying.
 3. **Clean up (optional).** Filler words go, and misheard words are fixed against the text on your screen.
 4. **Write the note.** Your words come first, with each action on a `>` line above the paragraph it belongs to:
@@ -81,7 +96,7 @@ Each recording is a plain folder that your agent can open:
 ├── 1.jpg  1-full.jpg  1.txt   close-up, full screen, OCR text for action 1
 ├── rec.mp4           the full screen recording (kept 1 day by default)
 ├── transcript.json   timed transcript (the original before cleanup)
-└── events.jsonl      every mouse event, one per line
+└── events.jsonl      every recorded mouse action (moves, selections, pointing), one per line
 ```
 
 [`Resources/AGENT_GUIDE.md`](Resources/AGENT_GUIDE.md) (served at [say.here/agent.md](https://say.here/agent.md)) explains the format to agents. They read it once per conversation.
@@ -234,11 +249,9 @@ Sources/SayHere/       the app
 
 </details>
 
-Most code comments are in Chinese. Pull requests that translate them are welcome.
-
 ## Contributing
 
-Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers building, running the built-in self-checks, and code style. To report a security issue, see [SECURITY.md](SECURITY.md).
+Bug reports, ideas and pull requests are welcome. Code comments are in English. [CONTRIBUTING.md](CONTRIBUTING.md) covers building, running the built-in self-checks, and code style. To report a security issue, see [SECURITY.md](SECURITY.md).
 
 ## License
 
@@ -250,3 +263,9 @@ Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING
 - [Sparkle](https://sparkle-project.org), for automatic updates
 - [Inter](https://rsms.me/inter/) (SIL Open Font License), used in the installer artwork
 - Thanks to [ztlllll](https://github.com/ztlllll) for contributing to Say Here
+
+---
+
+<p align="center">
+  If Say Here is useful to you, <a href="https://github.com/Azure-Vision/SayHere/stargazers">a ★ on GitHub</a> helps other people find it. Thank you!
+</p>

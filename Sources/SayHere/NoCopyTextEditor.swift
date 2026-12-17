@@ -1,20 +1,23 @@
 import AppKit
 import SwiftUI
 
-// MARK: - 不能复制的多行输入框（词表的“以文本编辑”）
+// MARK: - Multi-line text field that can't be copied from (the dictionary's "Edit as Text")
 
-/// 词表批量编辑用：能打字、粘贴、删除、全选（全选是为了整段删掉、整段替换），单个词照样能改；
-/// 但不能把里面的字拿出去：拷贝 / 剪切（⌘C ⌘X、菜单栏“编辑”、右键菜单）、拖出去、服务菜单、共享、写作工具都不行。
-/// 不然“以文本编辑 → ⌘A → ⌘C”就能把整份词表拿走（Willow Voice 的词表也是这样防的）。
-/// 辅助功能照常开着（VoiceOver 要读）：所以用辅助功能接口读窗口内容的软件还是读得到，这一点挡不住。
-/// 外观和 InkTextEditor 一样（fieldChrome）
+/// For bulk-editing the dictionary: typing, pasting, deleting and Select All work (Select All is for deleting or replacing the whole thing),
+/// single words can still be edited;
+/// but the text can't be taken out: copy / cut (⌘C ⌘X, the menu bar's "Edit", the context menu), dragging out, the Services menu,
+/// Share and Writing Tools are all blocked.
+/// Otherwise "Edit as Text → ⌘A → ⌘C" would walk off with the whole dictionary (Willow Voice guards its dictionary the same way).
+/// Accessibility stays on (VoiceOver needs to read it): so software that reads window contents through the Accessibility API can still read it;
+/// that can't be blocked.
+/// Looks the same as InkTextEditor (fieldChrome)
 struct NoCopyTextEditor: View {
     @Binding var text: String
     var size: CGFloat = 14
     var radius: CGFloat = 12
     var accessibilityLabel = ""
     @State private var focused = false
-    /// 点了留白处：加一，让输入框拿到焦点
+    /// Clicked on empty space: increment, so the field gets focus
     @State private var focusRequest = 0
 
     var body: some View {
@@ -67,7 +70,7 @@ private struct NoCopyTextArea: NSViewRepresentable {
         tv.usesFindBar = false
         tv.font = .systemFont(ofSize: size)
         tv.textColor = .labelColor
-        // 词表里多是人名、产品名：不自动改拼写、不换引号破折号
+        // The dictionary is mostly names and product names: no automatic spelling correction, no smart quotes or dashes
         tv.isContinuousSpellCheckingEnabled = false
         tv.isGrammarCheckingEnabled = false
         tv.isAutomaticSpellingCorrectionEnabled = false
@@ -76,12 +79,12 @@ private struct NoCopyTextArea: NSViewRepresentable {
         tv.isAutomaticTextReplacementEnabled = false
         tv.isAutomaticLinkDetectionEnabled = false
         tv.isAutomaticDataDetectionEnabled = false
-        if #available(macOS 15.0, *) { tv.writingToolsBehavior = .none }   // 写作工具能把整段文字拿去改写、拷贝
+        if #available(macOS 15.0, *) { tv.writingToolsBehavior = .none }   // Writing Tools could take the whole text to rewrite or copy
         tv.string = text
         tv.delegate = context.coordinator
         if !accessibilityLabel.isEmpty { tv.setAccessibilityLabel(accessibilityLabel) }
         tv.onFocusChange = { [weak coordinator = context.coordinator] f in
-            // 不在 SwiftUI 更新视图的过程中改状态
+            // Don't change state while SwiftUI is updating views
             DispatchQueue.main.async { if coordinator?.parent.focused != f { coordinator?.parent.focused = f } }
         }
         scroll.documentView = tv
@@ -105,12 +108,13 @@ private struct NoCopyTextArea: NSViewRepresentable {
     }
 }
 
-/// 拿不出字的 NSTextView：拷贝、剪切、拖出去、服务、共享都走 writeSelection(to:types:)，一律不写；
-/// copy: / cut: 本身也什么都不做（⌘C 由 EditKeys 直接发 copy:，不经过菜单的启用检查），菜单里的这两项灰掉
+/// An NSTextView the text can't be taken out of: copy, cut, drag out, Services and Share all go through writeSelection(to:types:), which never writes;
+/// copy: / cut: themselves do nothing either (EditKeys sends copy: for ⌘C directly, skipping the menu's validation), and those two menu items are grayed out
 final class NoCopyTextView: NSTextView {
     var onFocusChange: ((Bool) -> Void)?
 
-    /// 右键菜单只留这些（粘贴、撤销这类不会把字带出去的）；查询、翻译、用 Google 搜索、共享、服务、朗读、字体等都去掉
+    /// The context menu keeps only these (paste, undo and the like, which don't carry text out); Look Up, Translate, Search with Google, Share,
+    /// Services, Speech, Font etc. are removed
     private static let menuActions: Set<Selector> = [
         #selector(NSText.paste(_:)), #selector(NSTextView.pasteAsPlainText(_:)), #selector(NSTextView.pasteAsRichText(_:)),
         #selector(NSText.selectAll(_:)), #selector(NSText.delete(_:)), Selector(("undo:")), Selector(("redo:")),
@@ -135,7 +139,7 @@ final class NoCopyTextView: NSTextView {
     override func writeSelection(to pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool { false }
     override func dragSelection(with event: NSEvent, offset mouseOffset: NSSize, slideBack: Bool) -> Bool { false }
 
-    /// 服务菜单：只接受把东西放进来的服务，不给把选中文字发出去的
+    /// Services menu: only accept services that put things in, none that send the selected text out
     override func validRequestor(forSendType sendType: NSPasteboard.PasteboardType?, returnType: NSPasteboard.PasteboardType?) -> Any? {
         sendType == nil ? super.validRequestor(forSendType: sendType, returnType: returnType) : nil
     }

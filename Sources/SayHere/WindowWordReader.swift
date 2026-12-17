@@ -2,10 +2,11 @@ import AppKit
 import ApplicationServices
 import ScreenCaptureKit
 
-/// 从别的软件打开着的词表页面上把词读出来（词表只在网上、又不让复制的软件，比如 Willow Voice）。
-/// 只读：用户自己打开那个页面，我们读辅助功能树里的文字；不点它的任何按钮、不改它的数据。
+/// Reads the words off another app's open dictionary page (for apps whose dictionary lives only online and can't be copied, such as Willow Voice).
+/// Read-only: the user opens that page themselves and we read the text in the
+/// accessibility tree; we don't click any of its buttons or change its data.
 enum WindowWordReader {
-    // MARK: - 辅助功能树的小工具
+    // MARK: - Accessibility tree helpers
 
     static func attr(_ el: AXUIElement, _ name: String) -> AnyObject? {
         var v: AnyObject?
@@ -35,30 +36,32 @@ enum WindowWordReader {
         return (attr(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []
     }
 
-    // MARK: - 读词
+    // MARK: - Reading words
 
-    /// 每个软件的词表页：页面上一定有的字（确认用户打开的是词表页，不是首页的历史记录）、侧栏导航的名字（这一栏不读）、
-    /// 这个页面上的界面文字（标签页、按钮旁的说明），都是小写
+    /// Each app's dictionary page: text that's always on the page (to confirm the user opened the dictionary
+    /// page, not the history on the home page), the sidebar's navigation names (that column isn't read),
+    /// and this page's UI text (tabs, captions next to buttons), all lowercase
     struct PageSpec {
         var markers: [String]
         var nav: Set<String>
         var ignore: Set<String>
-        var listStart: [String] = []   // 截图识别时：词表从写着这些字的那一行往下
+        var listStart: [String] = []   // for OCR: the dictionary starts at the line with these words and goes down
     }
 
     static func spec(_ app: VocabImport.App) -> PageSpec? {
         switch app {
         case .willowVoice:
-            // Willow 2.6.17：左边侧栏 Home / Knowledge / Dictionary / Shortcuts / Team Members；词表页分 Personal Terms 和 Shared Terms
+            // Willow 2.6.17: left sidebar Home / Knowledge / Dictionary / Shortcuts / Team Members; the dictionary page has Personal Terms and Shared Terms
             return PageSpec(markers: ["personal terms", "shared terms", "add term", "add a term"],
                             nav: ["home", "knowledge", "dictionary", "shortcuts", "team members", "settings"],
                             ignore: ["personal terms", "shared terms", "add term", "add a term", "auto learning", "auto-learned", "free plan",
                                      "upgrade", "get one month free", "search", "search terms", "edit", "delete", "cancel", "save",
-                                     // Shared Terms 没有词时的空白页提示（实测）
+                                     // The empty-state text of Shared Terms when it has no words (tested)
                                      "shared term function", "to add your first term, invite teammates."],
                             listStart: ["add term", "personal terms", "shared terms"])
         case .typeless:
-            // Typeless（Electron）：网页做的界面，读之前要让它打开网页的辅助功能树。词表页的样子还没在真机上确认过，先不要求标记
+            // Typeless (Electron): a web UI, so its web accessibility tree has to be turned on before reading. Its
+            // dictionary page hasn't been checked on a real machine yet, so no markers are required for now
             return PageSpec(markers: [], nav: ["home", "history", "dictionary", "settings", "account", "help"],
                             ignore: ["add", "add word", "add new word", "search", "edit", "delete", "cancel", "save"])
         default:
@@ -67,35 +70,36 @@ enum WindowWordReader {
     }
 
     enum Failure: Error {
-        case notRunning     // 软件没开
-        case noWindow       // 找不到它的窗口（最小化了、在别的桌面也算有，读得到）
-        case notOnPage      // 打开的不是词表页
-        case unreadable     // 辅助功能、截图识别都读不出东西
+        case notRunning     // app not running
+        case noWindow       // its window can't be found (minimized or on another desktop still counts as found, it's readable)
+        case notOnPage      // the open page isn't the dictionary page
+        case unreadable     // neither accessibility nor OCR could read anything
     }
 
     struct Read {
         var words: [String]
-        var byOCR = false   // 用截图识别读的（可能有错字）
+        var byOCR = false   // read by OCR (may contain typos)
         var scrolled = false
     }
 
-    /// 读用户打开着的词表页（在后台线程调用：辅助功能每次问答都可能等上零点几秒）
+    /// Reads the dictionary page the user has open (call on a background thread: each accessibility request may wait a few tenths of a second)
     static func read(_ app: VocabImport.App) async -> Result<Read, Failure> {
         guard let spec = spec(app) else { return .failure(.unreadable) }
         guard let running = app.bundleIDs.lazy.compactMap({ NSRunningApplication.runningApplications(withBundleIdentifier: $0).first }).first else {
             return .failure(.notRunning)
         }
         let pid = running.processIdentifier
-        // Electron 默认不给网页内容的辅助功能树：打开，读完关回去（原来就开着的不动）
+        // Electron doesn't provide the web content's accessibility tree by default: turn it
+        // on, and back off after reading (leave it alone if it was already on)
         let turnedOn = app == .typeless ? AX.enableWebAccessibility(pid: pid, allowEUI: true) : nil
         defer { if let turnedOn { AX.restoreWebAccessibility(pid: pid, attribute: turnedOn) } }
-        if turnedOn != nil { try? await Task.sleep(nanoseconds: 600_000_000) }   // 网页的树要一会儿才建好
+        if turnedOn != nil { try? await Task.sleep(nanoseconds: 600_000_000) }   // the web tree takes a moment to build
 
         if AX.isTrusted, let window = mainWindow(pid: pid) {
             var scan = collect(window, spec: spec)
             if !spec.markers.isEmpty, !scan.onPage { return .failure(.notOnPage) }
             var words = scan.words
-            // 词多的时候列表只画出看得见的那部分：把滚动条一页一页往下拉着读，读完拉回原来的位置
+            // With many words, the list only draws the visible part: scroll down page by page while reading, then scroll back to where it was
             var scrolled = false
             for bar in scan.scrollBars {
                 guard let start = (attr(bar, kAXValueAttribute) as? NSNumber)?.doubleValue else { continue }
@@ -115,10 +119,11 @@ enum WindowWordReader {
                     AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, NSNumber(value: start))
                 }
             }
-            // 认出了词表页、读得到字：这一页就是没有词（比如还没人加的 Shared Terms），不去截图识别
+            // Recognized the dictionary page and could read text: this page simply has no words (e.g. a Shared Terms nobody has added to yet), so no OCR
             if !words.isEmpty || (!spec.markers.isEmpty && scan.readable) { return .success(Read(words: words, scrolled: scrolled)) }
         }
-        // 辅助功能读不出来：截下它的窗口，识别上面的字（录屏权限我们本来就有）。同样先认出是词表页
+        // Accessibility can't read it: capture its window and recognize the text on it (we already
+        // have screen recording permission). Again, confirm it's the dictionary page first
         if let o = await ocrWords(pid: pid, spec: spec) {
             if !spec.markers.isEmpty, !o.onPage { return .failure(.notOnPage) }
             if !o.words.isEmpty { return .success(Read(words: o.words, byOCR: true)) }
@@ -126,9 +131,9 @@ enum WindowWordReader {
         return .failure(mainWindow(pid: pid) == nil ? .noWindow : .unreadable)
     }
 
-    /// 主窗口：最大的那个普通窗口（Willow 还有一个底部的小胶囊窗口）
+    /// Main window: the largest ordinary window (Willow also has a small pill window at the bottom)
     static func mainWindow(pid: pid_t) -> AXUIElement? {
-        // 拆开写：Xcode 16.2 的编译器对一整条表达式报“类型检查太慢”
+        // Split up: as one expression, Xcode 16.2's compiler reports that type-checking it takes too long
         func area(_ w: AXUIElement) -> CGFloat {
             guard let f = frame(w) else { return 0 }
             return f.width * f.height
@@ -143,16 +148,16 @@ enum WindowWordReader {
 
     private struct Scan {
         var words: [String] = []
-        var readable = false   // 辅助功能读得到这个窗口里的字
+        var readable = false   // accessibility can read the text in this window
         var onPage = false
         var scrollBars: [AXUIElement] = []
     }
 
-    /// 走一遍窗口里的辅助功能树：页面上的文字（按钮、输入框、菜单里的不算，侧栏那一列不算），
-    /// 认不认得出是词表页，能拉动的竖直滚动条
+    /// Walks the window's accessibility tree once: the text on the page (not in buttons, text fields or menus, not in the sidebar column),
+    /// whether it's recognizably the dictionary page, and a vertical scroll bar that can be moved
     private static func collect(_ window: AXUIElement, spec: PageSpec) -> Scan {
         var scan = Scan()
-        var texts: [(String, CGRect?, Bool)] = []   // 字、位置、是不是在滚动区里
+        var texts: [(String, CGRect?, Bool)] = []   // text, position, whether it's inside a scroll area
         var navRight: CGFloat = -.greatestFiniteMagnitude
         var count = 0
         let skip: Set<String> = [kAXButtonRole, kAXRadioButtonRole, kAXTextFieldRole, kAXTextAreaRole, kAXMenuRole, kAXMenuBarRole,
@@ -176,12 +181,12 @@ enum WindowWordReader {
             for c in children(el) { walk(c, depth + 1, inScroll: inScroll || role == kAXScrollAreaRole) }
         }
         walk(window, 0)
-        // 词一般在滚动的列表里（Willow：页面标题、说明、“5 personal terms”在上面，词卡片在下面的滚动区里）：
-        // 滚动区里读得到词，就只要滚动区里的
+        // Words are usually in a scrolling list (Willow: page title, description and "5 personal terms" at the top, the word cards in the scroll area below):
+        // if words can be read in the scroll area, take only those
         var page: [String] = [], scrolled: [String] = []
-        let listed = texts.contains { $0.2 }   // 滚动区里有字（哪怕都是提示、被筛掉了）：词表就在那里，不再拿页面上别的字凑
+        let listed = texts.contains { $0.2 }   // text in the scroll area (even if it's all hints that get filtered out): the dictionary is there, so don't fill in with other text on the page
         for (t, f, inScroll) in texts {
-            if let f, navRight > 0, f.maxX <= navRight + 4 { continue }   // 侧栏那一列
+            if let f, navRight > 0, f.maxX <= navRight + 4 { continue }   // the sidebar column
             guard let w = cleanWord(t, spec: spec) else { continue }
             if inScroll { if !scrolled.contains(w) { scrolled.append(w) } } else if !page.contains(w) { page.append(w) }
         }
@@ -190,7 +195,7 @@ enum WindowWordReader {
         return scan
     }
 
-    /// 一段界面上的字像不像词表里的一条：去掉空白、界面文字、只有数字的
+    /// Whether a piece of UI text looks like a dictionary entry: drops whitespace, UI text and numbers-only text
     static func cleanWord(_ raw: String, spec: PageSpec) -> String? {
         let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, t.count <= 80 else { return nil }
@@ -198,18 +203,18 @@ enum WindowWordReader {
         if spec.ignore.contains(k) || spec.nav.contains(k) { return nil }
         if VocabImport.isInterfaceText(t, strict: true) { return nil }
         if t.allSatisfy({ $0.isNumber || $0.isWhitespace || $0.isPunctuation }) { return nil }
-        // 计数：“5 personal terms”“12 words”
+        // Counts: "5 personal terms", "12 words"
         if k.range(of: #"^\d+\s+(\w+\s+)?(terms?|words?|items?|entries|shortcuts?)$"#, options: .regularExpression) != nil { return nil }
         return t
     }
 
-    /// 调试：只走截图识别（--read-window … ocr）
+    /// Debugging: OCR only (--read-window … ocr)
     static func ocrDebug(pid: pid_t, app: VocabImport.App) async -> [String] {
         guard let spec = spec(app) else { return [] }
         return await ocrWords(pid: pid, spec: spec)?.words ?? []
     }
 
-    /// 截图识别：截下它最大的那个窗口，认出上面的每一行字（只看得到屏幕上显示的部分）
+    /// OCR: captures its largest window and recognizes every line of text on it (only what's shown on screen)
     private static func ocrWords(pid: pid_t, spec: PageSpec) async -> (words: [String], onPage: Bool)? {
         guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true),
               let window = content.windows.filter({ $0.owningApplication?.processID == pid && $0.frame.width > 300 && $0.frame.height > 200 })
@@ -221,19 +226,21 @@ enum WindowWordReader {
         cfg.showsCursor = false
         guard let img = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) else { return nil }
         let lines = PostProcessor.recognizeText(img)
-        // 侧栏：认出来的导航名字最靠右的那一行以左都不要。图标常被认成一两个字符（“& Knowledge”），按“结尾是导航名字”认
+        // Sidebar: drop everything left of the rightmost recognized navigation name. Icons are often
+        // recognized as a character or two ("& Knowledge"), so match on "ends with a navigation name"
         func isNav(_ t: String) -> Bool {
             let k = t.lowercased().trimmingCharacters(in: .whitespaces)
             return spec.nav.contains { k == $0 || k.hasSuffix(" " + $0) }
         }
-        // 只算最左边那一列里的导航名字（页面标题也可能叫 Dictionary，不能把它当成侧栏）
+        // Count only navigation names in the leftmost column (the page title may also be Dictionary, which mustn't be taken for the sidebar)
         let navLines = lines.filter { isNav($0.text) }
         let navLeft = navLines.map(\.rect.minX).min() ?? 0
         let navRight = navLines.filter { $0.rect.minX <= navLeft + Double(img.width) * 0.03 }.map(\.rect.maxX).max()
-        // 词表从“Add Term”按钮那一行往下（上面是标题和说明卡片，卡片里示例图上的字也会被认出来）
+        // The dictionary starts at the line of the "Add Term" button and goes down (above it are the
+        // title and a description card, and text in the card's example image gets recognized too)
         let starts = lines.filter { l in spec.listStart.contains { l.text.lowercased().contains($0) } }
         let listTop = starts.map(\.rect.maxY).max()
-        let listLeft = starts.map(\.rect.minX).min()   // 词表的左边（再往左是侧栏）
+        let listLeft = starts.map(\.rect.minX).min()   // left edge of the dictionary (further left is the sidebar)
         let onPage = lines.contains { l in spec.markers.contains { l.text.lowercased().contains($0) } }
         var out: [String] = []
         for l in lines {
@@ -246,7 +253,7 @@ enum WindowWordReader {
         return (out, onPage)
     }
 
-    // MARK: - 调试：整棵树写成文字
+    // MARK: - Debugging: the whole tree as text
 
     static func dump(pid: pid_t, maxNodes: Int = 4000) -> String {
         var out = ""

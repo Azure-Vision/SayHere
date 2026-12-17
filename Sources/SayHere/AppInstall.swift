@@ -1,21 +1,23 @@
 import AppKit
 
-/// 启动时的两件事（来自测试用户的反馈）：
-/// 1. 直接在安装盘（DMG）里双击打开：macOS 会把 App 放到一个临时的隔离路径（App Translocation）里运行，
-///    录屏权限要求重开 App 时从那里重开不稳定，自动更新也换不了它。所以先提示“移到应用程序文件夹”，
-///    点了就拷过去、从那里重新打开、推出安装盘（和 LetsMove 等常见做法一样）。
-/// 2. 只允许开一个：盘里的一份和“应用程序”里的一份路径不同，系统会当成两个 App 都开起来，顶栏出现两个图标。
-///    已经有一个在运行时，把它的主窗口叫出来，自己退出；例外：自己在“应用程序”里、另一个是从安装盘跑的，就关掉那个。
+/// Two things at launch (from test users' feedback):
+/// 1. Opened straight from the installer disk (DMG): macOS runs the app from a temporary isolated path (App Translocation),
+///    relaunching from there when Screen Recording permission asks for a restart is unreliable, and auto-update can't replace it. So first
+///    offer "Move to Applications"; on click, copy it over, reopen from there and eject the disk (the common approach, e.g. LetsMove).
+/// 2. Only one instance: the copy on the disk and the one in "Applications" have different paths,
+///    so the system opens both as two apps and two icons show in the menu bar.
+///    If one is already running, bring up its main window and quit.
+///    Exception: if this one is in "Applications" and the other runs from the disk, quit that one.
 @MainActor
 enum AppInstall {
-    /// 设置向导“重新打开”时带上：旧的那个马上会退出，不算重复
+    /// Passed by the setup assistant's "Reopen": the old instance is about to quit, so it doesn't count as a duplicate
     static let relaunchArgument = "--relaunch"
-    /// 从安装盘移过来后带上：新的这个打开后把安装盘推出
+    /// Passed after moving from the disk image: the new instance ejects the disk once it's open
     static let ejectArgument = "--eject"
-    /// 第二个实例让已经在运行的那个把主窗口叫出来（同一路径的两个实例，靠“再打开一次”分不清是谁）
+    /// A second instance asks the running one to bring up its main window (with two instances at the same path, "open again" can't tell which is which)
     static let showMainNotification = Notification.Name("here.say.mac.showMain")
 
-    /// 返回 true：这个进程不该继续运行（已经交给别的实例，或者已经移到应用程序文件夹并重新打开）
+    /// Returns true: this process shouldn't keep running (handed off to another instance, or moved to Applications and reopened)
     static func handleLaunch() -> Bool {
         let args = CommandLine.arguments
         if let i = args.firstIndex(of: ejectArgument), i + 1 < args.count {
@@ -27,18 +29,18 @@ enum AppInstall {
         return false
     }
 
-    // MARK: - 在哪里运行
+    // MARK: - Where it runs
 
     private static var bundleURL: URL { Bundle.main.bundleURL }
 
-    /// 从安装盘里直接运行（或者被 macOS 放进了隔离路径）
+    /// Running straight from the disk image (or placed in an isolated path by macOS)
     static var isRunningFromDiskImage: Bool { isDiskImagePath(bundleURL.path) }
 
     private static func isDiskImagePath(_ path: String) -> Bool {
         path.hasPrefix("/Volumes/") || path.contains("/AppTranslocation/")
     }
 
-    /// 被隔离运行时，原来在安装盘上的路径（系统私有接口 SecTranslocateCreateOriginalPathForURL，LetsMove 也是这么取的）
+    /// When translocated, the original path on the disk image (private API SecTranslocateCreateOriginalPathForURL; LetsMove gets it the same way)
     private static var originalBundleURL: URL {
         guard bundleURL.path.contains("/AppTranslocation/"),
               let handle = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY),
@@ -48,9 +50,9 @@ enum AppInstall {
         return fn(bundleURL as CFURL, nil)?.takeRetainedValue() as URL? ?? bundleURL
     }
 
-    // MARK: - 移到应用程序文件夹
+    // MARK: - Move to Applications
 
-    /// 问用户要不要移过去；移好并从新位置打开了返回 true
+    /// Ask the user whether to move it; returns true once moved and reopened from the new location
     private static func offerMoveToApplications() -> Bool {
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()
@@ -65,7 +67,7 @@ enum AppInstall {
         let source = originalBundleURL
         let dest = URL(fileURLWithPath: "/Applications").appendingPathComponent(bundleURL.lastPathComponent)
         do {
-            // 应用程序文件夹里已经有一份（旧版本）：在运行就先关掉，再挪进废纸篓
+            // Applications already has a copy (an older version): quit it if it's running, then move it to the Trash
             for app in NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
             where app != .current && app.bundleURL?.standardizedFileURL == dest.standardizedFileURL {
                 app.terminate()
@@ -79,11 +81,11 @@ enum AppInstall {
             e.messageText = L.t("install.move.failed")
             e.informativeText = error.localizedDescription
             e.runModal()
-            return false   // 移不过去：先在原地用
+            return false   // Can't move it: keep using it where it is
         }
         let cfg = NSWorkspace.OpenConfiguration()
         cfg.createsNewApplicationInstance = true
-        // 推出安装盘：原路径在 /Volumes/<盘名>/ 下时
+        // Eject the disk image: when the original path is under /Volumes/<disk name>/
         let parts = source.path.split(separator: "/")
         if source.path.hasPrefix("/Volumes/"), parts.count >= 2 {
             cfg.arguments = [relaunchArgument, ejectArgument, "/Volumes/" + parts[1]]
@@ -103,7 +105,7 @@ enum AppInstall {
         try? p.run()
     }
 
-    /// 另一个实例的版本号（CFBundleVersion）比自己的小
+    /// The other instance's version number (CFBundleVersion) is lower than ours
     private static func isOlder(_ app: NSRunningApplication) -> Bool {
         guard let url = app.bundleURL, let other = Bundle(url: url)?.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
               let mine = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
@@ -111,21 +113,22 @@ enum AppInstall {
         return o < m
     }
 
-    // MARK: - 只开一个
+    // MARK: - Single instance
 
-    /// 已经有一个在运行：叫出它的主窗口，返回 true（这个退出）。另一个是从安装盘跑的、自己在应用程序文件夹里：关掉那个，返回 false
+    /// One is already running: bring up its main window and return true (this one quits). If the other runs from the disk image and this one is in
+    /// Applications: quit that one and return false
     private static func handOffToRunningInstance() -> Bool {
         let others = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
             .filter { $0 != .current && $0.bundleURL != nil }
         guard !others.isEmpty else { return false }
-        // 关掉另一个、自己留下：自己在应用程序文件夹而另一个是从安装盘跑的，或者另一个是旧版本
-        // （旧版本不认得下面那个“叫出主窗口”的通知，交给它的话什么都不会发生）
+        // Quit the other one and stay: this one is in Applications and the other runs from the disk image, or the other is an older version
+        // (an older version doesn't know the "show main window" notification below, so handing off to it would do nothing)
         if (!isRunningFromDiskImage && others.allSatisfy({ isDiskImagePath($0.bundleURL!.path) }))
             || others.allSatisfy({ isOlder($0) }) {
             others.forEach { $0.terminate() }
             return false
         }
-        // 让正在运行的那个把主窗口叫出来（它在 AppDelegate 里监听这个通知），自己退出
+        // Ask the running instance to bring up its main window (it listens for this notification in AppDelegate), then quit
         DistributedNotificationCenter.default().postNotificationName(showMainNotification, object: nil, userInfo: nil, deliverImmediately: true)
         (others.first(where: { !isDiskImagePath($0.bundleURL!.path) }) ?? others[0]).activate()
         DispatchQueue.main.async { NSApp.terminate(nil) }
