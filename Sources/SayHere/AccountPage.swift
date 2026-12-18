@@ -38,7 +38,7 @@ struct AccountPage: View {
                     SettingsGroup { ContributeSettingRow(source: "settings", divider: false, noticeSource: "account") }
                         .onAppear { contributeRow = true }
                 }
-                // Help improve, delete shared recordings, anonymous stats and storage are all on the "Data and Privacy" page: a link to it here
+                // Help improve, delete shared recordings, usage stats and storage are all on the "Data and Privacy" page: a link to it here
                 Button { nav.page = .privacy } label: {
                     Text(L.t("main.page.privacy") + " →").font(.system(size: 13, weight: .medium)).foregroundStyle(MP.red)
                 }

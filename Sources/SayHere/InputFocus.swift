@@ -96,7 +96,7 @@ struct FocusDecision {
     /// The focus is in a notification banner's "Reply" box (BlindPaste.isNotificationReply)
     var notificationReply = false
 
-    /// Writes into this recording's diagnostics (.diag.json, anonymous stats). Only the decision and element types; no app name, window title or content
+    /// Writes into this recording's diagnostics (.diag.json, usage stats). Only the decision and element types; no app name, window title or content
     func record(in diag: RecordingDiag) {
         diag.set("focus_state", state.rawValue)
         diag.set("focus_action", action.rawValue)

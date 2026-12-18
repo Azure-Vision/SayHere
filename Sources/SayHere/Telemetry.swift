@@ -7,7 +7,7 @@ import MetricKit
 // 1. RecordingDiag: a diagnostic record per recording (time per step, which transcription was used,
 //    the cleanup model, how it was pasted, error causes), written to .diag.json in the session folder.
 //    "Send Feedback" attaches the last few.
-// 2. Telemetry: anonymous stats (a switch in Settings; off by default in the EU / EEA, UK and Switzerland, on elsewhere).
+// 2. Telemetry: usage stats with this Mac's random ID, and the account while signed in (a switch in Settings; off by default in the EU / EEA, UK and Switzerland, on elsewhere).
 //    One event each per recording, launch, error, and processing still unfinished after 30 seconds, sent to say.here/api/events;
 //    if they can't be sent (offline, backend not live yet), they wait in a local queue for next time, at most 500.
 // 3. CrashReporter: macOS's built-in MetricKit; the system summarizes this app's
@@ -98,7 +98,7 @@ enum Telemetry {
     /// The user turned the switch on themselves (not the default). From the regions above, the backend only accepts requests carrying this flag
     static var choseOn: Bool { UserDefaults.standard.object(forKey: "shareUsageData") as? Bool == true }
 
-    /// Anonymous stats
+    /// Usage stats on or off
     static var enabled: Bool {
         get { UserDefaults.standard.object(forKey: "shareUsageData") as? Bool ?? defaultOn }
         set {

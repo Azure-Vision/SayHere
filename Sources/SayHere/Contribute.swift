@@ -4,7 +4,7 @@ import Foundation
 
 /// "Help improve Say Here": with the user's consent, upload recordings to say.here for evaluation,
 /// training our own models and finding the causes of errors.
-/// A separate switch from anonymous stats (Telemetry): that one has numbers only, no content; this one includes content.
+/// A separate switch from usage stats (Telemetry): that one has numbers only, no content; this one includes content.
 /// - Where it's chosen (one switch, never asked separately anywhere):
 ///   a row under the sign-in step of onboarding (title, one sentence, the switch,
 ///   "Learn more"; see Onboarding's ImproveRow), not a step of its own and no consent window;

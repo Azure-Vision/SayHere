@@ -51,7 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Opened from the install disk: move to the Applications folder first; another one already running: hand over to it (see AppInstall)
         if AppInstall.handleLaunch() { return }
-        Telemetry.appLaunched()   // Anonymous analytics: launch event, send what didn't get sent last time, start collecting crashes / hangs (can be turned off in Settings)
+        Telemetry.appLaunched()   // Usage stats: launch event, send what didn't get sent last time, start collecting crashes / hangs (can be turned off in Settings)
         AudioDucker.shared.restore()   // Crashed while recording last time: restore the lowered system volume (only if nobody has touched it since)
         WebAXSession.shared.restoreLeftovers()   // Crashed or force-quit last time: turn back off the web accessibility trees left open for other apps
         if Features.account {
@@ -772,7 +772,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // built while transcribing, so the check after recording doesn't have to wait. tr.stop() below schedules closing it
         if AX.isTrusted, let front { WebAXSession.shared.enable(front.processIdentifier, allowEUI: true) }
         // Diagnostics: time for each step, transcription method, failure reasons (no content), written
-        // to .diag.json, reported when anonymous analytics is on (see Telemetry.swift)
+        // to .diag.json, reported when usage stats are on (see Telemetry.swift)
         let diag = RecordingDiag()
         RecordingDiag.current = diag
         tickTimer?.invalidate(); tickTimer = nil

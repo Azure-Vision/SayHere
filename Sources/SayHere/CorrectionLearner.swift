@@ -57,10 +57,11 @@ import NaturalLanguage
 ///   longer if the user switches away mid-word and the last version before that can't be confirmed, and settling checks it again.
 ///   This step learns only the words the rules are sure about; the "learn when seen again" ones are recorded only at settling (so
 ///   half-typed pinyin from an input method isn't recorded).
-/// - Settling: the field is cleared (sent), focus leaves, the next recording starts, or 3 minutes pass. The Return keypress (in FnKey's
-///   key interception) dispatches a read right away, reaching the other app almost together with Return, so it usually reads the last
-///   version before sending and "edit, then hit Return at once" is caught too. Only content known to be finished is learned from
-///   (see settle).
+/// - Settling: two regular reads in a row find the field cleared (sent) or can't read it, the next recording starts, Say Here pastes
+///   again, learning is turned off, the app quits, or 3 minutes pass. Focus moving elsewhere doesn't end it: the original field is
+///   still read while it can be (readField). The Return keypress (in FnKey's key interception) dispatches a read right away, reaching
+///   the other app almost together with Return, so it usually reads the last version before sending and "edit, then hit Return at
+///   once" is caught too. Only content known to be finished is learned from (see settle).
 /// - All field reads run on a background queue: key interception and starting a recording are on the main thread, and a hung app
 ///   must not stall the keyboard or recording.
 /// Fields whose content can't be read (微信, WeChat), password fields, terminals (including terminals built into editors) and very long

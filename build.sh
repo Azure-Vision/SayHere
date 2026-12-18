@@ -4,8 +4,8 @@
 #       ./build.sh install    (also copies it to /Applications and launches it)
 #         On a Mac without Story Engine's Developer ID (a build from the public source) this makes Say Here Dev: bundle id here.say.mac.dev,
 #         no auto-update, recordings in ~/.sayhere-dev; install replaces only /Applications/Say Here Dev.app and leaves the official app alone.
-#         SAYHERE_DEV=1 forces the Dev build; SAYHERE_DEV=0 builds the official app even without the Developer ID (private repository only;
-#         the maintainer signs with an Apple Development certificate or ad-hoc)
+#         SAYHERE_DEV=1 forces the Dev build (not with release, which stops instead); SAYHERE_DEV=0 builds the official app even without
+#         the Developer ID (private repository only; the maintainer signs with an Apple Development certificate or ad-hoc)
 #       ./build.sh test       (maintainer only: needs the Developer ID. Test build build/Say Here Test.app: bundle id here.say.mac.test, no auto-update,
 #                              sign-in callback sayhere-test:// so it doesn't take sayhere:// from the official app; installs to /Applications and launches, see TestBuild.swift)
 #       ./build.sh release    (for distribution: Story Engine's Developer ID signature + Apple notarization, universal Apple silicon + Intel,
@@ -30,6 +30,13 @@ case "${SAYHERE_DEV:-}" in
     exit 1
     ;;
 esac
+# release always builds the official app (Developer ID, notarized): there is no Dev release, so SAYHERE_DEV=1 stops here
+# instead of being ignored (test ignores it and builds Say Here Test, as before)
+if [[ "$MODE" == "release" && "${SAYHERE_DEV:-}" == "1" ]]; then
+  echo "❌ SAYHERE_DEV=1 asks for Say Here Dev, but ./build.sh release only builds the official Say Here (Developer ID, notarized)."
+  echo "   For a release, unset SAYHERE_DEV (or set it to 0). For Say Here Dev, run SAYHERE_DEV=1 ./build.sh (or ./build.sh install)."
+  exit 1
+fi
 # test and release are built by the maintainer only (the test build turns on the plan simulator and reports no usage; release needs notarization):
 # check the certificate before building.
 # A build takes minutes, and checking late would also leave an app in build/ with the official bundle id and update feed
@@ -43,7 +50,7 @@ fi
 # (bundle id here.say.mac.dev, no auto-update).
 # Otherwise it would share the official bundle id: shared settings, Sparkle would replace it with the official update, and install would delete
 # the official app in /Applications.
-# release and test are unaffected; SAYHERE_DEV=1 builds Dev on the maintainer's Mac too (to check how the public source builds),
+# release and test are unaffected (release stops on SAYHERE_DEV=1, see above); SAYHERE_DEV=1 builds Dev on the maintainer's Mac too (to check how the public source builds),
 # SAYHERE_DEV=0 builds the official app with or without the certificate (private repository only: the public source never builds the official bundle id)
 DEV_BUILD=""
 # Marker of the private repository: the release CI config, which the public source doesn't have.
@@ -129,8 +136,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleExecutable</key><string>SayHere</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
-    <key>CFBundleShortVersionString</key><string>0.7.3</string>
-    <key>CFBundleVersion</key><string>20</string>
+    <key>CFBundleShortVersionString</key><string>0.7.4</string>
+    <key>CFBundleVersion</key><string>21</string>
     <!-- Sign-in: the say.here sign-in page returns to sayhere://auth?code=… when done (see Account.swift) -->
     <key>CFBundleURLTypes</key>
     <array><dict>

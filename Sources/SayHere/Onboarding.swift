@@ -360,14 +360,16 @@ final class OnboardingModel: ObservableObject {
     @Published var learnDragHint = false
 
     /// How the selection in the practice line came about (SelectableText reports it when the selection changes). As in recording, it goes by
-    /// "did this press drag", not by the click count: released more than 6pt from where it was pressed (InputTracker.dragThreshold) is a drag
-    /// selection (dragging on after a double-click without letting go, or pressing and dragging right after a click: click count 2, still counts);
-    /// no drag with a click count of 2 or more is a double / triple-click word selection (not recorded); anything else (the moment of pressing,
-    /// a single click, ⇧-click, keyboard selection, changes made by code) isn't recorded and doesn't count
+    /// "did this press drag", not by the click count, and with recording's own rule (InputTracker.isDrag): the pointer got more than 6pt from
+    /// where it was pressed at any moment before release, even if it came back to the start. path: the press point first, then where the pointer
+    /// was while held and on release. A drag is a drag selection (dragging on after a double-click without letting go, or pressing and dragging
+    /// right after a click: click count 2, still counts); no drag with a click count of 2 or more is a double / triple-click word selection
+    /// (not recorded); anything else (the moment of pressing, a single click, ⇧-click, keyboard selection, changes made by code) isn't recorded
+    /// and doesn't count
     enum SelectGesture: Equatable { case drag, clickSelect, other }
-    static func selectGesture(_ type: NSEvent.EventType?, clickCount: Int, moved: CGFloat) -> SelectGesture {
+    static func selectGesture(_ type: NSEvent.EventType?, clickCount: Int, path: [CGPoint]) -> SelectGesture {
         guard type == .leftMouseUp else { return .other }
-        if moved > 6 { return .drag }
+        if let start = path.first, InputTracker.isDrag(from: start, through: path) { return .drag }
         return clickCount >= 2 ? .clickSelect : .other
     }
 
@@ -2013,13 +2015,28 @@ private struct SelectableText: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(onSelect: onSelect) }
 
-    /// Remembers where this press started, to measure how far it dragged on release (when the selection changes, NSApp.currentEvent is that release)
+    /// Remembers where this press started and where the pointer went while held, to tell on release whether it dragged (when the selection
+    /// changes, NSApp.currentEvent is that release). Like recording, the farthest point counts, not just the release point. The text view
+    /// tracks the drag in its own loop and passes no drag events on (event monitors don't see them either), so the pointer is sampled at
+    /// 120 Hz while the button is held (a timer in the common modes keeps firing in that loop's event-tracking mode). The timer stops itself once
+    /// the left button is physically up or the press is over: a quick flick after letting go (before the loop sees the release) doesn't count,
+    /// and it can't keep running if super.mouseDown never returns normally
     final class PressTrackingTextView: NSTextView {
-        var pressAt: NSPoint?
+        /// The press point, then the sampled pointer positions (window coordinates); nil outside a press
+        var pressPath: [NSPoint]?
         override func mouseDown(with event: NSEvent) {
-            pressAt = event.locationInWindow
+            pressPath = [event.locationInWindow]
+            let sampler = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] timer in
+                MainActor.assumeIsolated {
+                    guard let self, self.pressPath != nil, NSEvent.pressedMouseButtons & 1 != 0 else { timer.invalidate(); return }
+                    guard let p = self.window?.mouseLocationOutsideOfEventStream, p != self.pressPath?.last else { return }
+                    self.pressPath?.append(p)
+                }
+            }
+            RunLoop.current.add(sampler, forMode: .common)
             super.mouseDown(with: event)   // tracks until release before returning: the selection-change callbacks all happen in here
-            pressAt = nil                   // a selection change outside a press (made by code) won't count as dragged using an old press position
+            sampler.invalidate()
+            pressPath = nil                 // a selection change outside a press (made by code) won't count as dragged using an old press
         }
     }
 
@@ -2051,12 +2068,12 @@ private struct SelectableText: NSViewRepresentable {
             guard let tv = notification.object as? NSTextView else { return }
             let r = tv.selectedRange()
             let e = NSApp.currentEvent
-            var moved: CGFloat = 0
-            if let e, e.type == .leftMouseUp, let p = (tv as? PressTrackingTextView)?.pressAt {
-                moved = hypot(e.locationInWindow.x - p.x, e.locationInWindow.y - p.y)
+            var path: [CGPoint] = []
+            if let e, e.type == .leftMouseUp, let p = (tv as? PressTrackingTextView)?.pressPath {
+                path = p + [e.locationInWindow]
             }
             let gesture = OnboardingModel.selectGesture(e?.type, clickCount: e.map { $0.type == .leftMouseUp || $0.type == .leftMouseDown ? $0.clickCount : 0 } ?? 0,
-                                                        moved: moved)
+                                                        path: path)
             onSelect(r.length > 0 ? (tv.string as NSString).substring(with: r) : "", gesture)
         }
     }

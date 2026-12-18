@@ -177,7 +177,7 @@ SIGN_ID="Apple Development: Your Name (TEAMID)" ./build.sh install
 | 识别提示词：光标附近屏幕上的词、你词表里的词 | 语音识别服务商 | 只在云端转写时 |
 | 要整理的文字：你说的话和相关的屏幕文字，**从不包括截图** | say.here，再转给语言模型 | 开着整理时（试用或 Pro） |
 | 少量拿不准的改词（简短的“改前 → 改后”，从不发整句） | say.here | 从你的修改里学词、规则拿不准时 |
-| 匿名使用统计：耗时、出错、闪退和卡死报告，**不含声音、截图和文字** | say.here | 默认开启；在欧盟 / 欧洲经济区、英国、瑞士默认关闭，需要你自己打开。开关在 **设置 → 数据与隐私 → 分享匿名使用统计** |
+| 使用统计：耗时、出错、闪退和卡死报告，带这台 Mac 的随机编号，登录时还关联你的账户；**不含声音、截图和文字** | say.here | 默认开启；在欧盟 / 欧洲经济区、英国、瑞士默认关闭，需要你自己打开。开关在 **设置 → 数据与隐私 → 分享使用统计** |
 | “帮助改进 Say Here”分享的录制：声音、转写、截图、操作时间线 | say.here（存放在美国） | 只在这个开关打开时。默认开还是关取决于地区和账号；本机转写的录制、免费版、用过密码管理器的录制一律不传。可以在 **设置 → 数据与隐私** 关掉，并删除已分享的内容 |
 | 你发送的反馈，附最近 10 次录制的诊断记录（只有耗时等数字） | say.here | 你发送反馈时。勾选了才会附上最近一次录制 |
 | 账号和套餐核对，以及一个用于限流的随机设备号 | say.here | 使用期间 |
@@ -199,7 +199,7 @@ defaults write here.say.mac.dev keepDays -float 14   # 自己编译的 Say Here 
 | `transcriptionMode` | `cloud` | `cloud` 或 `local`（也可以在 **设置 → 转写与整理** 里选） |
 | `whisperModel` | `openai_whisper-large-v3-v20240930_turbo_632MB` | 本机转写用的 WhisperKit 模型 |
 | `keepDays` / `keepVideoDays` / `maxTotalGB` | `7` / `1` / `2` | `~/.sayhere` 的自动清理（Say Here Dev 是 `~/.sayhere-dev`） |
-| `shareUsageData` | 按地区 | 匿名使用统计 |
+| `shareUsageData` | 按地区 | 使用统计 |
 | `apiBase` | `https://say.here` | 后台地址。环境变量 `SAYHERE_API` 优先 |
 | `featureContribute` | `true` | 设为 `false` 时完全隐藏“帮助改进 Say Here” |
 | `featureAccount` | `true` | 设为 `false` 时关闭登录和套餐（开发用，见下文） |

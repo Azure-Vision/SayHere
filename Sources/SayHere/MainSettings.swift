@@ -42,7 +42,7 @@ struct GeneralPage: View {
                     .pickerStyle(.segmented).labelsHidden().fixedSize()
                 }
             }
-            // Help improve Say Here, deleting shared recordings and anonymous usage stats moved to the "Data and Privacy" page (PrivacyPage)
+            // Help improve Say Here, deleting shared recordings and usage stats moved to the "Data and Privacy" page (PrivacyPage)
         }
         .sheet(isPresented: $showLanguages) { SpokenLanguagesSheet { showLanguages = false } }
     }
@@ -1039,7 +1039,7 @@ struct ContributeSettingRow: View {
 /// for agents, delete all recordings, clear stats; "Privacy" at the very bottom:
 /// Help improve Say Here (switch, that sentence, Learn more →), delete shared recordings (a button;
 /// small print only when signed out, while deleting, or with the deletion result),
-/// share anonymous usage stats (switch, one sentence), then a "Privacy Policy →".
+/// share usage stats (switch, a short description), then a "Privacy Policy →".
 /// The notice only counts when that row on this page is on and scrolled into view (source
 /// settings; Contribute.onScreen checks whether this row itself is in the visible area)
 struct PrivacyPage: View {
@@ -1065,7 +1065,7 @@ struct PrivacyPage: View {
                             .disabled(off).opacity(off ? 0.45 : 1)   // This button style doesn't gray itself out
                     }
                 }
-                // Anonymous usage stats (Telemetry.enabled): off by default in the EU, EEA, UK and Switzerland, on elsewhere
+                // Usage stats (Telemetry.enabled; linked to the account while signed in): off by default in the EU, EEA, UK and Switzerland, on elsewhere
                 // (Telemetry.defaultOn). Usage time, error and crash reports, no audio, screenshots or text
                 SettingRow(title: L.t("main.general.usage"), detail: L.t("main.general.usageDetail"), divider: false) {
                     InkToggle(isOn: prefs.binding({ Telemetry.enabled }, { Telemetry.enabled = $0 }))

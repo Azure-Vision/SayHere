@@ -95,7 +95,14 @@ final class InputTracker {
     private var ignorePress = false
 
     // Parameters
-    let dragThreshold: CGFloat = 6        // point
+    /// A press becomes a drag (a selection, which gets recorded) once the pointer gets more than this far from where it was pressed, at any moment
+    /// before release: dragging out and back to the start still counts. The setup assistant's practice line uses the same rule (isDrag, see
+    /// OnboardingModel.selectGesture)
+    static let dragThreshold: CGFloat = 6        // point
+    /// Whether a press at start whose pointer has since been at each of points is a drag (dragThreshold)
+    static func isDrag(from start: CGPoint, through points: [CGPoint]) -> Bool {
+        points.contains { hypot($0.x - start.x, $0.y - start.y) > dragThreshold }
+    }
 
 
     // Accessibility reads (background serial queue, results back on the main thread)
@@ -293,7 +300,7 @@ final class InputTracker {
 
     private func leftDragged(_ p: CGPoint, _ t: Double) {
         guard mouseIsDown, !ignorePress else { return }
-        if !isDragging, hypot(p.x - downPoint.x, p.y - downPoint.y) > dragThreshold {
+        if !isDragging, Self.isDrag(from: downPoint, through: [p]) {
             isDragging = true
             overlay(downScreen)?.dragBegan(at: downPoint)
         }

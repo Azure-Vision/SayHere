@@ -175,7 +175,7 @@ Here's everything that can leave your Mac:
 | Recognition hints: words from your screen near the cursor and from your Dictionary | The speech-to-text provider | Cloud transcription only |
 | Text to clean up: what you said, plus related on-screen text. **Never screenshots.** | say.here, which forwards it to a language model | Cleanup is on (trial or Pro) |
 | A few uncertain word corrections (short "before → after" pairs, never whole sentences) | say.here | When learning words from your edits needs a second opinion |
-| Anonymous usage stats: timings, errors, crash and hang reports. **No audio, screenshots or text.** | say.here | On by default, except in the EU/EEA, UK and Switzerland, where it's off until you turn it on. Toggle: **Settings → Data and Privacy → Share anonymous usage stats** |
+| Usage stats: timings, errors, crash and hang reports, with this Mac's random ID and, while you're signed in, your account. **No audio, screenshots or text.** | say.here | On by default, except in the EU/EEA, UK and Switzerland, where it's off until you turn it on. Toggle: **Settings → Data and Privacy → Share usage stats** |
 | Recordings shared to **Help improve Say Here**: audio, transcripts, screenshots and the action timeline | say.here (stored in the US) | Only while that switch is on. Its default depends on your region and account. It never covers on-device recordings, the Free plan, or recordings where you used a password manager. Turn it off and delete what you've shared under **Settings → Data and Privacy**. |
 | Feedback you send, with timing-only diagnostics of your last 10 recordings | say.here | When you send feedback. Your latest recording is attached only if you tick the box. |
 | Account and plan checks, plus a random device ID used for rate limiting | say.here | While you use the app |
@@ -197,7 +197,7 @@ defaults write here.say.mac.dev keepDays -float 14   # a source build (Say Here 
 | `transcriptionMode` | `cloud` | `cloud` or `local` (also in **Settings → Transcription**) |
 | `whisperModel` | `openai_whisper-large-v3-v20240930_turbo_632MB` | WhisperKit model used for on-device transcription |
 | `keepDays` / `keepVideoDays` / `maxTotalGB` | `7` / `1` / `2` | Automatic cleanup of `~/.sayhere` (`~/.sayhere-dev` for Say Here Dev) |
-| `shareUsageData` | depends on region | Anonymous usage stats |
+| `shareUsageData` | depends on region | Usage stats |
 | `apiBase` | `https://say.here` | Backend URL. The `SAYHERE_API` environment variable takes precedence. |
 | `featureContribute` | `true` | `false` hides **Help improve Say Here** completely |
 | `featureAccount` | `true` | `false` turns off sign-in and plans (for development, see below) |

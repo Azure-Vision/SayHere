@@ -3303,22 +3303,31 @@ if args.count >= 2, args[1] == "--learn-task-check" {
         check(m.learnTask == .point && !m.learnJustDone, "先划选（不是当前这一样）：不算")
         m.learnClickSelected()
         check(!m.learnDragHint, "晃一晃那一样：双击选中不提示（那时练习区里没有字）")
-        // How a selection in the practice line counts (as in recording: whether the press dragged, not the click count)
+        // How a selection in the practice line counts (as in recording: whether the press dragged, not the click count; InputTracker.isDrag:
+        // the farthest the pointer got from the press point, not where it was released). Each path: x offsets from the press point, release last
         typealias G = OnboardingModel.SelectGesture
-        let gestures: [(String, NSEvent.EventType?, Int, CGFloat, G)] = [
-            ("拖着划选、松开", .leftMouseUp, 1, 40, .drag),
-            ("双击后不松手接着拖（连击数 2）", .leftMouseUp, 2, 40, .drag),
-            ("双击选词、松开", .leftMouseUp, 2, 0, .clickSelect),
-            ("三击选行、松开（手抖 3pt）", .leftMouseUp, 3, 3, .clickSelect),
-            ("双击按下那一刻", .leftMouseDown, 2, 0, .other),
-            ("单击 / ⇧ 点击", .leftMouseUp, 1, 2, .other),
-            ("键盘选", .keyDown, 0, 0, .other),
-            ("没有事件（代码改的）", nil, 0, 0, .other),
+        func path(_ xs: [CGFloat]) -> [CGPoint] { xs.map { CGPoint(x: 200 + $0, y: 40) } }
+        let gestures: [(String, NSEvent.EventType?, Int, [CGPoint], G)] = [
+            ("拖着划选、松开", .leftMouseUp, 1, path([0, 20, 40]), .drag),
+            ("双击后不松手接着拖（连击数 2）", .leftMouseUp, 2, path([0, 40]), .drag),
+            ("拖出去又拖回起点、松开", .leftMouseUp, 1, path([0, 20, 40, 10, 1]), .drag),
+            ("双击后拖出去又拖回起点、松开", .leftMouseUp, 2, path([0, 30, 2, 0]), .drag),
+            ("双击选词、松开", .leftMouseUp, 2, path([0, 0]), .clickSelect),
+            ("三击选行、松开（手抖 3pt）", .leftMouseUp, 3, path([0, -2, 3]), .clickSelect),
+            ("双击按下那一刻", .leftMouseDown, 2, path([0]), .other),
+            ("单击 / ⇧ 点击", .leftMouseUp, 1, path([0, 2]), .other),
+            ("单击、手抖 5pt", .leftMouseUp, 1, path([0, 5, -5, 3]), .other),
+            ("键盘选", .keyDown, 0, [], .other),
+            ("没有事件（代码改的）", nil, 0, [], .other),
         ]
-        for (what, type, count, moved, want) in gestures {
-            let got = OnboardingModel.selectGesture(type, clickCount: count, moved: moved)
+        for (what, type, count, pts, want) in gestures {
+            let got = OnboardingModel.selectGesture(type, clickCount: count, path: pts)
             check(got == want, "选中怎么算：\(what) → \(want)（得到 \(got)）")
         }
+        // Recording and the practice line use the same rule (InputTracker.isDrag, dragThreshold)
+        check(InputTracker.dragThreshold == 6 && InputTracker.isDrag(from: .zero, through: [CGPoint(x: 40, y: 0), CGPoint(x: 1, y: 0)])
+              && !InputTracker.isDrag(from: .zero, through: [CGPoint(x: 6, y: 0), CGPoint(x: 0, y: -6)]),
+              "录制和练习区同一条规则：离按下点最远超过 6pt 才算拖（拖回起点也算，正好 6pt 不算）")
         m.learnPointRecognized()
         check(m.learnTask == .point && m.learnJustDone && !m.learnPressedHint, "松开晃对了：先打勾，提示收起")
         m.learnPointRecognized()
